@@ -272,3 +272,13 @@ disassemble). Every hook is a function start in `functions.json`.
   unless it probes as a prologue/stub/vcall thunk, and a tail-jump thunk counts only
   if its jump target is already a function (0x00359FF0 was not). Seeded; a generic
   fix would accept targets after ret/int3/jump-table like the data-pointer pass.
+- **2026-10-16 · Open: every Dumbots match ends at once.** Beach Dead and Fortress Deux
+  (Solo, Timer 10, 15 bots): briefing and in-level cutscene play, then ~100 frames of
+  a static camera with no HUD and no player, then "Game Over / Tediz Win" (0 kills;
+  Beach Dead shows 60 vs 0, Fortress Deux 0 vs 0). 0 failed ICALLs, no UNIMPL beyond
+  the known ones. In the lobby every SHC bot is listed under "Not started".
+  Hypotheses to test next: the round timer expiring at once (set Timer off via
+  X/Configure on the level screen), bots/players never spawning (join SHC instead),
+  a float/int translation bug in the round logic (run with `RECOMP_NATIVE=0` to rule
+  out the native `_ftol2`). Single player (Bad Fur Day) not tried yet: it is not in
+  this front end (Xbox Live / System Link / Dumbots / Profiles).
