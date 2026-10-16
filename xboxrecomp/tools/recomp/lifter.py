@@ -787,13 +787,21 @@ def _make_condition(jcc, flag_setter, flag_ops):
             return f"({slhs} < 0)", desc
         if jcc == "jns":
             return f"({slhs} >= 0)", desc
-        # Ordered: reconstruct original a = result + b
+        # Ordered: reconstruct original a = result + b, wrapped at the
+        # operand's width. At 32 bits the uint32_t sum wraps by itself; at 8
+        # or 16 it did not, so `sub ch, cl; jl` with ch=5, cl=15 compared
+        # 0x105 with 15 and never jumped (Conker's LZ decoder at 0x0054AAD0
+        # then wrote past its buffer). Cast to the width type, so the CMP_*
+        # macros also see the width and sign-extend there.
         if cmp_macro and rhs:
-            return f"{cmp_macro}((uint32_t){lhs} + (uint32_t){rhs}, (uint32_t){rhs})", desc
+            a = f"({_sf_utype})(({_sf_utype}){lhs} + ({_sf_utype}){rhs})"
+            return f"{cmp_macro}({a}, ({_sf_utype}){rhs})", desc
         if jcc in ("jb", "jnae"):
-            return f"((uint32_t){lhs} + (uint32_t){rhs} < (uint32_t){rhs})", desc
+            return (f"(({_sf_utype})(({_sf_utype}){lhs} + ({_sf_utype}){rhs})"
+                    f" < ({_sf_utype}){rhs})"), desc
         if jcc in ("jae", "jnb"):
-            return f"((uint32_t){lhs} + (uint32_t){rhs} >= (uint32_t){rhs})", desc
+            return (f"(({_sf_utype})(({_sf_utype}){lhs} + ({_sf_utype}){rhs})"
+                    f" >= ({_sf_utype}){rhs})"), desc
         if jcc in ("jl", "jnge"):
             return f"({slhs} < 0)", desc
         if jcc in ("jge", "jnl"):
