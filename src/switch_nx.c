@@ -6,9 +6,9 @@
  * Event, Thread...).
  *
  *   logs      an nxlink host when the NRO was started with `nxlink -s`,
- *             otherwise sdmc:/switch/fo2x/fo2x_log.txt, every line
+ *             otherwise sdmc:/switch/clx/clx_log.txt, every line
  *             stamped with seconds since boot
- *   settings  sdmc:/switch/fo2x/fo2x_env.txt, KEY=VALUE per line, '#'
+ *   settings  sdmc:/switch/clx/clx_env.txt, KEY=VALUE per line, '#'
  *             comments -- a console has no environment
  *   loading   the game's logo from boot until the title first draws, on
  *             the window the renderer then takes over -- not a black screen
@@ -34,7 +34,7 @@
 void switch_saltynx_start(void);
 void switch_saltynx_stop(void);
 
-#define NFSU2_SWITCH_DIR "sdmc:/switch/fo2x"
+#define NFSU2_SWITCH_DIR "sdmc:/switch/clx"
 
 extern ptrdiff_t g_xbox_mem_offset;
 void print_guest_state(void);
@@ -355,7 +355,7 @@ static void *log_flusher(void *arg)
 static int log_open(void)
 {
     s_log_buf = (char *)malloc(LOG_CAP);
-    s_log_fd = open(NFSU2_SWITCH_DIR "/fo2x_log.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    s_log_fd = open(NFSU2_SWITCH_DIR "/clx_log.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (!s_log_buf || s_log_fd < 0 || AddDevice(&s_log_dev) < 0)
         return 0;
     if (!freopen("log:", "w", stdout))
@@ -373,14 +373,14 @@ static int log_open(void)
 
 static void load_env(void)
 {
-    FILE *f = fopen(NFSU2_SWITCH_DIR "/fo2x_env.txt", "r");
+    FILE *f = fopen(NFSU2_SWITCH_DIR "/clx_env.txt", "r");
     char line[1024];
 
     if (!f) {
         /* Easy to miss: a settings file copied from the NFSU2 port keeps
          * its old name, and every option (render scale, GL thread, ...)
          * silently stays off. */
-        printf("[switch] no " NFSU2_SWITCH_DIR "/fo2x_env.txt: default settings\n");
+        printf("[switch] no " NFSU2_SWITCH_DIR "/clx_env.txt: default settings\n");
         return;
     }
     while (fgets(line, sizeof line, f)) {
@@ -782,7 +782,7 @@ static u64 s_prof_after;        /* RECOMP_NX_PROFILE_AFTER=<s>: ticks since boot
  * pauses each busy thread (svcSetThreadActivity), reads its pc, lr and the
  * return address one frame up (x29 chain) with svcGetThreadContext3, and
  * lets it run again. "Busy" is re-decided every 100 ms from the thread tick
- * counts: over 10% of a core. Samples go to sdmc:/switch/fo2x/prof.bin
+ * counts: over 10% of a core. Samples go to sdmc:/switch/clx/prof.bin
  * every 10 s as 32-byte records (thread slot, pc, lr, 5 return addresses, as offsets
  * into the NRO), and the log names the slots; tools/prof_report.py turns
  * the file into per-function tables with the ELF. Nothing is resolved on
@@ -809,7 +809,7 @@ static void prof_flush(void)
     FILE *f;
     if (!s_prof_n)
         return;
-    f = fopen("sdmc:/switch/fo2x/prof.bin", "ab");
+    f = fopen("sdmc:/switch/clx/prof.bin", "ab");
     if (f) {
         fwrite(s_prof, sizeof s_prof[0], s_prof_n, f);
         fclose(f);
@@ -826,7 +826,7 @@ static void prof_thread(void *arg)
     int busy[MAXT] = {0}, n = 0, i;
     u64 t_list = 0, t_flush = armGetSystemTick(), freq = armGetSystemTickFreq();
     (void)arg;
-    remove("sdmc:/switch/fo2x/prof.bin");
+    remove("sdmc:/switch/clx/prof.bin");
     for (;;) {
         u64 now;
         svcSleepThread(1000000ull);
@@ -926,7 +926,7 @@ static void prof_start(void)
 
 /* ── Clocks ───────────────────────────────────────────────────────
  *
- * NFSU2_CPU_MHZ / NFSU2_GPU_MHZ / NFSU2_MEM_MHZ in fo2x_env.txt: run the
+ * NFSU2_CPU_MHZ / NFSU2_GPU_MHZ / NFSU2_MEM_MHZ in clx_env.txt: run the
  * CPU, GPU and memory at that clock (the closest the hardware lists, never
  * above the request; capped at 1785 / 921.6 / 1600 MHz). Unset = the
  * system's (CPU 1020 MHz in every official profile that has a usable GPU).
@@ -945,7 +945,7 @@ static void prof_start(void)
  * themselves -- Horizon OC puts stock rates back every tick when the game has
  * no profile -- and fighting them every second froze consoles (nfsu2-sw
  * issue #25). So: when one is running, the NFSU2_*_MHZ lines and
- * FO2_DOCK_BOOST are ignored (the manager's profile rules;
+ * CLX_DOCK_BOOST are ignored (the manager's profile rules;
  * NFSU2_CLOCK_FORCE=1 overrides); a rate already at or above the request is
  * left alone, at boot and later (never lower someone else's overclock); and
  * a module that is put back more than 5 times in 30 s with no
@@ -1048,20 +1048,20 @@ static void clk_hook(AppletHookType hook, void *param)
 
 /* ── Docked / handheld profiles ───────────────────────────────────
  *
- * Clocks come from fo2x_env.txt as in the other ports: NFSU2_CPU_MHZ /
+ * Clocks come from clx_env.txt as in the other ports: NFSU2_CPU_MHZ /
  * NFSU2_GPU_MHZ / NFSU2_MEM_MHZ, applied in both modes (the shipped file
- * sets the docked rates 1785 / 768 / 1600). FO2_DOCK_BOOST=1 with those
+ * sets the docked rates 1785 / 768 / 1600). CLX_DOCK_BOOST=1 with those
  * unset boosts to the same rates while docked only and leaves handheld at
  * the system's clocks (the system resets them itself on undock).
  *
- * The picture follows the mode too, from sdmc:/switch/fo2x/fo2x_options.txt
+ * The picture follows the mode too, from sdmc:/switch/clx/clx_options.txt
  * (KEY=VALUE, all optional):
  *   scale_docked=200     render scale in % (640x480 x2 = 1280x960 for 1080p)
  *   scale_handheld=150   (x1.5 = 720 lines, the handheld panel)
  *   aniso=16             anisotropic filtering 1/2/4/8/16
  *   fxaa=1               FXAA on the presented frame
- * RECOMP_GL_SCALE in fo2x_env.txt, when set, overrides both scales. */
-#define FO2_OPTIONS_FILE "sdmc:/switch/fo2x/fo2x_options.txt"
+ * RECOMP_GL_SCALE in clx_env.txt, when set, overrides both scales. */
+#define CLX_OPTIONS_FILE "sdmc:/switch/clx/clx_options.txt"
 static int s_dock_only;                    /* clocks set while docked only */
 static int s_scale_docked = 200, s_scale_handheld = 150, s_scale_env;
 #ifdef NFSU2_VULKAN
@@ -1070,7 +1070,7 @@ extern volatile int nv2a_vk_scale_pct, nv2a_vk_fxaa, nv2a_vk_aniso;
 
 static void options_load(void)
 {
-    FILE *f = fopen(FO2_OPTIONS_FILE, "r");
+    FILE *f = fopen(CLX_OPTIONS_FILE, "r");
     char line[96];
     int fxaa = 1, aniso = 16;
     if (f) {
@@ -1183,7 +1183,7 @@ static void clk_apply(void)
 {
     static const double boost_mhz[3] = { 1785, 768, 1600 };
     int i, any = 0;
-    const char *db = getenv("FO2_DOCK_BOOST");
+    const char *db = getenv("CLX_DOCK_BOOST");
 
     options_load();
     mode_apply();
@@ -1205,7 +1205,7 @@ static void clk_apply(void)
         const char *tool = clk_service_running("hoc:clk") ? "Horizon OC"
                          : clk_service_running("sys:clk") ? "sys-clk" : NULL;
         if (tool && !(f && *f == '1')) {
-            printf("[clock] %s is running: NFSU2_*_MHZ / FO2_DOCK_BOOST ignored, set "
+            printf("[clock] %s is running: NFSU2_*_MHZ / CLX_DOCK_BOOST ignored, set "
                    "clocks in its profile (NFSU2_CLOCK_FORCE=1 overrides)\n", tool);
             any = 0;
         }

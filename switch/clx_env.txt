@@ -1,5 +1,5 @@
-# fo2x_env.txt -- KEY=VALUE per line, '#' comments. Sits next to the NRO as
-# sdmc:/switch/fo2x/fo2x_env.txt; the log then lists every setting as
+# clx_env.txt -- KEY=VALUE per line, '#' comments. Sits next to the NRO as
+# sdmc:/switch/clx/clx_env.txt; the log then lists every setting as
 # "[switch] env KEY=VALUE". switch/build.sh stages this copy only when the
 # SD has none, so edits on the card are kept.
 
@@ -18,17 +18,17 @@ NFSU2_NO_LOG=0
 RECOMP_CULL=0
 
 # Diagnosing slowness: 1 kHz samples of the busy threads into
-# sdmc:/switch/fo2x/prof.bin -- bring it back with fo2x_log.txt.
+# sdmc:/switch/clx/prof.bin -- bring it back with clx_log.txt.
 # Comment out when just playing.
 RECOMP_NX_PROFILE=1
 
 # Clocks: the docked rates, in both modes (more heat and battery handheld).
 # The log shows "[clock] ...". Comment out for the system's (CPU 1020 MHz);
 # the game thread is CPU-bound, so the CPU clock helps directly.
-# FO2_DOCK_BOOST=1 instead (with these commented out): boost while docked only.
+# CLX_DOCK_BOOST=1 instead (with these commented out): boost while docked only.
 NFSU2_CPU_MHZ=1785
 NFSU2_GPU_MHZ=768
 NFSU2_MEM_MHZ=1600
 
-# Picture per mode is in fo2x_options.txt (scale_docked, scale_handheld,
+# Picture per mode is in clx_options.txt (scale_docked, scale_handheld,
 # aniso, fxaa). RECOMP_GL_SCALE=1.5 here would force one scale for both.

@@ -1,13 +1,13 @@
 cmake_minimum_required(VERSION 3.20)
 
 # ============================================================================
-# FlatOut 2 (Xbox, USA/Europe) - Static Recompilation
+# Conker: Live & Reloaded (Xbox, Rare 2005) - Static Recompilation
 #
 # Hosts: Windows (MSVC, D3D11), Linux (GCC, SDL2 + OpenGL) and Nintendo
 # Switch homebrew (devkitA64 + libnx, built with switch/build.sh).
 # ============================================================================
 
-project(fo2_recomp C)
+project(clx_recomp C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -31,7 +31,7 @@ if(NOT EXISTS "${NFSU2_GEN_DIR}/recomp_funcs.h")
 endif()
 
 # The Vulkan renderer (xboxrecomp nv2a_vk) instead of OpenGL. On the Switch it
-# links mesa-switch's static NVK (NVK_SDK) and builds fo2x-vulkan.nro.
+# links mesa-switch's static NVK (NVK_SDK) and builds clx-vulkan.nro.
 option(NFSU2_VULKAN "Render with Vulkan instead of OpenGL" OFF)
 set(XBOXRECOMP_VULKAN ${NFSU2_VULKAN} CACHE BOOL "" FORCE)
 
@@ -75,12 +75,11 @@ if(NFSU2_VULKAN)
     target_compile_definitions(${PROJECT_NAME} PRIVATE NFSU2_VULKAN=1)
 endif()
 
-# No fold of the tiled aperture on every guest access (the Switch default):
-# FlatOut 2's game code never goes through 0xF0000000; the libraries that do
-# (D3D, D3DX, XGRPH, XMV) are lifted device-aware and fold on their own, and
-# the native XMV converter folds its surface. Checked on Linux with the
-# aperture unmapped (RECOMP_NO_TILED=1): intro movies, menus, a race.
-target_compile_definitions(${PROJECT_NAME} PRIVATE RECOMP_FOLD_TILED=0)
+# The tiled aperture (0xF0000000) is folded on every guest access on the
+# Switch (recomp_types.h default). FlatOut 2 turned that off
+# (RECOMP_FOLD_TILED=0) after checking on Linux with RECOMP_NO_TILED=1 that
+# only its device-aware libraries touch the aperture. TODO: check the same
+# for Conker before turning the fold off here.
 
 target_include_directories(${PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -126,16 +125,16 @@ endif()
 # ── Nintendo Switch homebrew (devkitA64 + libnx) ────────────────
 #
 # Build with switch/build.sh. The NRO reads the extracted disc from
-# sdmc:/switch/fo2x/game/ (never an ISO); logs and fo2x_env.txt live in
-# sdmc:/switch/fo2x/.
+# sdmc:/switch/clx/game/ (never an ISO); logs and clx_env.txt live in
+# sdmc:/switch/clx/.
 if(NINTENDO_SWITCH)
-    set(NFSU2_SWITCH_APP_NAME "FlatOut 2 (Xbox recomp)" CACHE STRING
+    set(NFSU2_SWITCH_APP_NAME "Conker: Live & Reloaded (Xbox recomp)" CACHE STRING
         "Title shown in the homebrew menu")
-    set(NFSU2_SWITCH_AUTHOR "flatout2-xbox" CACHE STRING "Author shown in the homebrew menu")
+    set(NFSU2_SWITCH_AUTHOR "conker-lr-xbox" CACHE STRING "Author shown in the homebrew menu")
     # The release lives here, not in the cache: a cached default stays at
     # whatever the build directory was first configured with.
     # -DNFSU2_SWITCH_VERSION_OVERRIDE=x sets another one.
-    set(NFSU2_SWITCH_VERSION "0.1.2")
+    set(NFSU2_SWITCH_VERSION "0.0.1")
     if(NFSU2_SWITCH_VERSION_OVERRIDE)
         set(NFSU2_SWITCH_VERSION "${NFSU2_SWITCH_VERSION_OVERRIDE}")
     endif()
@@ -159,7 +158,7 @@ if(NINTENDO_SWITCH)
     # switch_nx.c's loading screen asks EGL for the on-screen size.
     target_include_directories(${PROJECT_NAME} PRIVATE "$ENV{DEVKITPRO}/portlibs/switch/include")
 
-    set(NFSU2_NACP "${CMAKE_CURRENT_BINARY_DIR}/fo2x.nacp")
+    set(NFSU2_NACP "${CMAKE_CURRENT_BINARY_DIR}/clx.nacp")
     nx_generate_nacp(OUTPUT "${NFSU2_NACP}"
         NAME "${NFSU2_SWITCH_APP_NAME}"
         AUTHOR "${NFSU2_SWITCH_AUTHOR}"

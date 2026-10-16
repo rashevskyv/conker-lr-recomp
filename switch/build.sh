@@ -2,52 +2,52 @@
 # Build the NFSU2 (Xbox) recompilation as a Switch homebrew NRO and stage an
 # SD-card layout:
 #
-#   <SD>/switch/fo2x/fo2x.nro
-#   <SD>/switch/fo2x/game/        the extracted disc: default.xbe, NFSUNDER/, ...
-#   <SD>/switch/fo2x/save/        created on first run
-#   <SD>/switch/fo2x/fo2x_env.txt   optional KEY=VALUE runtime switches
-#   <SD>/switch/fo2x/fo2x_log.txt   written when no nxlink host is listening
+#   <SD>/switch/clx/clx.nro
+#   <SD>/switch/clx/game/        the extracted disc: default.xbe, the disc tree, ...
+#   <SD>/switch/clx/save/        created on first run
+#   <SD>/switch/clx/clx_env.txt   optional KEY=VALUE runtime switches
+#   <SD>/switch/clx/clx_log.txt   written when no nxlink host is listening
 #
 # The game reads the unpacked disc files directly -- never the ISO.
 #
 # Environment:
 #   DEVKITPRO        default /opt/devkitpro (switch-dev, switch-sdl2, switch-mesa)
 #   XBOXRECOMP_DIR   toolkit (default: the vendored xboxrecomp/)
-#   NFSU2_GEN_DIR    lifted C from tools/regen.sh (default /root/fo2x/gen)
-#   NFSU2_GAME_SRC   extracted disc to stage (default /root/fo2x/game)
+#   NFSU2_GEN_DIR    lifted C from tools/regen.sh (default /root/clx/gen)
+#   NFSU2_GAME_SRC   extracted disc to stage (default /root/clx/game)
 #   SD_ROOT          staging SD root (default <repo>/switch_sd)
-#   BUILD_DIR        default /root/fo2x/build-switch
+#   BUILD_DIR        default /root/clx/build-switch
 #   JOBS             parallel compile jobs (default: nproc, capped by memory)
-#   VULKAN=1         the Vulkan renderer: stages fo2x-vulkan.nro, built in
-#                    BUILD_DIR (default /root/fo2x/build-switch-vk) against
+#   VULKAN=1         the Vulkan renderer: stages clx-vulkan.nro, built in
+#                    BUILD_DIR (default /root/clx/build-switch-vk) against
 #                    NVK_SDK (mesa-switch install, default /root/nfsu2x/mesa-sdk/usr/local)
 #                    and GLSLANG_DIR (glslang for the Switch, default /root/nfsu2x/glslang-switch)
 #   LTO=1            link-time optimisation of the lifted code (NFSU2_LTO):
 #                    BUILD_DIR gets a -lto suffix and the NRO is staged as
-#                    fo2x[-vulkan]-lto.nro next to the normal one, for A/B.
+#                    clx[-vulkan]-lto.nro next to the normal one, for A/B.
 #                    LTO_JOBS parallel link jobs (default 4, ~2 GB each)
 #   FFMPEG_DIR       VP6-only LGPL FFmpeg for the movies (tools/build_ffmpeg_vp6.sh
-#                    switch; default /root/fo2x/ffmpeg-vp6-switch). Without
+#                    switch; default /root/clx/ffmpeg-vp6-switch). Without
 #                    it the lifted (slow) decoder plays them.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
 TK="${XBOXRECOMP_DIR:-$REPO/xboxrecomp}"
-GEN="${NFSU2_GEN_DIR:-/root/fo2x/gen}"
-GAME="${NFSU2_GAME_SRC:-/root/fo2x/game}"
+GEN="${NFSU2_GEN_DIR:-/root/clx/gen}"
+GAME="${NFSU2_GAME_SRC:-/root/clx/game}"
 SD="${SD_ROOT:-$REPO/switch_sd}"
 VK="${VULKAN:-0}"
 if [ "$VK" = "1" ]; then
-    BUILD="${BUILD_DIR:-/root/fo2x/build-switch-vk}"
-    NRO_NAME=fo2x-vulkan.nro
+    BUILD="${BUILD_DIR:-/root/clx/build-switch-vk}"
+    NRO_NAME=clx-vulkan.nro
     NVK_SDK="${NVK_SDK:-/root/nfsu2x/mesa-sdk/usr/local}"
     GLSLANG_DIR="${GLSLANG_DIR:-/root/nfsu2x/glslang-switch}"
     VK_ARGS=(-DNFSU2_VULKAN=ON -DNVK_SDK="$NVK_SDK"
              -Dglslang_DIR="$GLSLANG_DIR/lib/cmake/glslang")
 else
-    BUILD="${BUILD_DIR:-/root/fo2x/build-switch}"
-    NRO_NAME=fo2x.nro
+    BUILD="${BUILD_DIR:-/root/clx/build-switch}"
+    NRO_NAME=clx.nro
     VK_ARGS=(-DNFSU2_VULKAN=OFF)
 fi
 
@@ -58,7 +58,7 @@ if [ "${LTO:-0}" = "1" ]; then
     LTO_ARGS=(-DNFSU2_LTO=ON -DNFSU2_LTO_JOBS="${LTO_JOBS:-4}")
 fi
 
-FFMPEG_DIR="${FFMPEG_DIR:-/root/fo2x/ffmpeg-vp6-switch}"
+FFMPEG_DIR="${FFMPEG_DIR:-/root/clx/ffmpeg-vp6-switch}"
 if [ -f "$FFMPEG_DIR/lib/libavcodec.a" ]; then
     FF_ARGS=(-DNFSU2_FFMPEG_DIR="$FFMPEG_DIR")
 else
@@ -86,15 +86,15 @@ cmake -S "$REPO" -B "$BUILD" -G Ninja \
     "${LTO_ARGS[@]}" >/dev/null
 ninja -C "$BUILD" -j"$JOBS"
 
-DEST="$SD/switch/fo2x"
+DEST="$SD/switch/clx"
 mkdir -p "$DEST/game"
-cp "$BUILD/fo2_recomp.nro" "$DEST/$NRO_NAME"
+cp "$BUILD/clx_recomp.nro" "$DEST/$NRO_NAME"
 # Default settings, only when the card has none (edits there are kept).
-[ -f "$DEST/fo2x_env.txt" ] || cp "$REPO/switch/fo2x_env.txt" "$DEST/fo2x_env.txt"
+[ -f "$DEST/clx_env.txt" ] || cp "$REPO/switch/clx_env.txt" "$DEST/clx_env.txt"
 # The disc image is 2.6 GB: copy only what changed.
 rsync -a --size-only "$GAME/" "$DEST/game/" --exclude '*_analysis.json' --exclude UDATA --exclude TDATA --exclude CACHE
 echo
 echo "staged $DEST"
 echo "  $NRO_NAME $(stat -c %s "$DEST/$NRO_NAME") bytes, game/ $(du -sh "$DEST/game" | cut -f1)"
-echo "  copy <SD>/switch/fo2x/ to the card (or point Eden's sdmc at $SD),"
+echo "  copy <SD>/switch/clx/ to the card (or point Eden's sdmc at $SD),"
 echo "  and start it from hbmenu with title takeover (hold R on a game) for full RAM."

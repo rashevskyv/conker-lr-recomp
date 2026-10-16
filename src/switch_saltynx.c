@@ -39,7 +39,7 @@
  *     and checks the magic is still there (the page is shared).
  *
  * Without SaltyNX nothing happens beyond a log line. NFSU2_SALTYNX=0 in
- * fo2x_env.txt turns it off.
+ * clx_env.txt turns it off.
  */
 #ifdef __SWITCH__
 

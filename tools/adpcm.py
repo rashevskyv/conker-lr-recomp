@@ -19,7 +19,7 @@ def dec(data):
 def flat(x):
     n=min(len(x),16384); sp=np.abs(np.fft.rfft(x[:n]*np.hanning(n)))+1e-9; return np.exp(np.log(sp).mean())/sp.mean()
 if __name__=='__main__':
-    pid=int(open('/root/fo2x/run/pid').read()); log=open('/root/fo2x/run/run.log',errors='ignore').read()
+    pid=int(open('/root/clx/run/pid').read()); log=open('/root/clx/run/run.log',errors='ignore').read()
     off=int(re.search(r'host offset 0x([0-9A-Fa-f]+)',log).group(1),16)
     f=open(f'/proc/{pid}/mem','rb',buffering=0)
     for va in [int(a,16) for a in sys.argv[1:]]:

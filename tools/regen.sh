@@ -5,8 +5,8 @@
 #
 # Environment:
 #   XBOXRECOMP_DIR  toolkit            (default: the vendored xboxrecomp/)
-#   FO2_XBE       default.xbe        (default: /root/fo2x/game/default.xbe)
-#   FO2_GEN_DIR   output directory   (default: /root/fo2x/gen)
+#   CLX_XBE       default.xbe        (default: /root/clx/game/default.xbe)
+#   CLX_GEN_DIR   output directory   (default: /root/clx/gen)
 #   LIFT_ONLY=1     skip disasm/func_id/abi (enough after editing
 #                   recomp_manual.c; seeds need the full run)
 #   TRACE_FUNCS     JSON list of addresses whose entries are logged
@@ -22,8 +22,8 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TK="${XBOXRECOMP_DIR:-$HERE/xboxrecomp}"
-XBE="${FO2_XBE:-/root/fo2x/game/default.xbe}"
-GEN="${FO2_GEN_DIR:-/root/fo2x/gen}"
+XBE="${CLX_XBE:-/root/clx/game/default.xbe}"
+GEN="${CLX_GEN_DIR:-/root/clx/gen}"
 
 cd "$TK"
 if [ "${LIFT_ONLY:-0}" != "1" ]; then
@@ -38,7 +38,7 @@ mkdir -p "$GEN"
 # recomp_types.h is written only when absent, so a stale copy would hide
 # register-model changes in the toolkit. Nothing here edits it by hand.
 rm -f "$GEN/recomp_types.h"
-python3 -m tools.recomp "$XBE" --game-name "FlatOut 2" --all --split 250 \
+python3 -m tools.recomp "$XBE" --game-name "Conker: Live & Reloaded" --all --split 250 \
     --gen-dir "$GEN" --exclude-manual "$HERE/src/recomp_manual.c" \
     --mmio-sections DSOUND,XPP,D3D,D3DX,XGRPH,XMV \
     ${TRACE_FUNCS:+--trace-functions "$TRACE_FUNCS"}

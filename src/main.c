@@ -1,15 +1,15 @@
 /**
- * FlatOut 2 (Xbox) - recompiled game entry point
+ * Conker: Live & Reloaded (Xbox) - recompiled game entry point
  *
  * Boot order (same on every host):
  *   crash reporter -> load default.xbe -> xbox_MemoryLayoutInit ->
  *   xbox_kernel_init -> xbox_path_init -> xbox_kernel_bridge_init ->
  *   g_esp = XBOX_STACK_TOP -> recomp_dispatch_init -> xbe_entry_point()
  *
- * Game data is the extracted disc (default.xbe, flatout2.bfs, Data/). Where it is
+ * Game data is the extracted disc (default.xbe and the disc tree). Where it is
  * looked for:
  *   Windows/Linux: $NFSU2_GAME_DIR, else ./game
- *   Switch:        sdmc:/switch/fo2x/game
+ *   Switch:        sdmc:/switch/clx/game
  */
 
 #ifdef _WIN32
@@ -65,12 +65,14 @@ extern void xbe_entry_point(void);
 extern int recomp_dispatch_init(void);
 extern void xbox_path_init(const char *game_dir, const char *save_dir);
 
+/* TODO: FlatOut 2's entry point; set Conker's from tools.xbe_parser (only
+ * printed here: the lifted xbe_entry_point() is what runs). */
 #define NFSU2_ENTRY_POINT 0x0013216Du
 
 
 #if defined(__SWITCH__)
-#  define NFSU2_DEFAULT_GAME_DIR "sdmc:/switch/fo2x/game"
-#  define NFSU2_DEFAULT_SAVE_DIR "sdmc:/switch/fo2x/save"
+#  define NFSU2_DEFAULT_GAME_DIR "sdmc:/switch/clx/game"
+#  define NFSU2_DEFAULT_SAVE_DIR "sdmc:/switch/clx/save"
 #else
 #  define NFSU2_DEFAULT_GAME_DIR "game"
 #  define NFSU2_DEFAULT_SAVE_DIR NULL
@@ -231,11 +233,11 @@ static void fatal(const char *msg)
 {
     fprintf(stderr, "[FATAL] %s\n", msg);
 #if defined(_WIN32)
-    MessageBoxA(NULL, msg, "FlatOut 2 recomp", MB_ICONERROR);
+    MessageBoxA(NULL, msg, "Conker: Live & Reloaded recomp", MB_ICONERROR);
 #elif defined(__SWITCH__)
     switch_error_dialog(msg, NULL);
 #else
-    SDL_ShowSimpleMessageBox(0x10, "FlatOut 2 recomp", msg, NULL);
+    SDL_ShowSimpleMessageBox(0x10, "Conker: Live & Reloaded recomp", msg, NULL);
 #endif
 }
 
@@ -300,7 +302,7 @@ static int game_main(void)
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
 
-    printf("=== FlatOut 2 (Xbox) - static recompilation ===\n");
+    printf("=== Conker: Live & Reloaded (Xbox) - static recompilation ===\n");
     install_crash_reporter();
     if (getenv("NFSU2_EXIT_TRACE"))
         atexit(print_guest_state);
@@ -321,14 +323,10 @@ static int game_main(void)
     /* The executor's off-screen batch cull (an NFSU2 speed-up) dropped draws
      * in Burnout 3; off until checked on this title. */
     setenv("RECOMP_CULL", "0", 0);
-    /* FMOD sends every effect to mixbins 6/7 and the same signal at half
-     * level to the reverb send 10, which on hardware its DSP image turns into
-     * reverb. With the DSP stubbed, keep only a little of it (apu_dsp.c). */
-    setenv("RECOMP_APU_DOWNMIX", "10:0.25:0.25", 0);
 #endif
 #if defined(__SWITCH__)
     /* Every periodic log line flushes to the SD card; keep the log to what
-     * matters on a console. RECOMP_QUIET=0 in fo2x_env.txt brings it back. */
+     * matters on a console. RECOMP_QUIET=0 in clx_env.txt brings it back. */
     setenv("RECOMP_QUIET", "1", 0);
 #endif
 
