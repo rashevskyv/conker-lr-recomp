@@ -9,7 +9,7 @@ Burnout 3 ports.
 `references/`. Follow its phases and gates. Write every finding into this file
 (section "Findings": symptom, cause, address, fix, how found, date).
 
-## State (2026-10-16)
+## State (2026-10-16, updated)
 
 - Base: a copy of `antoxa2584x/flatout2-sw` @ 375edee (newest toolkit and game
   layer). FO2's own notes: `docs/donor/flatout2-CLAUDE.md`, `docs/donor/flatout2-README.md`.
@@ -64,6 +64,11 @@ Burnout 3 ports.
   Solo → Beach Dead → team → class loaded the level: briefing (binoculars) and the
   in-level cutscene render. Then an unresolved ICALL (0x00359E00) and the loader
   spun; seeded.
+- **Single player plays (2026-10-16, Linux):** the title scene, menus, the opening
+  cutscene and the first field (Hungover) render; Conker moves with the stick. Main
+  goal (user): the single-player campaign; multiplayer is low priority. Fixed on the
+  way: x87 `fincstp` (camera), table-only methods after a `jmp` (opening crash),
+  A8L8 textures (fur). See Findings.
 - **Driving menus:** `RECOMP_PAD_LIVE=$PWD/pad.live` + `RECOMP_GL_DUMP=$PWD/f,10`; append
   one line per press (`a:400`, `down:150`, `right:120`, `start:400`) and look at the
   newest BMP. At ~4-8 fps on llvmpipe: hold A/START 400 ms (shorter ones are missed),
@@ -320,3 +325,24 @@ disassemble). Every hook is a function start in `functions.json`.
   `test_data_ptr_realign.py`. How found: crash report, then a scan of every .rdata/
   .data dword pointing into .text at a non-function address that follows a `jmp`
   (4 hits, 2 real).
+- **2026-10-16 · Single-player gameplay reached (Linux, GL).** Title menu = camera
+  moves between Game 1/2/3, Xbox Live & Co, Options (left/right, 150 ms). Game 1 ->
+  A -> New Game (or Play on a saved slot) -> opening (~4.5 min at ~4 fps, START does
+  not skip) -> the first field (Hungover): the stick moves Conker and the camera
+  follows. On a saved slot Game 1 -> A -> Play loads the level directly (~300
+  frames). The title ignores the first presses after it appears: A (opens Live),
+  B (back), then left x3 is reliable.
+  Audio (`RECOMP_AUDIO_DUMP=$PWD/audio.raw,5,90`): never silent; intro movie peak
+  ~7400, title music RMS ~350-500. XACT plays.
+- **2026-10-16 · Conker was a pink egg: A8L8 textures were not decoded.** The fur
+  shells (5 passes of the same mesh, shader stages 0x422) sample an A8L8 (0x1A)
+  texture; `sample_texture` had no case for it, so both back ends uploaded the 1x1
+  magenta "not decodable" texture. Also missing: AL8 (0x01/0x1B), G8B8 (0x28/0x17,
+  a bump-map source here), R8B8 (0x29/0x16). Fix (toolkit): decode them, first
+  named channel in the high byte (`test_tex_two_channel.py`). How found: frame trace
+  in gameplay, draws at the blob's screen position, their `tex fmt` colour bytes
+  against the decoder's switch. From behind, Conker is then a big fuzzy shape: his
+  tail, right (side view shows head and ears). The trace now also prints the
+  combiner registers (`rc control`, per stage colour/alpha ICW/OCW, factors);
+  the shells' alpha is T2.a through stages 1-3. Still open: BUMPENVMAP and the DOT_* texture modes
+  sample as plain 2D on GL (gl_psh.c).
