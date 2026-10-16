@@ -282,3 +282,22 @@ disassemble). Every hook is a function start in `functions.json`.
   a float/int translation bug in the round logic (run with `RECOMP_NATIVE=0` to rule
   out the native `_ftol2`). Single player (Bad Fur Day) not tried yet: it is not in
   this front end (Xbox Live / System Link / Dumbots / Profiles).
+- **2026-10-16 · Single player reached.** The dark title screen is the
+  single-player front end (`aid\text\English\UIFrontend`: GAME_1..3, CHAPTERS, LIVE).
+  On it **left + A** picks Bad Fur Day (a new save `UDATA\4d530051\10C2167B1952\
+  conker.bin` is created, then "A Rare Game" and the opening play); A, up+A, down+A
+  pick Live (the multiplayer front end). START does nothing there.
+- **2026-10-16 · Title/attract frames were black: the flip showed an offscreen pass.**
+  The executor and back ends presented the last surface drawn; this front end ends
+  each frame with a 128x128/256x256 offscreen pass. Fix (toolkit): remember the
+  scanned-out buffers (PCRTC_START) and present the last of those drawn
+  (`g_nv2a_present_va`, `test_present_scanout.py`). The attract mode now shows.
+- **2026-10-16 · Open: the single-player camera is degenerate.** Title scene and the
+  opening cutscene render with the camera inside/next to geometry. Frame trace with
+  `RECOMP_FTRACE_CONSTS=1`: the main scene's view rows c[96..98] are
+  (-0.028,1.986,-0.118,-178), (0.436,2.108,1.824,-194), (0.019,1.998,0.079,-180):
+  rows 0 and 2 both ~ "up" (not orthonormal); the 128x128 save-slot portraits use
+  sane matrices. The game clock is fine (`CLX_TIME_PROBE=1`: 0x416770 ms tracks wall
+  time; the CRT 64-bit helpers `_allmul` 0x470A00, 0x470D50, 0x470EA0 checked against
+  host arithmetic: 0 mismatches). Next: find the writer of the view matrix (gdb
+  watchpoint on its guest address) and the mis-lifted instruction in it.
