@@ -185,9 +185,10 @@ disassemble). Every hook is a function start in `functions.json`.
   (same class as FO2/B3/Carbon's XPP seeds, which were found only at run time). How
   found: walk every dword of the table, keep those pointing into XPP outside the table,
   classify against `functions.json` (start / inside / gap).
-- **2026-10-16 · `pgrep -f regen.sh | xargs kill -9` killed the calling shell.** The
-  pattern matched the command line of the shell running it (the skill warns about
-  this). Kill by PID from `pgrep -f "python3 -m tools.recomp"` instead.
+- **2026-10-16 · `pgrep -f regen.sh | xargs kill -9` killed the calling shell** (and
+  later `pkill -f "ninja -C build/linux"` did the same). The pattern matches the
+  command line of the shell running it. Use `pgrep -x ninja` / exact process names,
+  or a PID file.
 - **2026-10-16 · Untranslated instructions after the first regen.** `summary.json`
   lists ~40 mnemonics as unimplemented. Most (outsb/insb/outsd/arpl/das/aaa/aas/bound,
   lcall/ljmp, sysret, sldt) are data decoded as code inside detected "functions" and
@@ -232,3 +233,16 @@ disassemble). Every hook is a function start in `functions.json`.
 - **2026-10-16 · `stmxcsr`/`ldmxcsr` at 0x002A65DA/0x002A65ED** (init: sets FTZ, bit
   15). Untranslated no-ops; denormals are not flushed. Revisit only if float results
   differ.
+- **2026-10-16 · Functions reached only through .rdata/.data tables were not lifted.**
+  Runtime: `[ICALL] Failed` at 0x0002D710 (a method in 33 vtables) then a crash at
+  0x8B1975FF; 0x00499849 (XNET, table inside XNET code). Cause 1 (fixed in
+  `tools/disasm/functions.py`, `test_data_ptr_realign.py`): the data-pointer pass
+  required the target to be a sweep instruction boundary; after a byte jump table
+  `05 cc cc cc` the sweep is out of phase. Now taken after a ret/int3 padding when it
+  decodes as a returning body (found 0x2D710, 0x7C1C0). Cause 2 (open): 12 targets
+  right after a `ret` (0xD70B0, 0x1350E0, 0x1371C0, 0x145060, 0x153340, 0x1664E0,
+  0x167530, 0x180CB0, 0x1AF3C0, 0x27BC10, 0x29D0D0, 0x4B1FF9) are still not taken by
+  the pass; seeded. How found: scan every aligned dword of .rdata/.data/.data1/XON_RD
+  for a code address that is not a function start, preceded by ret or 16-aligned
+  after int3, first instruction not int3/nop (41 hits; SEH filter funclets
+  `mov eax, [ebp-0x14]` and data-looking "INSIDE" hits dropped).
