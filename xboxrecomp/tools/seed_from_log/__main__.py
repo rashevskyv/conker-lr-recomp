@@ -76,6 +76,17 @@ def scan_log(text):
     return out
 
 
+
+def seeded_starts(existing):
+    """Lower-case "start" strings of a seed file's entries.
+
+    Entries without "start" are notes (a port keeps a donor's seeds as
+    {"fo2_start": ..., "note": ...} until their address in the new XBE is
+    found); tools.disasm skips them, and so does this.
+    """
+    return {e["start"].lower() for e in existing
+            if isinstance(e, dict) and "start" in e}
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -118,7 +129,7 @@ def main(argv=None):
     starts = [b[0] for b in bounds]
 
     existing = json.loads(args.seeds.read_text()) if args.seeds.exists() else []
-    have = {e["start"].lower() for e in existing if isinstance(e, dict)}
+    have = seeded_starts(existing)
 
     added = 0
     for va, reason in sorted(candidates.items()):
