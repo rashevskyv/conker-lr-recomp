@@ -541,6 +541,12 @@ static void mkdir_p(const char* path)
         xbox_log(XBOX_LOG_WARN, XBOX_LOG_PATH, "mkdir %s: %s", tmp, strerror(errno));
 }
 
+/* The unpacked disc's host directory (kernel_file.c dates its files). */
+const char *xbox_path_game_dir(void)
+{
+    return s_game_dir;
+}
+
 void xbox_path_init(const char* game_dir, const char* save_dir)
 {
     if (game_dir) {

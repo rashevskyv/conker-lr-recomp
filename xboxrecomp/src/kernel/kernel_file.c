@@ -24,6 +24,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <sys/statvfs.h>
 #include <dirent.h>
 #include <fnmatch.h>
@@ -894,7 +895,31 @@ static int handle_stat(HANDLE h, int fd, struct stat *st)
         const char *p = w32_handle_path(h);
         return p ? stat(p, st) : -1;
     }
+#if defined(__SWITCH__)
+    /* libnx's stat and fstat leave every time at 0 (seen in Eden; the
+     * console not checked yet). Conker keeps copies of its XACT banks on Z:, copies a
+     * bank only when the copy's time differs from the disc file's; with both
+     * at 0 nothing was copied, the banks read back empty (ERROR_INVALID_DATA)
+     * and the title showed its dirty-disc screen. Disc files get one fixed
+     * date (the disc never changes), everything else the current time: what
+     * Linux reports in effect, where a fresh Z: copy is newer than the disc. */
+    {
+        const char *p = w32_handle_path(h);
+        const char *g = xbox_path_game_dir();
+        size_t gl = strlen(g);
+        if (fstat(fd, st) != 0)
+            return -1;
+        if (st->st_mtime == 0) {
+            time_t t = (p && gl && strncmp(p, g, gl) == 0 && (p[gl] == '/' || !p[gl]))
+                       ? (time_t)1114646400     /* 2005-04-28, Conker's XBE build date */
+                       : time(NULL);
+            st->st_atime = st->st_mtime = st->st_ctime = t;
+        }
+        return 0;
+    }
+#else
     return fstat(fd, st);
+#endif
 }
 
 NTSTATUS __stdcall xbox_NtCreateFile(

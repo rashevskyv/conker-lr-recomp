@@ -175,16 +175,39 @@ the disc inside WSL: the first unpack grew the vhdx, filled D: and turned WSL re
   with no changes). It stages straight into Eden's sdmc; rsync of the disc onto itself is a no-op.
 - Eden: `eden.exe -g E:\Switch\Eden\user\sdmc\switch\clx\clx.nro`, close with
   `CloseMainWindow()`, force only after 15 s. Close Eden before moving `save/` (it holds files).
+- Linux reference build (same gen, ~10 min with -j12): `cmake -S . -B /root/clx/build-linux -G Ninja
+  -DNFSU2_GEN_DIR=/root/clx/gen -DXBOXRECOMP_DIR=/root/clx/xboxrecomp && ninja -C /root/clx/build-linux`;
+  run from `/root/clx/run` with `NFSU2_GAME_DIR=/mnt/e/Switch/Eden/user/sdmc/switch/clx/game
+  SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy`; its save is `~/.local/share/xboxrecomp`.
 - Shell traps: `wsl -- bash -lc '...'` expands `$VAR` once more on the way in (`$?`
   printed the wrong value, `$D` became empty), and Git Bash turns `/mnt/...` arguments into
   `C:/Program Files/Git/mnt/...`. Pipe a script instead: `wsl -u root -- bash -s < script.sh`.
 - Logs: Switch sets `RECOMP_QUIET=1` by default; `RECOMP_QUIET=0` in `clx_env.txt` brings back
   the `[READ]` lines. `RECOMP_KERNEL_LOG_BUDGET=1000000` logs every kernel call (1 MB/5 s).
 
-**Eden results.** Boots: 27/27 sections, SetDisplayMode, the Conker logo frame, menus'
-files, XACT banks. Then the title's dirty-disc screen (`XeLoadSection(dirtydisk_bitmap)`, main
-thread in `jmp $` at 0x001F04F0, 0 fps, vblank 0 Hz) at ~5 s. Findings so far:
+**Eden results (2026-10-16).** Boots, plays `BootIntro.xmv` at 33-37 fps and reaches the
+front end ("Xbox Live & Co" bar scene, ~13 fps in Eden, render scale 200%). Before the fix
+below the title stopped at ~5 s on its dirty-disc screen (`XeLoadSection(dirtydisk_bitmap)`,
+main thread in `jmp $` at 0x001F04F0, 0 fps, vblank 0 Hz).
 
+- **Dirty-disc screen: file times were 0 on Horizon (fixed).** Conker copies its XACT
+  banks (`dvddataudio\*.xwb`) into the Z: cache and copies a bank only when the copy's
+  time differs from the disc file's. libnx's `fstat`/`stat` leave every time at 0 (seen in
+  Eden), so the empty Z: copy looked current, nothing was copied, two bank requests read
+  back empty and ended with status 13 (ERROR_INVALID_DATA), and 0x002AA990 sent the title
+  to the dirty-disc screen. Fix (`kernel_file.c` `handle_stat`, `__SWITCH__`): a time of 0
+  becomes 2005-04-28 for files under the game dir and the current time for everything
+  else, as Linux reports in effect. Console not checked (it may report real times; then
+  the fix does nothing there). No Python test: the code is Horizon-only.
+  How found: `CLX_IO_PROBE=1` named the requests and status 13; a Linux build here from the
+  same gen and disc passed; gdb on Linux (`set disable-randomization off`; registers are
+  `*(unsigned*)&_rr`, memory at `g_xbox_mem_offset + va`) showed the copy pipeline
+  (0x002AB260 -> 0x001F63A0 -> 0x002A37B0 -> 0x000601D0 -> 0x000606B0 writes; jobs queued by
+  0x0005FFE0 -> 0x00060130 -> 0x000602E0) and a hardware watchpoint on its job slot showed
+  no job on Switch; a temporary `[QINFO]` print in `NtQueryInformationFile` showed mtime 0
+  on Switch and real times on Linux. Not the cause (tested): native `_ftol2`, the extended
+  VMA, RAM mirrors (`RECOMP_NO_MIRRORS=1` on Linux passes), a poisoned cache, slowness
+  (Linux throttled ~10x passes), the FileFsSizeInformation fallback (8 GB = 2^33).
 - **Extended VMA: off on Horizon, as on Linux.** Conker reserves and commits its own memory at
   guest 0x74000000+ (above RAM + mirror range). On Linux that host reservation always fails
   (`Extended VMA: FAILED ... error 8`), the title's commit is refused and it falls back to RAM:
@@ -196,32 +219,6 @@ thread in `jmp $` at 0x001F04F0, 0 fps, vblank 0 Hz) at ~5 s. Findings so far:
   `bridge_va_mapped` knew only RAM and the contiguous window: `NtReadFile` of the font into
   0x7402C8CC and `NtWriteFile` from 0x7400C860 answered STATUS_ACCESS_VIOLATION. Fix:
   `guest_vmem_committed()`; test `tools/recomp/test_vmem_committed.py`.
-- **Open: dirty-disc screen, Switch only.** 0x002AA990 walks the title's pending-read list
-  (node+8 request, request+4 object, object+4 status); a status outside 996..997 goes to the
-  dirty-disc screen. Probe `CLX_IO_PROBE=1` (wrapper in `recomp_manual.c`): two requests end
-  with status 13 (ERROR_INVALID_DATA) right after `am_frontend_lp.xwb` and `m_frontend_lp.xwb`
-  (XACT streaming banks) are opened. Every `[READ]` before it got all its bytes.
-  - **Linux build here, same gen, same disc, clean save: passes** (BootIntro.xmv, 1140
-    frames in 60 s, no `[io]` line). Build: `cmake -S . -B /root/clx/build-linux -G Ninja
-    -DNFSU2_GEN_DIR=/root/clx/gen -DXBOXRECOMP_DIR=/root/clx/xboxrecomp`; run from
-    `/root/clx/run` with `NFSU2_GAME_DIR=/mnt/e/.../clx/game SDL_VIDEODRIVER=offscreen
-    SDL_AUDIODRIVER=dummy`; Linux's save is `~/.local/share/xboxrecomp`.
-  - Difference: Linux copies the XACT banks into the Z: cache (2700 `NtWriteFile` from XAPI
-    WriteFile 0x0042BDC6; `Cache/Audio/sfx_frontend.xwb` = 1648640 bytes). Switch never calls
-    them; its cache files stay 0 bytes, also from a clean `save/`.
-  - Main-thread kernel calls (budget 1000000, both logs in `E:\conker-data\eden-runs\`) are
-    identical up to an XACT loop that only enters/leaves critical sections (ret 0x004007E8).
-    Next call: Linux `NtSetInformationFile` (226, ret 0x0042C066) on the Z: file, then the
-    copy; Switch `NtAllocateVirtualMemory` (184, ret 0x0042E634), no copy. So a decision made
-    in guest code between those calls differs on AArch64.
-  - The XACT 260 KB streaming buffer (`NtAllocateVirtualMemory` size 266240, MEM_TOP_DOWN)
-    is allocated before that loop on Linux and after it on Switch: the work order differs.
-  - Not the cause: native `_ftol2` (`RECOMP_NATIVE=0`), the extended VMA, a poisoned cache,
-    plain slowness (Linux throttled ~10x with SIGSTOP 180 ms / SIGCONT 20 ms still passes).
-    Next: find the branch between 0x004007E8 and the two calls (trace the caller chain with
-    `TRACE_FUNCS`), then compare its inputs (file sizes/times from `NtQueryInformationFile`
-    on Horizon's fs, or a lifted computation that differs at -O2 on AArch64; the Switch
-    build uses -O2, Linux -O1).
 
 ## Rules
 
