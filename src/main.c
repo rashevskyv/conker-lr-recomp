@@ -65,9 +65,9 @@ extern void xbe_entry_point(void);
 extern int recomp_dispatch_init(void);
 extern void xbox_path_init(const char *game_dir, const char *save_dir);
 
-/* TODO: FlatOut 2's entry point; set Conker's from tools.xbe_parser (only
+/* Conker's XBE entry point (tools.xbe_parser; only
  * printed here: the lifted xbe_entry_point() is what runs). */
-#define NFSU2_ENTRY_POINT 0x0013216Du
+#define NFSU2_ENTRY_POINT 0x0042F0E9u
 
 
 #if defined(__SWITCH__)
