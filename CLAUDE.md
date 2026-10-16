@@ -11,11 +11,26 @@ Burnout 3 ports.
 
 ## State (2026-10-16)
 
-- This repo is a copy of `antoxa2584x/flatout2-sw` @ 375edee (newest toolkit and
-  game layer). Nothing is adapted to Conker yet: `src/`, `config/`, `tools/regen.sh`,
-  `switch/build.sh`, `CMakeLists.txt` still hold FlatOut 2's addresses and `fo2x`
-  names. FO2's own notes: `docs/donor/flatout2-CLAUDE.md`, `docs/donor/flatout2-README.md`.
-- Phase 0 and Phase 1 of the skill are the next work.
+- Base: a copy of `antoxa2584x/flatout2-sw` @ 375edee (newest toolkit and game
+  layer). FO2's own notes: `docs/donor/flatout2-CLAUDE.md`, `docs/donor/flatout2-README.md`.
+- **Phase 1 done** (game layer adapted, no XBE needed):
+  - prefix `fo2x` → `clx`: `sdmc:/switch/clx/`, `clx_env.txt`, `clx_log.txt`,
+    `clx_options.txt`, `clx.nro`/`clx.nacp`, CMake project `clx_recomp`, work dirs
+    `/root/clx/{game,gen,build-switch}`; env `FO2_*` → `CLX_*` (`CLX_XBE`,
+    `CLX_GEN_DIR` in `tools/regen.sh`, `CLX_DOCK_BOOST`). `NFSU2_*` names kept.
+  - `src/recomp_manual.c`: only the generic CRT/D3D/DSOUND hooks (memmove, `_ftol2`,
+    BlockOnTime, vblank/PGRAPH, DSP ack, EP watchdog, AC'97 reset). Each still has FO2
+    addresses, so each is in `#if 0` with `TODO: find in Conker XBE with
+    scripts/match_hooks.py` and the FO2 VA. Remove the `#if 0` when its address is found.
+  - `config/seed_functions.json`: FO2's 9 XPP/thread seeds kept as notes only
+    (`"fo2_start"`, no `"start"`): tools.disasm ignores them until matched.
+  - `src/main.c`: `NFSU2_ENTRY_POINT` is FO2's (TODO, only printed). FO2's
+    `RECOMP_APU_DOWNMIX` (FMOD) default removed. CMake: FO2's `RECOMP_FOLD_TILED=0`
+    removed (Switch default folds); re-check for Conker before turning it off.
+  - `tools/regen.sh`: `--mmio-sections DSOUND,XPP,D3D,D3DX,XGRPH,XMV` is still FO2's
+    list: set it from Conker's section names in Phase 0.
+- **Next: Phase 0** (needs `default.xbe`): xbe_parser facts here, then hooks/seeds by
+  `match_hooks.py` against FO2/Carbon/Burnout 3 XBEs, then Phase 2 (full regen).
 - The game's `default.xbe` is provided by the user. Ask where to download it if it is
   not in `game/`. Never commit it, the disc or anything from it (`.gitignore` covers
   `game/`, `*.xbe`, `*.iso`, `gen/`, `switch_sd/`).
@@ -53,4 +68,30 @@ Burnout 3 ports.
 
 ## Findings
 
-(none yet)
+- **2026-10-16 · CMake configure without `gen/` stops by design.** Symptom: `No
+  generated code in .../src/recomp/gen`. Cause: `CMakeLists.txt` requires
+  `$NFSU2_GEN_DIR/recomp_funcs.h`. Check without a regen: a stub gen dir with
+  `recomp_funcs.h` = `#include "recomp_types.h"` plus a copy of
+  `xboxrecomp/templates/runtime/recomp_types.h`; then configure and
+  `ninja <all .a targets> CMakeFiles/clx_recomp.dir/src/*.c.o` builds every runtime
+  library and the game layer (GL and Vulkan) with 0 errors; only the link needs gen/.
+- **2026-10-16 · Vulkan configure needs packages `install_deps.sh` does not install.**
+  Symptom: `find_package(glslang)` fails in `xboxrecomp/src/nv2a_vk/CMakeLists.txt`.
+  Fix (Ubuntu 24.04): `apt-get install glslang-dev glslang-tools libvulkan-dev
+  mesa-vulkan-drivers spirv-tools` (the last two give lavapipe too).
+- **2026-10-16 · Toolkit tests: run as modules with pytest, not as scripts.**
+  `python3 tools/recomp/test_X.py` fails for 57 of 85 files (relative imports, no
+  pytest). From `xboxrecomp/`: `pip install pytest numpy Pillow`, then
+  `python3 -m pytest tools/recomp tools/disasm -q` → 548 passed, 13 failed. The 13
+  fail the same on the donor commit (no toolkit change of ours touches them): tests
+  that compile lifter output standalone miss `RECOMP_RR_DECL` /
+  `recomp_leaf_ld_*` (register-locals translator newer than the tests:
+  test_incdec_result, test_lifter_rep_compare_flags ×3, test_result_sign_width,
+  test_sar_width), expected-text drift (test_flag_sse_compare,
+  test_function_coalescence ×3, test_icall_guarded, test_icall_guarded_runtime), and
+  test_runtime_helpers_defined reading the Windows template main.c. Not blocking;
+  with `RECOMP_LEAF_LOCALS=0 RECOMP_REG_LOCALS=0 RECOMP_X87_LOCALS=0` 9 still fail.
+  `scripts/match_hooks.py --selftest` → `selftest ok`.
+- **2026-10-16 · `tools.seed_from_log` crashed on a seed entry without `"start"`**
+  (KeyError merging into our note-only seed file). Fix: `seeded_starts()` skips such
+  entries as `tools.disasm` does; test `tools/recomp/test_seed_note_entries.py`.
