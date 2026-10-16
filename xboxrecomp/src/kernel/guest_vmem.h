@@ -26,3 +26,6 @@ int guest_vmem_free(uint32_t *base, uint32_t *size, uint32_t free_type,
  *             State, Protect, Type } -- the 28-byte guest
  *             MEMORY_BASIC_INFORMATION layout, minus padding. */
 int guest_vmem_query(uint32_t address, uint32_t info[7]);
+/* 1 when every page of [va, va + bytes) is committed here (a title's own
+ * extended-VMA buffer that a kernel export may read or write). */
+int guest_vmem_committed(uint32_t va, uint32_t bytes);

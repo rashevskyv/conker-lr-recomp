@@ -103,6 +103,8 @@ static int bridge_va_mapped(uint32_t va, uint32_t bytes)
         return 0;
     if (end <= mapped)
         return 1;
+    if (guest_vmem_committed(va, bytes))      /* title's extended-VMA buffer */
+        return 1;
     return va >= XBOX_CONTIG_BASE
         && end <= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE;
 }

@@ -269,6 +269,19 @@ int guest_vmem_free(uint32_t *base, uint32_t *size, uint32_t free_type,
     return 1;
 }
 
+int guest_vmem_committed(uint32_t va, uint32_t bytes)
+{
+    uint64_t end = (uint64_t)va + bytes;
+    uint32_t p;
+
+    if (!bytes || va < g_xbox_total_ram || end > VMEM_TOP)
+        return 0;
+    for (p = page_index(va); p <= page_index((uint32_t)(end - 1)); ++p)
+        if (s_pages[p].state != MEM_COMMIT_FLAG)
+            return 0;
+    return 1;
+}
+
 int guest_vmem_query(uint32_t address, uint32_t info[7])
 {
     guest_page_t first;
