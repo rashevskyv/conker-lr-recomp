@@ -309,3 +309,14 @@ disassemble). Every hook is a function start in `functions.json`.
   function reading `_rr` (= `$fs_base - 0x11FE0` in this build: see the TLS add in
   the function prologue). Pitfall: in gdb `$esp`/`$edx` are the real registers;
   `set $esp=...` corrupted the process. Use other names.
+- **2026-10-16 · Crash in the single-player opening: vtable methods after a `jmp`.**
+  After the fincstp fix the opening (Microsoft presents ... throne room, Bad Fur Day
+  logo, phone call) ran ~4 minutes, then 565 `[ICALL] Failed` at 0x0014FE60 and a
+  crash. 0x0014FE60 (in two .rdata tables) sits right after `jmp [eax*4+0x597C58]`
+  and runs 134 instructions to its first jump; the data-pointer pass probes a gap
+  target with a 64-instruction cap and refused it. Same for 0x000CF610 (after a tail
+  `jmp`, 109). Fix (toolkit): no cap when nothing can fall into the address (ret,
+  padding, jump table or unconditional jmp right before it), `_follows_jmp`;
+  `test_data_ptr_realign.py`. How found: crash report, then a scan of every .rdata/
+  .data dword pointing into .text at a non-function address that follows a `jmp`
+  (4 hits, 2 real).
