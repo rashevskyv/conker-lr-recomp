@@ -540,6 +540,36 @@ void sub_004167B0(void)
         fprintf(stderr, "[time] 0x4167B0 -> %g (top %d)\n", g_fp_stack[g_fp_top & 7], g_fp_top);
 }
 
+/* ── Debug probe: failed async reads (CLX_IO_PROBE=1) ─────────
+ *
+ * 0x002AA990 (stdcall, 1 arg) walks the title's list of pending reads:
+ * node+4 next, node+8 request, request+4 object, object+4 status. A status
+ * outside 996..997 (IO incomplete/pending) sends the title to its dirty-disc screen
+ * (0x001F04F0). Logs every such request before the walk. */
+extern void sub_002AA990_gen(void);
+
+void sub_002AA990(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("CLX_IO_PROBE"); on = e && *e == '1'; }
+    if (on) {
+        uint32_t node = MEM32(MEM32(esp + 4) + 4);
+        int guard = 0;
+        for (; node && guard < 64; node = MEM32(node + 4), guard++) {
+            uint32_t req = MEM32(node + 8), obj = req ? MEM32(req + 4) : 0;
+            uint32_t st = obj ? MEM32(obj + 4) : 0;
+            if (MEM32(node + 0xC) || !obj || !st || (st > 0x3E3 && st <= 0x3E5))
+                continue;
+            fprintf(stderr, "[io] failed read: node %08X req %08X obj %08X status %u"
+                            " obj: %08X %08X %08X %08X %08X %08X %08X %08X\n",
+                    node, req, obj, st, MEM32(obj), MEM32(obj + 4), MEM32(obj + 8),
+                    MEM32(obj + 12), MEM32(obj + 16), MEM32(obj + 20), MEM32(obj + 24),
+                    MEM32(obj + 28));
+        }
+    }
+    sub_002AA990_gen();
+}
+
 /* ── Manual function overrides ─────────────────────────────── */
 
 /*

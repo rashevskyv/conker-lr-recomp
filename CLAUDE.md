@@ -153,6 +153,58 @@ disassemble). Every hook is a function start in `functions.json`.
 - Working dirs inside the repo, all git-ignored: `game/` (unpacked disc or XBE), `gen/`
   (lifted C), `build/`. Use `--split 250`: bigger chunks run out of memory.
 
+## Switch build on the user's PC (local session, branch `switch-local-build`)
+
+**Layout (2026-10-16).** WSL Ubuntu-24.04's disk is `D:\WSL\Ubuntu\ext4.vhdx`. Never put
+the disc inside WSL: the first unpack grew the vhdx, filled D: and turned WSL read-only
+(ext4 I/O errors, `wsl` could not start a shell). The disc lives outside the vhdx:
+
+| What | Where |
+|---|---|
+| Unpacked disc (881 files, 4.5 GB, `default.xbe` SHA-1 checked) | `E:\Switch\Eden\user\sdmc\switch\clx\game` = Eden's `sdmc:/switch/clx/game` |
+| Toolkit copy for regen (tool outputs need room) | `/root/clx/xboxrecomp` (rsync from the repo, `XBOXRECOMP_DIR`) |
+| Lifted C, builds | `/root/clx/gen`, `/root/clx/build-switch`, `/root/clx/build-linux` |
+| Eden | `E:\Switch\Eden\eden.exe`, portable `user\`; a second, unrelated Eden may run from another folder |
+| Run logs and archived `save/` dirs | `E:\conker-data\eden-runs\` |
+
+- Regen: `XBOXRECOMP_DIR=/root/clx/xboxrecomp CLX_XBE=/mnt/e/Switch/Eden/user/sdmc/switch/clx/game/default.xbe
+  CLX_GEN_DIR=/root/clx/gen bash tools/regen.sh` (full: ~15 min; 21295 functions, 0 failed).
+- GL NRO: `XBOXRECOMP_DIR=/root/clx/xboxrecomp NFSU2_GEN_DIR=/root/clx/gen
+  NFSU2_GAME_SRC=/mnt/e/Switch/Eden/user/sdmc/switch/clx/game SD_ROOT=/mnt/e/Switch/Eden/user/sdmc
+  JOBS=6 bash switch/build.sh` (from scratch ~40 min, 57.6 MB NRO; the game layer built
+  with no changes). It stages straight into Eden's sdmc; rsync of the disc onto itself is a no-op.
+- Eden: `eden.exe -g E:\Switch\Eden\user\sdmc\switch\clx\clx.nro`, close with
+  `CloseMainWindow()`, force only after 15 s. Close Eden before moving `save/` (it holds files).
+- Shell traps: `wsl -- bash -lc '...'` expands `$VAR` once more on the way in (`$?`
+  printed the wrong value, `$D` became empty), and Git Bash turns `/mnt/...` arguments into
+  `C:/Program Files/Git/mnt/...`. Pipe a script instead: `wsl -u root -- bash -s < script.sh`.
+- Logs: Switch sets `RECOMP_QUIET=1` by default; `RECOMP_QUIET=0` in `clx_env.txt` brings back
+  the `[READ]` lines. `RECOMP_KERNEL_LOG_BUDGET=1000000` logs every kernel call (1 MB/5 s).
+
+**Eden results.** Boots: 27/27 sections, SetDisplayMode, the Conker logo frame, menus'
+files, XACT banks. Then the title's dirty-disc screen (`XeLoadSection(dirtydisk_bitmap)`, main
+thread in `jmp $` at 0x001F04F0, 0 fps, vblank 0 Hz) at ~5 s. Findings so far:
+
+- **Extended VMA commits ran out of kernel objects (fixed).** Conker reserves and commits
+  its own memory at guest 0x74000000+ (above RAM + mirror range). On Horizon every commit
+  was its own code-memory object; the third failed with 0xCE01 (KernelError 103,
+  OutOfResource) and the title got STATUS_NO_MEMORY. Fix: on `__SWITCH__` the whole extended
+  VMA (191 MB) is committed once at layout init (`xbox_memory_layout.c`).
+- **Kernel exports refused buffers in that memory (fixed, all platforms).** `bridge_va_mapped`
+  knew only RAM and the contiguous window, so `NtReadFile` of the font into 0x7402C8CC and
+  `NtWriteFile` from 0x7400C860 answered STATUS_ACCESS_VIOLATION. Fix:
+  `guest_vmem_committed()`; test `tools/recomp/test_vmem_committed.py`.
+- **Open: two async requests end with status 13 (ERROR_INVALID_DATA).** 0x002AA990 walks the
+  title's pending-read list (node+8 request, request+4 object, object+4 status); a status
+  outside 996..997 goes to the dirty-disc screen. Probe: `CLX_IO_PROBE=1` (wrapper in
+  `recomp_manual.c`). Both requests fail right after `am_frontend_lp.xwb` and
+  `m_frontend_lp.xwb` (XACT streaming banks) are opened. Every `[READ]` before it got all
+  its bytes. The Z: cache copies `save/Cache/Audio/{sfx_frontend,sfx_frontend_X,m_sloprano_lp}.xwb`
+  stay 0 bytes, also from a clean `save/`. Not the cause: native `_ftol2`
+  (`RECOMP_NATIVE=0` fails the same). SetLastError(13) sites: XAPI 0x0042D4FC (header magic
+  `XCSF` missing) and 0x0042D60F (0x70-byte header + SHA check). Next: a Linux build from the
+  same gen and disc with a clean save, to tell Switch-only from general.
+
 ## Rules
 
 - Never commit game data or generated C. Commit code, notes and seeds in small commits
