@@ -50,6 +50,13 @@ Burnout 3 ports.
   files, 4.5 GB, `dvddata/{Audio,aid,fmv}`, `media/`. With it the boot reads fonts,
   boot packages, localisation and multiplayer text (189 file opens) before the next
   blocker.
+- **Milestones 3-5 reached on Linux (GL, llvmpipe), 2026-10-16:** first frames, the
+  Microsoft Game Studios logo and `dvddata\fmv\frontend\BootIntro.xmv` play
+  (~4 fps on llvmpipe, CPU-bound here), then with
+  `RECOMP_PAD_SCRIPT` (START/A every 5 s from 15 s) the front end reaches the
+  Profiles screen and the New Profile on-screen keyboard: menus render and the pad
+  works. 0 failed ICALLs before the menus; the Profiles menu found 0x00123600.
+  Frame dumps: `RECOMP_GL_DUMP=$PWD/f,120` (BMP every 120 frames).
 - **Renderer plan** (user agreed): GL first (Eden can run it, debugging), then the
   Vulkan/NVK build; deko3d only if a hardware profile shows the driver's CPU cost
   dominating. Blocker for deko3d: its shader compiler `uam` is a PC tool, while our
