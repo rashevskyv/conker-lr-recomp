@@ -1,41 +1,33 @@
 [
  {
-  "note": "Seeds carried over from FlatOut 2 (XDK 5849): only their notes. \"fo2_start\" is FO2's address and is not read by tools.disasm (it reads \"start\" only). Match each in the Conker XBE (match_hooks.py flatout2/default.xbe game/default.xbe <fo2_start>), check it, then add \"start\"."
+  "note": "Conker seeds. The main thread's StartContext1 (FO2 0x1320F9 equivalent) is 0x0042F075 (entry 0x0042F0E9 - 0x74, the same distance as FO2); tools.disasm finds it as an immediate, so it needs no seed. FO2's XPP seed addresses could not be matched (no FO2 XBE); the XPP class-driver table below covers the same class."
  },
  {
-  "fo2_start": "0x001320F9",
-  "note": "TODO: find in Conker XBE with scripts/match_hooks.py, then set \"start\". FO2: PsCreateSystemThreadEx StartContext1 (same body as Burnout 3 0x1D2793 / Carbon 0x2EA16C)."
+  "start": "0x00558C9D",
+  "note": "XPP: class-driver table entry at 0x0055850C (table 0x005582E0-0x00558560); code right after a ret, no padding, in a gap no function covered. Found by scanning the table for code pointers that are not function starts (as FO2/B3/Carbon's XPP seeds: without them the pad may enumerate but never attach)."
  },
  {
-  "fo2_start": "0x002D63C4",
-  "note": "TODO: find in Conker XBE with scripts/match_hooks.py, then set \"start\". FO2: XPP: indirect-call target, unresolved at runtime (Burnout 3 seed 0x362D64)."
+  "start": "0x0055A788",
+  "note": "XPP: class-driver table entry at 0x005583F4 (table 0x005582E0-0x00558560); code right after a ret, no padding, in a gap no function covered. Found by scanning the table for code pointers that are not function starts (as FO2/B3/Carbon's XPP seeds: without them the pad may enumerate but never attach)."
  },
  {
-  "fo2_start": "0x002D6CBF",
-  "note": "TODO: find in Conker XBE with scripts/match_hooks.py, then set \"start\". FO2: XPP: indirect-call target, unresolved at runtime (Burnout 3 0x36365F, Carbon 0x39BD9A)."
+  "start": "0x0055DF38",
+  "note": "XPP: class-driver table entry at 0x00558510 (table 0x005582E0-0x00558560); code right after a ret, no padding, in a gap no function covered. Found by scanning the table for code pointers that are not function starts (as FO2/B3/Carbon's XPP seeds: without them the pad may enumerate but never attach)."
  },
  {
-  "fo2_start": "0x002D65CF",
-  "note": "TODO: find in Conker XBE with scripts/match_hooks.py, then set \"start\". FO2: XPP: Carbon seed 0x39B15C (after zero padding; without it USB never started)."
+  "start": "0x0055EB46",
+  "note": "XPP: class-driver table entry at 0x005584B0 (table 0x005582E0-0x00558560); code right after a ret, no padding, in a gap no function covered. Found by scanning the table for code pointers that are not function starts (as FO2/B3/Carbon's XPP seeds: without them the pad may enumerate but never attach)."
  },
  {
-  "fo2_start": "0x002D8187",
-  "note": "TODO: find in Conker XBE with scripts/match_hooks.py, then set \"start\". FO2: XPP XID class driver AddDevice, reached only through the class-driver table (Burnout 3 0x364C40, Carbon 0x39D01D)."
+  "start": "0x0055EB98",
+  "note": "XPP: class-driver table entry at 0x005584F8 (table 0x005582E0-0x00558560); code right after a ret, no padding, in a gap no function covered. Found by scanning the table for code pointers that are not function starts (as FO2/B3/Carbon's XPP seeds: without them the pad may enumerate but never attach)."
  },
  {
-  "fo2_start": "0x002D7B68",
-  "note": "TODO: find in Conker XBE with scripts/match_hooks.py, then set \"start\". FO2: XPP XID class driver RemoveDevice (Burnout 3 0x364621)."
+  "start": "0x0055EF7B",
+  "note": "XPP: class-driver table entry at 0x0055852C/0x00558544 (table 0x005582E0-0x00558560); code right after a ret, no padding, in a gap no function covered. Found by scanning the table for code pointers that are not function starts (as FO2/B3/Carbon's XPP seeds: without them the pad may enumerate but never attach)."
  },
  {
-  "fo2_start": "0x002DD72F",
-  "note": "TODO: find in Conker XBE with scripts/match_hooks.py, then set \"start\". FO2: XPP class driver RemoveDevice (Burnout 3 0x36A200)."
- },
- {
-  "fo2_start": "0x002DA99E",
-  "note": "TODO: find in Conker XBE with scripts/match_hooks.py, then set \"start\". FO2: XPP: Burnout 3 seed 0x36746F."
- },
- {
-  "fo2_start": "0x002D7733",
-  "note": "TODO: find in Conker XBE with scripts/match_hooks.py, then set \"start\". FO2: XPP: Burnout 3 0x3641DB, Carbon 0x39C5C9."
+  "start": "0x0055F59A",
+  "note": "XPP: class-driver table entry at 0x00558528/0x00558540 (table 0x005582E0-0x00558560); code right after a ret, no padding, in a gap no function covered. Found by scanning the table for code pointers that are not function starts (as FO2/B3/Carbon's XPP seeds: without them the pad may enumerate but never attach)."
  }
 ]

@@ -59,25 +59,18 @@ extern ptrdiff_t g_xbox_mem_offset;
 
 /* ══ Library hooks (CRT / D3D / DSOUND) ═══════════════════════════════════
  *
- * Copied from FlatOut 2 (XDK 5849). The mechanism is the same in every XDK
- * title; only the addresses move. Every address below is still FlatOut 2's,
- * so each hook sits in an `#if 0` block (tools.recomp --exclude-manual and
- * the build both skip it) until its Conker address is found:
- *
- *   python3 .claude/skills/xbox-recomp/scripts/match_hooks.py \
- *       flatout2/default.xbe game/default.xbe <FO2 VA> ...
- *
- * then checked in the disassembly (same `ret N`, same `this` register, same
- * constants), the addresses replaced and the `#if 0` removed. Table and
- * method: .claude/skills/xbox-recomp/references/library-hooks.md. */
+ * Copied from FlatOut 2 (XDK 5849, the same library build as Conker). The
+ * mechanism is the same in every XDK title; only the addresses move. No FO2
+ * XBE was at hand for scripts/match_hooks.py, so each address was found by
+ * behaviour and constants (library-hooks.md, "No match") and checked in the
+ * disassembly: `ret N`, the register holding `this`, the constants. How each
+ * was found is in CLAUDE.md, "Findings". */
 
 /* ── CRT memmove/memcpy ───────────────────────────────────────
  *
- * TODO: find in Conker XBE with scripts/match_hooks.py
- *       (FO2 0x00218550 and 0x0021BFD0, two copies of the CRT body).
- *
- * FlatOut 2 links two copies of the MSVC CRT memmove (memcpy is the same
- * body). Their tail and backward-copy paths dispatch
+ * Conker links one copy of the MSVC CRT memmove, 0x0046E670 (FlatOut 2 had
+ * two, 0x00218550 and 0x0021BFD0; memcpy is the same body). Found by its
+ * prologue bytes (55 8B EC 57 56 8B 75 0C 8B 4D 10 8B 7D 08). Their tail and backward-copy paths dispatch
  * through UnwindDown-style vectors indexed with a *negative* register -- the
  * table address in the instruction is the end of the table -- which the
  * lifter's forward table reader cannot follow, so those jumps were lowered
@@ -89,8 +82,7 @@ extern ptrdiff_t g_xbox_mem_offset;
  * esi/edi are preserved, as the original restores them. Generated bodies are
  * skipped by tools.recomp --exclude-manual reading this file. FlatOut 2 also
  * had a title-own SSE memcpy (0x001C8380, a computed jump into a movsb run)
- * replaced the same way: look for one in Conker too. */
-#if 0
+ * replaced the same way: TODO look for one in Conker. */
 static void crt_memmove(void)
 {
     uint32_t dst = MEM32(esp + 4);
@@ -103,15 +95,13 @@ static void crt_memmove(void)
     esp += 4;   /* return address; cdecl, the caller pops the arguments */
 }
 
-void sub_00218550(void) { crt_memmove(); }
-void sub_0021BFD0(void) { crt_memmove(); }
-#endif
+void sub_0046E670(void) { crt_memmove(); }
 
 
-/* ── D3D fence wait, D3D_BlockOnTime (FO2 0x00240240) ────────────
+/* ── D3D fence wait, D3D_BlockOnTime (0x0053C190) ────────────
  *
  * stdcall (fence, flags), ret 8. The XDK 5849 D3D device (NFSU2/Carbon's
- * code, byte for byte) is reached through the global at 0x0024C9D8:
+ * code) is reached through the global at 0x005499E8 (FO2 0x0024C9D8):
  *   +0x2C  write sequence, bumped as fences are inserted
  *   +0x30  pointer to the semaphore the GPU releases as it completes work
  * and this spins until *(+0x30) catches up with the fence it was asked for.
@@ -120,14 +110,14 @@ void sub_0021BFD0(void) { crt_memmove(); }
  * GPU is reported caught up. With it (RECOMP_PB_EXEC) the real semaphore is
  * handed to the executor once and the original wait runs against it.
  *
- * TODO: find in Conker XBE with scripts/match_hooks.py
- *       (FO2 0x00240240; device pointer global FO2 0x0024C9D8). */
-#if 0
-#define CLX_D3D_DEVICE_PTR 0x0024C9D8u     /* TODO: FO2 address */
+ * Found: the ret-8 function in D3D that loads the device global (the D3D
+ * section's most used global), compares +0x2C with *(+0x30) and spins on
+ * *(+0x30), else waits on the event at +0x1DCC (FO2 0x00240240). */
+#define CLX_D3D_DEVICE_PTR 0x005499E8u
 extern void nv2a_pb_set_semaphore_target(uint32_t guest_va);
-extern void sub_00240240_gen(void);
+extern void sub_0053C190_gen(void);
 
-void sub_00240240(void)
+void sub_0053C190(void)
 {
     static int exec = -1;
     uint32_t dev = MEM32(CLX_D3D_DEVICE_PTR);
@@ -142,7 +132,7 @@ void sub_00240240(void)
             fprintf(stderr, "[D3D] GPU semaphore at 0x%08X\n", sem);
             registered = sem;
         }
-        sub_00240240_gen();
+        sub_0053C190_gen();
         return;
     }
     if (sem)
@@ -150,15 +140,14 @@ void sub_00240240(void)
     eax = 0;
     esp += 4 + 8;                           /* return address, 2 stdcall args */
 }
-#endif
 
 
 /* ── D3D interrupt handlers at DISPATCH_LEVEL ────────────────
  *
  * D3D services the GPU from its DPC (0x(DPC)) and, with the interrupt
  * masked, from its own busy-waits (BlockUntilIdle and friends) on the game
- * thread: both call the vblank handler (0x00242AF0) and the PGRAPH handler
- * (0x00243060), which queues flips. On the Xbox the two never interleave --
+ * thread: both call the vblank handler (0x00540F70) and the PGRAPH handler
+ * (0x005411D0), which queues flips. On the Xbox the two never interleave --
  * one is a DPC, the other runs with the interrupt off. Here the DPC runs on
  * the kernel timer thread, and lifted code hands over the guest lock at any
  * function entry, so the vblank count could move between D3D computing a
@@ -172,9 +161,12 @@ void sub_00240240(void)
  * the guest lock, so the guest lock is let go for the raise, as a kernel
  * call would; already at DISPATCH (inside the DPC) there is nothing to take.
  *
- * TODO: find in Conker XBE with scripts/match_hooks.py
- *       (FO2 vblank 0x00242AF0, PGRAPH 0x00243060, flip queue 0x00242DF0). */
-#if 0
+ * Conker: vblank handler 0x00540F70 (FO2 0x00242AF0), PGRAPH handler
+ * 0x005411D0 (FO2 0x00243060). Found by their register offsets: the vblank
+ * handler writes PCRTC_INTR (+0x600100) and spins on PMC_INTR bit 24 (+0x100);
+ * PGRAPH reads PGRAPH_INTR/NSOURCE (+0x400100/+0x400108). The six callers
+ * call both, as in FO2. Unlike FO2, Conker's LTCG D3D passes the block to
+ * the vblank handler in eax, not ecx (every caller: mov eax, esi/edi). */
 extern uint8_t xbox_KfRaiseIrql(uint8_t irql);
 extern void xbox_KfLowerIrql(uint8_t irql);
 extern uint8_t xbox_CurrentIrql(void);
@@ -201,21 +193,22 @@ static void d3d_isr_leave(uint8_t old)
 }
 
 /* Flips retired by a handler call: D3D's retire index, at +0x1BC of the
- * block both handlers take in ecx (their own reads index the pending-flip
+ * block both handlers take (Conker: 0x00540EA0 bumps +0x1BC on a retire,
+ * +0x1C0 is the vblank count) (their own reads index the pending-flip
  * slots from it). The pushbuffer executor's FLIP_STALL waits on these, as
  * PGRAPH waits on the retire's PGRAPH_INCREMENT write. */
 extern void nv2a_pb_flip_retired(unsigned n);
 
-/* Vblank handler, thiscall. It ends by writing PCRTC_INTR and spinning until
+/* Vblank handler, block in eax (LTCG). It ends by writing PCRTC_INTR and spinning until
  * PMC_INTR bit 24 drops. Its callers (the DPC, D3D's busy-waits) have read
  * the bits before calling it, so this is the vblank being taken: clear them
  * now, and the spin ends at once instead of holding the guest lock until the
  * runtime's ack thread comes round. */
-extern void sub_00242AF0_gen(void);
+extern void sub_00540F70_gen(void);
 
-void sub_00242AF0(void)
+void sub_00540F70(void)
 {
-    uint32_t blk = ecx;
+    uint32_t blk = eax;
     /* Read only once at DISPATCH: read before, a retire by the other
      * handler (DPC thread vs a D3D busy-wait) in between was counted by
      * both, the executor's flip index ran one off for good, and every
@@ -224,7 +217,7 @@ void sub_00242AF0(void)
     uint32_t head = MEM32(blk + 0x1BC);
 
     xbox_Nv2aVblankTaken();
-    sub_00242AF0_gen();
+    sub_00540F70_gen();
     nv2a_pb_flip_retired(MEM32(blk + 0x1BC) - head);
     d3d_isr_leave(old);
 }
@@ -233,7 +226,7 @@ void sub_00242AF0(void)
  * 0xFD000000). Reads a software-method trap from PGRAPH_INTR / NSOURCE /
  * TRAPPED_ADDR / TRAPPED_DATA, acknowledges it by writing PGRAPH_INTR back,
  * and acts on it: NOP(5) sets the event BlockOnTime sleeps on, a flip trap
- * queues the flip (sub_00242DF0). The acknowledge is write-1-to-clear on
+ * queues the flip. The acknowledge is write-1-to-clear on
  * hardware and a no-op on RAM. Left pending, every turn of a busy-wait took
  * the same trap again (tens of thousands of flips a second, until the flip
  * targets were millions of vblanks ahead); guessed from the handler's
@@ -241,12 +234,12 @@ void sub_00242AF0(void)
  * fence event never set). So the executor posts traps under a lock held here
  * around the call, and a call that found one reports it taken, which clears
  * it (nv2a_pb_exec.c). */
-extern void sub_00243060_gen(void);
+extern void sub_005411D0_gen(void);
 extern void nv2a_pb_trap_lock(void);
 extern void nv2a_pb_trap_unlock(void);
 extern void nv2a_pb_trap_taken(void);
 
-void sub_00243060(void)
+void sub_005411D0(void)
 {
     volatile uint32_t *nv = (volatile uint32_t *)XBOX_PTR(0xFD000000u);
     uint32_t blk = ecx;
@@ -256,17 +249,16 @@ void sub_00243060(void)
 
     nv2a_pb_trap_lock();
     nsource = nv[0x400108 / 4];
-    sub_00243060_gen();
+    sub_005411D0_gen();
     nv2a_pb_flip_retired(MEM32(blk + 0x1BC) - head);   /* a flip queued on its vblank retires at once */
     if (nsource)
         nv2a_pb_trap_taken();
     nv2a_pb_trap_unlock();
     d3d_isr_leave(old);
 }
-#endif
 
 
-/* ── Float to integer, _ftol2 (FO2 0x00218FD4) ──────────────────
+/* ── Float to integer, _ftol2 (0x00471288) ──────────────────
  *
  * MSVC's CRT _ftol2: st(0) truncated to a 64-bit integer in edx:eax, popped.
  * Every (int)float cast in the title calls it; same body as Carbon's
@@ -278,9 +270,9 @@ void sub_00243060(void)
  * is. Exact, including ecx, the frame it publishes and the x87 top.
  * RECOMP_NATIVE=0 lifted, RECOMP_NATIVE_CHECK=1 both and compare.
  *
- * TODO: find in Conker XBE with scripts/match_hooks.py (FO2 0x00218FD4). */
-#if 0
-extern void sub_00218FD4_gen(void);
+ * Conker 0x00471288 (FO2 0x00218FD4), found by its body bytes
+ * (fst [esp+18h] / fistp qword [esp+10h] / fild qword [esp+10h]). */
+extern void sub_00471288_gen(void);
 
 __attribute__((noinline, cold)) static int64_t ftol_fist_slow(double x, uint16_t cw)
 {
@@ -334,7 +326,7 @@ __attribute__((noinline, cold)) static void ftol2_slow(void)
         s_ftol_mode = (e && *e == '0') ? 0 : (k && *k == '1') ? 2 : 1;
     }
     if (s_ftol_mode == 0) {
-        sub_00218FD4_gen();
+        sub_00471288_gen();
         return;
     }
     ftol2_native(x, &a, &d, &c);
@@ -342,14 +334,14 @@ __attribute__((noinline, cold)) static void ftol2_slow(void)
         static unsigned long calls, bad;
         int top = (g_fp_top + 1) & 7;
         uint32_t sp = esp + 4u;
-        sub_00218FD4_gen();
+        sub_00471288_gen();
         calls++;
         if ((eax != a || edx != d || ecx != c || g_fp_top != top || esp != sp
              || g_ebp != frame) && bad++ < 20)
-            fprintf(stderr, "[native] sub_00218FD4 mismatch for %.17g: lifted %08X:%08X "
+            fprintf(stderr, "[native] sub_00471288 mismatch for %.17g: lifted %08X:%08X "
                     "ecx %08X, native %08X:%08X ecx %08X\n", x, edx, eax, ecx, d, a, c);
         if ((calls & 0xFFFFFF) == 0)
-            fprintf(stderr, "[native] sub_00218FD4: %lu calls, %lu mismatches\n", calls, bad);
+            fprintf(stderr, "[native] sub_00471288: %lu calls, %lu mismatches\n", calls, bad);
         return;
     }
     eax = a;
@@ -360,7 +352,7 @@ __attribute__((noinline, cold)) static void ftol2_slow(void)
     esp += 4;
 }
 
-inline void sub_00218FD4(void)
+inline void sub_00471288(void)
 {
     uint32_t a, d, c, frame;
     int top;
@@ -380,10 +372,9 @@ inline void sub_00218FD4(void)
     g_ebp = g_seh_ebp = frame;          /* as its push ebp / mov ebp, esp left them */
     esp += 4;                           /* return address */
 }
-#endif
 
 
-/* ── DirectSound DSP command post (FO2 0x00252E89) ───────────────
+/* ── DirectSound DSP command post (0x004C763D) ───────────────
  *
  * thiscall, ecx = the DSP-side object. Copies a command block into the GP
  * DSP's scratch area, stores the command code at scratch + 0x810, and spins
@@ -392,12 +383,12 @@ inline void sub_00218FD4(void)
  * describe. There is no DSP, so register the word with the runtime's
  * completion list before running the original body.
  *
- * TODO: find in Conker XBE with scripts/match_hooks.py (FO2 0x00252E89). */
-#if 0
+ * Conker 0x004C763D (FO2 0x00252E89): the only `add reg, 0x810` in DSOUND,
+ * followed by the store and the `cmp [reg], 0 / jne` spin; ret 4. */
 extern int xbox_ApuDspAckWord(uint32_t va);
-extern void sub_00252E89_gen(void);
+extern void sub_004C763D_gen(void);
 
-void sub_00252E89(void)
+void sub_004C763D(void)
 {
     uint32_t obj = MEM32(ecx + 8);
     uint32_t blk = obj ? MEM32(obj + 0x10) : 0;
@@ -405,16 +396,16 @@ void sub_00252E89(void)
 
     if (scratch)
         xbox_ApuDspAckWord(scratch + 0x810);
-    sub_00252E89_gen();
+    sub_004C763D_gen();
 }
-#endif
 
 
-/* ── DirectSound EP watchdog reset (FO2 0x0025360B) ──────────────
+/* ── DirectSound EP watchdog reset (0x004C7DBF) ──────────────
  *
  * thiscall, no arguments. FlatOut 2's DSOUND (the 5849 build Carbon has, flags 0x400B;
- * NFSU1/NFSU2 have no such check) ends its per-frame work (0x0025384B) by
+ * NFSU1/NFSU2 have no such check) ends its per-frame work (FO2 0x0025384B) by
  * reading a word in the EP DSP's memory through the pointer at 0x0026CF50
+ * (Conker 0x004E1C60)
  * (0xFE85A018); the EP firmware keeps 0xCCCCCC there. Anything else means
  * the DSP died, and it calls this: reset the whole APU (both AC'97
  * channels, a 10 ms stall). The runtime's DSPs are stubbed and the APU model
@@ -423,26 +414,25 @@ void sub_00252E89(void)
  *
  * The DSP memory cannot just start holding writes: DSOUND's mailboxes there
  * "complete" today because they read back 0. So only the watchdog's call
- * (return address 0x002538EF) is skipped; DirectSound's own resets run.
+ * (return address 0x004C80A3) is skipped; DirectSound's own resets run.
  *
- * TODO: find in Conker XBE with scripts/match_hooks.py
- *       (FO2 0x0025360B, caller return address 0x002538EF). Only the
- *       DSOUND 5849 build with flags 0x400B has it; may be absent. */
-#if 0
-extern void sub_0025360B_gen(void);
+ * Conker 0x004C7DBF (FO2 0x0025360B): the function called when
+ * `cmp dword [[0x004E1C60]], 0xCCCCCC` fails; it resets both AC'97 channels
+ * (0x004CE34C). The watchdog's call returns to 0x004C80A3 (FO2 0x002538EF;
+ * the same distance from the reset function, 0x2E4). */
+extern void sub_004C7DBF_gen(void);
 
-void sub_0025360B(void)
+void sub_004C7DBF(void)
 {
-    if (MEM32(esp) == 0x002538EFu) {
+    if (MEM32(esp) == 0x004C80A3u) {
         esp += 4;                       /* return address; no arguments */
         return;
     }
-    sub_0025360B_gen();
+    sub_004C7DBF_gen();
 }
-#endif
 
 
-/* ── DirectSound AC'97 channel reset (FO2 0x002596A8) ────────────
+/* ── DirectSound AC'97 channel reset (0x004CE34C) ────────────
  *
  * thiscall, ecx = channel object. Sets RR (bit 1) in the channel's NABM
  * control byte, then waits for the controller to clear it -- except MSVC
@@ -459,16 +449,16 @@ void sub_0025360B(void)
  * On hardware the reset has completed by then. The Windows runtime answers it
  * with a write trap on the NABM page; there is no fault handling on POSIX or
  * Switch, so this is the same function with the reset completing at once.
- * Everything else -- the lock taken through 0x0024EF10/0x0024EF32, the
+ * Everything else -- the lock taken through 0x004C36B0/0x004C36D2, the
  * buffer-descriptor base store, the 0xFEC0017C write for channel 1 and the
- * 0x002594B2 re-arm -- is as the original does it.
+ * 0x004CE156 re-arm -- is as the original does it.
  *
- * TODO: find in Conker XBE with scripts/match_hooks.py
- *       (FO2 0x002596A8; every address inside is FO2's too: lock
- *       0x0024EF10/0x0024EF32, re-arm 0x002594B2, NABM table 0x0026C8F8,
- *       return addresses 0x002596BC/0x0025970F/0x00259717). */
-#if 0
-void sub_002596A8(void)
+ * Conker 0x004CE34C (FO2 0x002596A8), found by `mov byte [eax+0FEC0010Bh], 2`;
+ * the same instructions as FO2's. Lock 0x004C36B0/0x004C36D2 (FO2
+ * 0x0024EF10/0x0024EF32), re-arm 0x004CE156 (FO2 0x002594B2), NABM table
+ * 0x004E1608 (FO2 0x0026C8F8), return addresses 0x004CE360/0x004CE3B3/
+ * 0x004CE3BB. */
+void sub_004CE34C(void)
 {
     uint32_t ebp_saved = g_ebp, frame, chan, nabm;
 
@@ -483,9 +473,9 @@ void sub_002596A8(void)
     chan = esi;
 
     ecx = frame - 8;
-    PUSH32(esp, 0x002596BCu); RECOMP_ABI_CALL(0x0024EF10u, sub_0024EF10);
+    PUSH32(esp, 0x004CE360u); RECOMP_ABI_CALL(0x004C36B0u, sub_004C36B0);
 
-    nabm = MEM32(MEM32(chan) * 4 + 0x0026C8F8u);
+    nabm = MEM32(MEM32(chan) * 4 + 0x004E1608u);
     MEM8(nabm + 0xFEC0010Bu) = 2;
     MEM8(nabm + 0xFEC0010Bu) &= (uint8_t)~2u;   /* reset complete */
     eax = nabm;
@@ -503,12 +493,12 @@ void sub_002596A8(void)
     eax = MEM8(chan + 0x25);
     g_ebp = frame;
     g_seh_ebp = frame;
-    PUSH32(esp, 0x0025970Fu); RECOMP_ABI_CALL(0x002594B2u, sub_002594B2);
+    PUSH32(esp, 0x004CE3B3u); RECOMP_ABI_CALL(0x004CE156u, sub_004CE156);
 
     ecx = frame - 8;
     g_ebp = frame;
     g_seh_ebp = frame;
-    PUSH32(esp, 0x00259717u); RECOMP_ABI_CALL(0x0024EF32u, sub_0024EF32);
+    PUSH32(esp, 0x004CE3BBu); RECOMP_ABI_CALL(0x004C36D2u, sub_004C36D2);
 
     POP32(esp, esi);
     esp = frame;
@@ -516,7 +506,6 @@ void sub_002596A8(void)
     g_ebp = ebp_saved;
     esp += 4;
 }
-#endif
 
 
 /* ── Manual function overrides ─────────────────────────────── */
