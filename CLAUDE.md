@@ -214,7 +214,10 @@ thread in `jmp $` at 0x001F04F0, 0 fps, vblank 0 Hz) at ~5 s. Findings so far:
     Next call: Linux `NtSetInformationFile` (226, ret 0x0042C066) on the Z: file, then the
     copy; Switch `NtAllocateVirtualMemory` (184, ret 0x0042E634), no copy. So a decision made
     in guest code between those calls differs on AArch64.
-  - Not the cause: native `_ftol2` (`RECOMP_NATIVE=0`), the extended VMA, a poisoned cache.
+  - The XACT 260 KB streaming buffer (`NtAllocateVirtualMemory` size 266240, MEM_TOP_DOWN)
+    is allocated before that loop on Linux and after it on Switch: the work order differs.
+  - Not the cause: native `_ftol2` (`RECOMP_NATIVE=0`), the extended VMA, a poisoned cache,
+    plain slowness (Linux throttled ~10x with SIGSTOP 180 ms / SIGCONT 20 ms still passes).
     Next: find the branch between 0x004007E8 and the two calls (trace the caller chain with
     `TRACE_FUNCS`), then compare its inputs (file sizes/times from `NtQueryInformationFile`
     on Horizon's fs, or a lifted computation that differs at -O2 on AArch64; the Switch

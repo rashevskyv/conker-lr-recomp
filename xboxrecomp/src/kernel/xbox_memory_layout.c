@@ -3134,17 +3134,16 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         /* Horizon: none. Linux never gets this range either (the reservation
          * fails there, error 8, so a title's commit up here is refused and it
          * falls back to RAM), and that is the tested path. On Horizon it
-         * succeeded: Conker then put its I/O buffers at 0x74000000+, its
-         * cache copies to Z: stayed empty and two XACT bank requests ended
-         * with ERROR_INVALID_DATA -> dirty-disc screen. Commits here also
-         * cost one code-memory object each (0xCE01 OutOfResource by the third).
-         * ponytail: off on Horizon; find what mishandles high buffers
-         * (physical-address or scatter/gather paths) before turning it on. */
+         * succeeded, Conker put its I/O buffers at 0x74000000+, and every
+         * commit cost one code-memory object (0xCE01 OutOfResource by the
+         * third).
+         * ponytail: off on Horizon; commit it in large chunks if a title
+         * ever needs this memory. */
 #ifdef __SWITCH__
-        if (0) {
+        fprintf(stderr, "  Extended VMA: not reserved on Horizon (a title's commit up"
+                        " here is refused, as on Linux)\n");
 #else
         if (VirtualAlloc(extvma_base, (SIZE_T)extvma_size, MEM_RESERVE, PAGE_NOACCESS)) {
-#endif
             g_xbox_extvma_reserved = 1;
             fprintf(stderr, "  Extended VMA: reserved %llu MB at %p\n",
                     (unsigned long long)(extvma_size / (1024 * 1024)), extvma_base);
@@ -3155,6 +3154,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                     (unsigned long long)(extvma_size / (1024 * 1024)), extvma_base,
                     GetLastError());
         }
+#endif
     }
 
     /*
