@@ -82,8 +82,8 @@ Burnout 3 ports.
 - **2026-10-16 · Toolkit tests: run as modules with pytest, not as scripts.**
   `python3 tools/recomp/test_X.py` fails for 57 of 85 files (relative imports, no
   pytest). From `xboxrecomp/`: `pip install pytest numpy Pillow`, then
-  `python3 -m pytest tools/recomp tools/disasm -q` → 548 passed, 13 failed. The 13
-  fail the same on the donor commit (no toolkit change of ours touches them): tests
+  `python3 -m pytest tools/recomp tools/disasm -q` → 544 passed, 13 failed. The 13
+  fail the same on the donor commit 0876ba8 (checked: 542 passed, 13 failed): tests
   that compile lifter output standalone miss `RECOMP_RR_DECL` /
   `recomp_leaf_ld_*` (register-locals translator newer than the tests:
   test_incdec_result, test_lifter_rep_compare_flags ×3, test_result_sign_width,
