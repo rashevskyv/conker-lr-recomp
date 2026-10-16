@@ -1027,6 +1027,60 @@ void nv2a_backend_register(const Nv2aBackend *backend)
     s_backend = backend;
 }
 
+/* The buffer to show at a flip.
+ *
+ * "The surface the last batch drew into" is the frame only when the title
+ * renders its back buffer last. Conker: Live & Reloaded's front end draws the
+ * whole 3D scene into the back buffer and then an offscreen pass (shadow,
+ * reflection) at the end of the frame, so every flip showed that target:
+ * a black title screen with ~600 draws a frame behind it. The display
+ * shows what PCRTC_START points at, so remember the buffers the title has
+ * scanned out and, at a flip, show the last of those that was drawn into.
+ * Before the first scanout is known nothing changes.
+ * g_nv2a_present_va tells the back end which surface that is (0: its own
+ * last surface). tools/recomp/test_present_scanout.py. */
+#define SCANOUT_MAX 4
+static uint32_t s_scanout[SCANOUT_MAX];     /* physical addresses, 0 = free */
+static uint32_t s_scan_drawn_offset, s_scan_drawn_pitch;
+uint32_t g_nv2a_present_va;
+
+int nv2a_scanout_has(const uint32_t *set, int n, uint32_t va)
+{
+    int i;
+    for (i = 0; i < n; i++)
+        if (set[i] && (set[i] & 0x07FFFFFFu) == (va & 0x07FFFFFFu))
+            return 1;
+    return 0;
+}
+
+void nv2a_scanout_add(uint32_t *set, int n, uint32_t phys)
+{
+    int i;
+    if (!phys || nv2a_scanout_has(set, n, phys))
+        return;
+    for (i = n - 1; i > 0; i--)
+        set[i] = set[i - 1];
+    set[0] = phys;
+}
+
+static void scanout_note(void)
+{
+    uint32_t start = *(volatile uint32_t *)
+        ((uint8_t *)xbox_GetMemoryOffset() + 0xFD600800u);
+    nv2a_scanout_add(s_scanout, SCANOUT_MAX, start);
+}
+
+/* A batch drew into the current colour surface. */
+static void mark_drawn(void)
+{
+    s_gpu.drawn_offset = s_gpu.color_offset;
+    s_gpu.drawn_pitch = s_gpu.pitch;
+    if (nv2a_scanout_has(s_scanout, SCANOUT_MAX, dma_resolve(s_gpu.color_offset))) {
+        s_scan_drawn_offset = s_gpu.color_offset;
+        s_scan_drawn_pitch = s_gpu.pitch;
+    }
+}
+
 static void current_surface(Nv2aSurface *out)
 {
     out->color_va        = dma_resolve(s_gpu.color_offset);
@@ -1667,8 +1721,7 @@ static void raster_triangle(const float a[2], const float b[2],
         }
     }
     s_gpu.tris_drawn++;
-    s_gpu.drawn_offset = s_gpu.color_offset;
-    s_gpu.drawn_pitch = s_gpu.pitch;
+    mark_drawn();
 }
 
 /* Attribute 3 is diffuse colour in every NV2A layout that sets one. Absent it,
@@ -3267,8 +3320,7 @@ static void raw_batch(void)
     if (nv > 1u << 20)
         return;                                 /* not a real batch */
     if (cull_batch(lo, nv)) {
-        s_gpu.drawn_offset = s_gpu.color_offset;
-        s_gpu.drawn_pitch = s_gpu.pitch;
+        mark_drawn();
         return;
     }
     if (nv > s_raw_cap_v) {
@@ -3359,6 +3411,25 @@ static void raw_batch(void)
         const Nv2aRenderState *r = &s_gpu.rs;
         float q[3][4] = {{0}};
         int k;
+        {   /* RECOMP_FTRACE_CONSTS=1: the non-zero vertex-program constants
+             * whenever they changed since the last traced draw (a camera that
+             * puts a whole scene off screen shows up in its matrix). */
+            static int want = -1;
+            static uint32_t last_gen = ~0u;
+            if (want < 0) {
+                const char *e = getenv("RECOMP_FTRACE_CONSTS");
+                want = e && *e == '1';
+            }
+            if (want && batch_is_vp() && s_vp.const_gen != last_gen) {
+                int ci;
+                last_gen = s_vp.const_gen;
+                for (ci = 0; ci < VP_CONSTS; ci++)
+                    if (s_vp.c[ci][0] != 0.0f || s_vp.c[ci][1] != 0.0f
+                            || s_vp.c[ci][2] != 0.0f || s_vp.c[ci][3] != 0.0f)
+                        fprintf(stderr, "[FTRACE]   c[%3d] %g %g %g %g\n", ci,
+                                s_vp.c[ci][0], s_vp.c[ci][1], s_vp.c[ci][2], s_vp.c[ci][3]);
+            }
+        }
         for (k = 0; k < 3 && (uint32_t)k < s_gpu.idx_count; k++)
             if (!fetch_position(s_gpu.idx[k], q[k]))
                 q[k][0] = q[k][1] = q[k][2] = q[k][3] = NAN;
@@ -3384,8 +3455,7 @@ static void raw_batch(void)
     }
     s_backend->draw_raw(&rb);
     s_gpu.tris_drawn += s_gpu.idx_count / 3;
-    s_gpu.drawn_offset = s_gpu.color_offset;
-    s_gpu.drawn_pitch = s_gpu.pitch;
+    mark_drawn();
 }
 
 static void raster_batch(void)
@@ -3429,8 +3499,7 @@ static void raster_batch(void)
         if (batch_is_ffp())
             s_gpu.batches_ffp++;
         backend_batch();
-        s_gpu.drawn_offset = s_gpu.color_offset;
-        s_gpu.drawn_pitch = s_gpu.pitch;
+        mark_drawn();
         return;
     }
     if (batch_is_ffp()) {
@@ -4516,12 +4585,22 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          * clears instead showed whatever offscreen target was cleared last
          * -- X-Men Legends' font/icon atlas. The window gets a copy, so it
          * never shows a surface the rasteriser is still writing. */
+        scanout_note();
+        g_nv2a_present_va = 0;
         if (s_gpu.drawn_offset || s_gpu.color_offset) {
             extern void xbox_FramebufferWindowPresent(uint32_t, uint32_t);
             uint32_t done = s_gpu.drawn_offset ? s_gpu.drawn_offset
                                                : s_gpu.color_offset;
             uint32_t pitch = s_gpu.drawn_offset && s_gpu.drawn_pitch
                            ? s_gpu.drawn_pitch : s_gpu.pitch;
+            /* The last batch went offscreen: show the scanout buffer drawn
+             * last instead (see mark_drawn). */
+            if (s_scan_drawn_offset
+                    && !nv2a_scanout_has(s_scanout, SCANOUT_MAX, dma_resolve(done))) {
+                done = s_scan_drawn_offset;
+                pitch = s_scan_drawn_pitch ? s_scan_drawn_pitch : pitch;
+                g_nv2a_present_va = dma_resolve(done);
+            }
             if (s_gpu.drawn_offset)
                 s_gpu.flip_seen = 1;
             if (pitch) {

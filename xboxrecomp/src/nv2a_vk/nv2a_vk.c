@@ -3935,6 +3935,13 @@ static void vk_flip(void)
     static int dump_every = -1;
     static char dump_prefix[256];
     VkSurf *s = s_last;
+    {   /* The executor knows which buffer is scanned out (g_nv2a_present_va,
+         * nv2a_pb_exec.c): the last surface drawn can be an offscreen pass. */
+        extern uint32_t g_nv2a_present_va;
+        VkSurf *p = g_nv2a_present_va ? surf_find(g_nv2a_present_va) : NULL;
+        if (p)
+            s = p;
+    }
     uint32_t idx = 0;
     int have_image = 0;
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };

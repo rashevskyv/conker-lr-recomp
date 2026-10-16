@@ -2028,6 +2028,13 @@ static void gl_flip(void)
     static size_t pix_cap;
     int ww, wh;
     GlSurf *s = s_last;
+    {   /* The executor knows which buffer is scanned out (g_nv2a_present_va,
+         * nv2a_pb_exec.c): the last surface drawn can be an offscreen pass. */
+        extern uint32_t g_nv2a_present_va;
+        GlSurf *p = g_nv2a_present_va ? surf_find(g_nv2a_present_va) : NULL;
+        if (p)
+            s = p;
+    }
 
     if (!ready())
         return;
