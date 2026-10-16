@@ -266,7 +266,7 @@ disassemble). Every hook is a function start in `functions.json`.
   for a code address that is not a function start, preceded by ret or 16-aligned
   after int3, first instruction not int3/nop (41 hits; SEH filter funclets
   `mov eax, [ebp-0x14]` and data-looking "INSIDE" hits dropped).
-- **2026-10-16 · Immediate-pass gap (open).** Static initialisers in .text near
+- **2026-10-16 · Immediate-pass gap (fixed for the ret/padding/jump-table case).** Static initialisers in .text near
   0x00480000 store function pointers with `mov [global], imm32` (0x003FA4F0,
   0x00359E00). `_pass_imm_ref_targets` skips a target the sweep is out of phase at
   unless it probes as a prologue/stub/vcall thunk, and a tail-jump thunk counts only

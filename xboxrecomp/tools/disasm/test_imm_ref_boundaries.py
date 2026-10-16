@@ -68,3 +68,15 @@ def test_tail_jump_to_nowhere_known_is_not_a_function():
     det, sec, target = detector(_tail_body(7), 10)
     det._pass_imm_ref_targets([sec])
     assert target not in det._candidates
+
+
+def test_entry_after_a_ret_can_realign_an_overlapping_sweep():
+    # A plain body (no prologue) right after a ret, with the sweep out of phase:
+    # `05 cc cc cc` before it reads as `add eax, imm32` eating its first byte.
+    # mov ecx,[esp+4]; mov eax,[ecx]; ret  -- referenced by the leading mov.
+    tail = bytes.fromhex('c3' '05cccccc') + bytes.fromhex('8b4c24048b01c3')
+    det, sec, target = detector(tail, 10 + 5)
+    det.engine.instructions.pop(target, None)
+    assert det.engine.instruction_covering(target) is not None
+    det._pass_imm_ref_targets([sec])
+    assert target in det._candidates

@@ -119,5 +119,15 @@
  {
   "start": "0x00359FF0",
   "note": "Tail-jump target of 0x00359E00; starts right where sub_00359F80 ends, not detected."
+ },
+ {
+  "start": "0x001C1400",
+  "observed": true,
+  "note": "Observed in Beach Dead (Dumbots): [ICALL] Failed, then the round ended at once (Tediz win, SHC never spawned). Stored as an immediate by code at 0x001BE14F/0x001BE157; tools.disasm's immediate pass now takes this shape (test_imm_ref_boundaries.py)."
+ },
+ {
+  "start": "0x001C16A0",
+  "observed": true,
+  "note": "Observed in Beach Dead (Dumbots): [ICALL] Failed, then the round ended at once (Tediz win, SHC never spawned). Stored as an immediate by code at 0x001BE14F/0x001BE157; tools.disasm's immediate pass now takes this shape (test_imm_ref_boundaries.py)."
  }
 ]

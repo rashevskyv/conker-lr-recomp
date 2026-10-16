@@ -679,10 +679,16 @@ class FunctionDetector:
             # sweep already decoded. It may be an integer constant that happens
             # to fall in an as-yet unclaimed code gap. Keep the same prologue
             # exception as explicit seeds so an out-of-phase sweep can recover.
+            # ...or it sits right after a ret, int3 padding or a jump table,
+            # where nothing falls through into it: the sweep lost phase in the
+            # bytes before, the address did not. Conker's static initialisers
+            # store callbacks this way (`mov [global], 0x001C1400`); four were
+            # unresolved indirect calls before this.
             if (self.engine.instruction_covering(target) is not None
                     and not (self.engine.probes_as_prologue(target)
                              or self.engine.probes_as_constant_stub(target)
-                             or self.engine.probes_as_vcall_thunk(target))):
+                             or self.engine.probes_as_vcall_thunk(target)
+                             or self._follows_ret_or_padding(target))):
                 continue
             # A ret, not merely a terminator: an immediate is weak evidence,
             # so the probe has to reject data that happens to disassemble. The
