@@ -292,12 +292,20 @@ disassemble). Every hook is a function start in `functions.json`.
   each frame with a 128x128/256x256 offscreen pass. Fix (toolkit): remember the
   scanned-out buffers (PCRTC_START) and present the last of those drawn
   (`g_nv2a_present_va`, `test_present_scanout.py`). The attract mode now shows.
-- **2026-10-16 · Open: the single-player camera is degenerate.** Title scene and the
-  opening cutscene render with the camera inside/next to geometry. Frame trace with
-  `RECOMP_FTRACE_CONSTS=1`: the main scene's view rows c[96..98] are
-  (-0.028,1.986,-0.118,-178), (0.436,2.108,1.824,-194), (0.019,1.998,0.079,-180):
-  rows 0 and 2 both ~ "up" (not orthonormal); the 128x128 save-slot portraits use
-  sane matrices. The game clock is fine (`CLX_TIME_PROBE=1`: 0x416770 ms tracks wall
-  time; the CRT 64-bit helpers `_allmul` 0x470A00, 0x470D50, 0x470EA0 checked against
-  host arithmetic: 0 mismatches). Next: find the writer of the view matrix (gdb
-  watchpoint on its guest address) and the mis-lifted instruction in it.
+- **2026-10-16 · Single-player camera degenerate: `fincstp` was lifted as a no-op.**
+  Symptom: title scene and the opening cutscene drew only the sky colour; frame
+  trace (`RECOMP_FRAME_TRACE` + `RECOMP_FTRACE_CONSTS=1`) gave view rows c[96..98]
+  like (-0.028,1.986,-0.118,-178), (0.436,2.108,1.824,-194), (0.019,1.998,0.079,-180)
+  (not orthonormal); the 128x128 portraits were sane. Chain: 0x000646A0 copies the
+  view from `[0x762E44+i*4]` (per-viewport) to 0x76F8C0; sub_00046490 builds it with
+  a lookAt 0x0029BCA0 (eye in xmm3/xmm4/xmm6, target and up on the stack: output
+  correct), then multiplies it in place (0x0042841D, SSE, alias safe) by a roll
+  matrix from 0x003E2E60. That builder parks a value with `fmul st(6); fincstp;
+  fmul st(5), st(0)` and reads it back as st(6); the lifter emitted `fincstp` as a
+  comment, so every later st(i) was one slot off. Fix: `fincstp`/`fdecstp` rotate
+  `g_fp_top` (`tools/recomp/test_fincstp.py` runs Conker's bytes). Two sites in
+  Conker. How found: gdb hardware watchpoints on the guest matrix (poison it first:
+  `watch` only fires on a changed value), then a breakpoint on the lifted
+  function reading `_rr` (= `$fs_base - 0x11FE0` in this build: see the TLS add in
+  the function prologue). Pitfall: in gdb `$esp`/`$edx` are the real registers;
+  `set $esp=...` corrupted the process. Use other names.
