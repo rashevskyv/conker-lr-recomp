@@ -61,3 +61,14 @@ def test_pointer_into_the_middle_of_code_does_not():
     det.engine.instructions.pop(target, None)
     det._pass_data_ptr_targets([text])
     assert target not in det._alias_entries
+
+
+def test_pointer_after_a_jump_table_becomes_an_entry():
+    # f0: mov eax, 1; ret; then a 2-entry jump table into f0; f1 right after.
+    table = struct.pack('<II', BASE + 0, BASE + 5)
+    code = (bytes.fromhex('b801000000c3') + b'\x00\x00' + table
+            + bytes.fromhex('83ec14b802000000') + bytes.fromhex('83c414c3'))
+    det, text, target = _detector(code, 0x10)
+    det.engine.instructions.pop(target, None)
+    det._pass_data_ptr_targets([text])
+    assert target in det._alias_entries or target in det.functions

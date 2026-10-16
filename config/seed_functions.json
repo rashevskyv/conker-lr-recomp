@@ -105,5 +105,10 @@
  {
   "start": "0x004B1FF9",
   "note": "Pointer in .rdata/.data at 0x881FB0 to code right after a ret, in a gap no function covered (or the tail of one that ends at that ret), with a function-like start. Found by scanning data sections for code pointers that are not function starts; tools.disasm's data-pointer pass does not take these (cause not yet found, CLAUDE.md)."
+ },
+ {
+  "start": "0x00123600",
+  "observed": true,
+  "note": "Observed at runtime in the Profiles menu ([ICALL] Failed x130): right after sub_00123290's jump table, pointed to from .rdata 0x00593570. tools.disasm now takes this shape too (test_data_ptr_realign.py)."
  }
 ]

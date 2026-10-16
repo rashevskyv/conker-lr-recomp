@@ -778,7 +778,8 @@ class FunctionDetector:
         return added
 
     def _follows_ret_or_padding(self, addr: int) -> bool:
-        """The bytes before `addr` end a ret (c3 / c2 imm16) or int3 padding."""
+        """The bytes before `addr` end a ret (c3 / c2 imm16), int3 padding or
+        a jump table: nothing falls through into it."""
         sec = self.image.get_section_at_va(addr)
         if sec is None:
             return False
@@ -788,7 +789,15 @@ class FunctionDetector:
             return False
         if data[off - 1] in (0xC3, 0xCC):
             return True
-        return off >= 3 and data[off - 3] == 0xC2
+        if off >= 3 and data[off - 3] == 0xC2:
+            return True
+        # The last entry of a jump table: a dword pointing back into the code
+        # just before it (Conker 0x00123600 sits right after sub_00123290's
+        # table, no ret or padding in between).
+        if off >= 4:
+            prev = int.from_bytes(data[off - 4:off], "little")
+            return sec.virtual_addr <= prev < addr - 4 and addr - prev < 0x10000
+        return False
 
     def _pass_data_ptr_targets(self, sections: List[SectionInfo]) -> bool:
         """
