@@ -57,10 +57,27 @@ typedef void (*recomp_func_t)(void);
 
 extern ptrdiff_t g_xbox_mem_offset;
 
+/* ══ Library hooks (CRT / D3D / DSOUND) ═══════════════════════════════════
+ *
+ * Copied from FlatOut 2 (XDK 5849). The mechanism is the same in every XDK
+ * title; only the addresses move. Every address below is still FlatOut 2's,
+ * so each hook sits in an `#if 0` block (tools.recomp --exclude-manual and
+ * the build both skip it) until its Conker address is found:
+ *
+ *   python3 .claude/skills/xbox-recomp/scripts/match_hooks.py \
+ *       flatout2/default.xbe game/default.xbe <FO2 VA> ...
+ *
+ * then checked in the disassembly (same `ret N`, same `this` register, same
+ * constants), the addresses replaced and the `#if 0` removed. Table and
+ * method: .claude/skills/xbox-recomp/references/library-hooks.md. */
+
 /* ── CRT memmove/memcpy ───────────────────────────────────────
  *
- * Two copies of the MSVC CRT memmove are linked (0x00218550 and 0x0021BFD0;
- * memcpy is the same body). Their tail and backward-copy paths dispatch
+ * TODO: find in Conker XBE with scripts/match_hooks.py
+ *       (FO2 0x00218550 and 0x0021BFD0, two copies of the CRT body).
+ *
+ * FlatOut 2 links two copies of the MSVC CRT memmove (memcpy is the same
+ * body). Their tail and backward-copy paths dispatch
  * through UnwindDown-style vectors indexed with a *negative* register -- the
  * table address in the instruction is the end of the table -- which the
  * lifter's forward table reader cannot follow, so those jumps were lowered
@@ -70,7 +87,10 @@ extern ptrdiff_t g_xbox_mem_offset;
  *
  * Replaced by the host memmove. cdecl (dst, src, count), returns dst, and
  * esi/edi are preserved, as the original restores them. Generated bodies are
- * skipped by tools.recomp --exclude-manual reading this file. */
+ * skipped by tools.recomp --exclude-manual reading this file. FlatOut 2 also
+ * had a title-own SSE memcpy (0x001C8380, a computed jump into a movsb run)
+ * replaced the same way: look for one in Conker too. */
+#if 0
 static void crt_memmove(void)
 {
     uint32_t dst = MEM32(esp + 4);
@@ -85,15 +105,10 @@ static void crt_memmove(void)
 
 void sub_00218550(void) { crt_memmove(); }
 void sub_0021BFD0(void) { crt_memmove(); }
+#endif
 
-/* The title's own SSE memcpy (0x001C8380), cdecl (dst, src, count), chosen
- * by the CPU-feature dispatcher at 0x001C8560 and called through the pointer
- * at 0x0032DA78 (Lua chunk reads, file streams). It aligns the destination
- * with a computed jump into a run of movsb and copies 64 bytes a step with
- * movntps; the computed jumps cannot be lifted. Same contract as above. */
-void sub_001C8380(void) { crt_memmove(); }
 
-/* ── D3D fence wait, D3D_BlockOnTime (0x00240240) ────────────
+/* ── D3D fence wait, D3D_BlockOnTime (FO2 0x00240240) ────────────
  *
  * stdcall (fence, flags), ret 8. The XDK 5849 D3D device (NFSU2/Carbon's
  * code, byte for byte) is reached through the global at 0x0024C9D8:
@@ -103,15 +118,19 @@ void sub_001C8380(void) { crt_memmove(); }
  *
  * Without the pushbuffer executor nothing ever releases the semaphore, so the
  * GPU is reported caught up. With it (RECOMP_PB_EXEC) the real semaphore is
- * handed to the executor once and the original wait runs against it. */
-#define FO2_D3D_DEVICE_PTR 0x0024C9D8u
+ * handed to the executor once and the original wait runs against it.
+ *
+ * TODO: find in Conker XBE with scripts/match_hooks.py
+ *       (FO2 0x00240240; device pointer global FO2 0x0024C9D8). */
+#if 0
+#define CLX_D3D_DEVICE_PTR 0x0024C9D8u     /* TODO: FO2 address */
 extern void nv2a_pb_set_semaphore_target(uint32_t guest_va);
 extern void sub_00240240_gen(void);
 
 void sub_00240240(void)
 {
     static int exec = -1;
-    uint32_t dev = MEM32(FO2_D3D_DEVICE_PTR);
+    uint32_t dev = MEM32(CLX_D3D_DEVICE_PTR);
     uint32_t sem = dev ? MEM32(dev + 0x30) : 0;
 
     if (exec < 0)
@@ -123,31 +142,6 @@ void sub_00240240(void)
             fprintf(stderr, "[D3D] GPU semaphore at 0x%08X\n", sem);
             registered = sem;
         }
-        {
-            /* FO2_FENCE_STATS=1: who waits on fences, how often, how long. */
-            static int st = -1;
-            if (st < 0) { const char *e = getenv("FO2_FENCE_STATS"); st = e && *e == '1'; }
-            if (st) {
-                enum { N = 16 };
-                static uint32_t ra[N], ra2[N]; static unsigned cnt[N]; static double ms[N];
-                static uint64_t last; struct timespec t0, t1; int k;
-                uint32_t r = MEM32(esp), r2 = r == 0x0023B89Cu ? MEM32(esp + 12) : 0;
-                clock_gettime(CLOCK_MONOTONIC, &t0);
-                sub_00240240_gen();
-                clock_gettime(CLOCK_MONOTONIC, &t1);
-                for (k = 0; k < N && ra[k] && (ra[k] != r || ra2[k] != r2); k++) ;
-                if (k < N) { ra[k] = r; ra2[k] = r2; cnt[k]++;
-                    ms[k] += (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6; }
-                if (!last) last = t1.tv_sec;
-                if ((uint64_t)t1.tv_sec - last >= 10) {
-                    last = t1.tv_sec;
-                    for (k = 0; k < N && ra[k]; k++)
-                        fprintf(stderr, "[fence] ret %08X/%08X: %u waits, %.0f ms\n", ra[k], ra2[k], cnt[k], ms[k]);
-                    memset(cnt, 0, sizeof cnt); memset(ms, 0, sizeof ms);
-                }
-                return;
-            }
-        }
         sub_00240240_gen();
         return;
     }
@@ -156,6 +150,7 @@ void sub_00240240(void)
     eax = 0;
     esp += 4 + 8;                           /* return address, 2 stdcall args */
 }
+#endif
 
 
 /* ── D3D interrupt handlers at DISPATCH_LEVEL ────────────────
@@ -175,7 +170,11 @@ void sub_00240240(void)
  *
  * Raising blocks on the lock that the timer thread holds while it waits for
  * the guest lock, so the guest lock is let go for the raise, as a kernel
- * call would; already at DISPATCH (inside the DPC) there is nothing to take. */
+ * call would; already at DISPATCH (inside the DPC) there is nothing to take.
+ *
+ * TODO: find in Conker XBE with scripts/match_hooks.py
+ *       (FO2 vblank 0x00242AF0, PGRAPH 0x00243060, flip queue 0x00242DF0). */
+#if 0
 extern uint8_t xbox_KfRaiseIrql(uint8_t irql);
 extern void xbox_KfLowerIrql(uint8_t irql);
 extern uint8_t xbox_CurrentIrql(void);
@@ -264,8 +263,10 @@ void sub_00243060(void)
     nv2a_pb_trap_unlock();
     d3d_isr_leave(old);
 }
+#endif
 
-/* ── Float to integer, sub_00218FD4 (_ftol2) ──────────────────
+
+/* ── Float to integer, _ftol2 (FO2 0x00218FD4) ──────────────────
  *
  * MSVC's CRT _ftol2: st(0) truncated to a 64-bit integer in edx:eax, popped.
  * Every (int)float cast in the title calls it; same body as Carbon's
@@ -275,7 +276,10 @@ void sub_00243060(void)
  * float (x - r): x >= 0 and x - r < 0 -> r - 1; x < 0 (sign of (float)x)
  * and x - r > 0 -> r + 1. r == 0 or the integer indefinite is returned as
  * is. Exact, including ecx, the frame it publishes and the x87 top.
- * RECOMP_NATIVE=0 lifted, RECOMP_NATIVE_CHECK=1 both and compare. */
+ * RECOMP_NATIVE=0 lifted, RECOMP_NATIVE_CHECK=1 both and compare.
+ *
+ * TODO: find in Conker XBE with scripts/match_hooks.py (FO2 0x00218FD4). */
+#if 0
 extern void sub_00218FD4_gen(void);
 
 __attribute__((noinline, cold)) static int64_t ftol_fist_slow(double x, uint16_t cw)
@@ -376,252 +380,20 @@ inline void sub_00218FD4(void)
     g_ebp = g_seh_ebp = frame;          /* as its push ebp / mov ebp, esp left them */
     esp += 4;                           /* return address */
 }
-
-
-/* ── XMV colour conversion, sub_002A5F31 ────────────────────
- *
- * The XMV player's YUV 4:2:0 -> 32-bit pixel converter for one 16x16 block,
- * hand-written MMX/SSE: stdcall, 7 arguments (Y, U, V, Y pitch, UV pitch,
- * destination, destination pitch), ret 28. The coefficients come in
- * registers the caller set up once per frame: mm4 (zero), mm5 (pmaddwd
- * weights), mm6 (chroma bias), mm7 (luma bias and the alpha byte, << 20),
- * xmm4-xmm7 (chroma weights). Eight pixels by two rows a step, left half
- * then right half, eight steps down.
- *
- * Half of the game thread on Linux during the intro and menu movies, and
- * the Switch ran those at 4 fps. Lifted, every op goes through the
- * thread-local guest registers, reloaded after each store since a guest
- * store may alias them. This is the same sequence of the same lane helpers
- * on locals, so it gives the same bytes; contraction is off so that a*b+c
- * is not fused into an FMA (which rounds once) on the Switch.
- * RECOMP_NATIVE=0 lifted, RECOMP_NATIVE_CHECK=1 both and compare. */
-extern void sub_002A5F31_gen(void);
-
-typedef struct {
-    RecompMmx m4, m5, m7;
-    RecompXmm x4, x5, x6, x7;
-} XmvCoef;
-
-/* cvtps2pi, psrad 15, packssdw, packuswb: clamp(round(f) >> 15, 0, 255).
- * Out of range cvtps2pi gives 0x80000000, which clamps to 0 (an ARM
- * conversion would saturate instead, hence the explicit check). */
-static inline uint32_t xmv_u8(float f)
-{
-    int32_t i;
-#if defined(__i386__) || defined(__x86_64__)
-    i = _mm_cvtss_si32(_mm_set_ss(f));
-#else
-    if (!(f >= -2147483648.0f && f < 2147483648.0f))
-        return 0;
-    i = (int32_t)__builtin_rintf(f);    /* host rounding is never changed: nearest */
 #endif
-    i >>= 15;
-    return i < 0 ? 0u : i > 255 ? 255u : (uint32_t)i;
-}
-
-static inline RecompMmx xmv_pack(float lo, float hi, RecompMmx m4)
-{
-    RecompMmx r;
-
-    if (__builtin_expect(m4.q == 0, 1)) {   /* mm4 is the zero register here */
-        r.ud[0] = xmv_u8(lo);
-        r.ud[1] = xmv_u8(hi);
-        return r;
-    }
-    r = MMX_FROM_PS(lo, hi, 0);
-    r = MMX_PSRAD(r, 15u);
-    r = MMX_PACKSSDW(r, m4);
-    r = MMX_PACKUSWB(r, m4);
-    r = MMX_PUNPCKLBW(r, m4);
-    return MMX_PUNPCKLWD(r, m4);
-}
-
-/* loc_002CD998: four luma bytes in y -> four pixels in *o0, *o1. */
-static inline void xmv_quad(const XmvCoef *k, RecompMmx y, RecompXmm x1, RecompXmm x2,
-                            RecompXmm *x0, RecompXmm *x3, RecompMmx *o0, RecompMmx *o1)
-{
-    RecompMmx a, b, c;
-
-    a = MMX_PUNPCKLBW(y, k->m4);
-    a = MMX_PADDW(a, k->m7);
-    b = MMX_PSHUFW(a, 250u);
-    a = MMX_PSHUFW(a, 80u);
-    a = MMX_PMADDWD(a, k->m5);
-    b = MMX_PMADDWD(b, k->m5);
-    *x0 = XMM_FROM_PI(*x0, a);
-    *x3 = XMM_FROM_PI(*x3, b);
-    *x0 = XMM_SHUFFLE(*x0, *x3, 0x44);
-    *x3 = XMM_ADD(XMM_MUL(x1, k->x4), *x0);
-    a = MMX_PSLLD(k->m7, 20u);
-    a = MMX_POR(a, xmv_pack(x3->f[0], x3->f[1], k->m4));
-    b = MMX_PSLLD(k->m7, 20u);
-    *x3 = XMM_SHUFFLE(*x3, *x3, 0x2E);
-    b = MMX_POR(b, xmv_pack(x3->f[0], x3->f[1], k->m4));
-    *x3 = XMM_ADD(XMM_MUL(x2, k->x7), *x0);
-    a = MMX_POR(a, MMX_PSLLQ(xmv_pack(x3->f[0], x3->f[1], k->m4), 16u));
-    *x3 = XMM_SHUFFLE(*x3, *x3, 0x2E);
-    b = MMX_POR(b, MMX_PSLLQ(xmv_pack(x3->f[0], x3->f[1], k->m4), 16u));
-    *x3 = XMM_MUL(x2, k->x5);
-    *x0 = XMM_ADD(*x0, *x3);
-    *x3 = XMM_MUL(x1, k->x6);
-    *x0 = XMM_ADD(*x0, *x3);
-    c = MMX_PSLLQ(xmv_pack(x0->f[0], x0->f[1], k->m4), 8u);
-    a = MMX_POR(a, c);
-    *x0 = XMM_SHUFFLE(*x0, *x0, 0x2E);
-    c = MMX_PSLLQ(xmv_pack(x0->f[0], x0->f[1], k->m4), 8u);
-    b = MMX_POR(b, c);
-    *o0 = a;
-    *o1 = b;
-}
-
-static inline uint32_t xmv_ld32(uint32_t va)
-{
-    uint32_t v;
-    memcpy(&v, (const void *)XBOX_PTR(va), 4);
-    return v;
-}
-
-/* two biased chroma dwords -> [c0, c0, c1, c1] */
-static inline RecompXmm xmv_chroma(RecompXmm x, RecompMmx c)
-{
-    x = XMM_FROM_PI(x, c);
-    return XMM_SHUFFLE(x, x, 0x50);
-}
-
-__attribute__((optimize("fp-contract=off")))
-static void xmv_yuv_native(void)
-{
-    uint32_t a = esp + 4;                       /* past the return address */
-    uint32_t ys = MEM32(a), us = MEM32(a + 4), vs = MEM32(a + 8);
-    uint32_t ypitch = MEM32(a + 12), uvpitch = MEM32(a + 16);
-    uint32_t dst = MEM32(a + 20), dpitch = MEM32(a + 24);
-    uint32_t n;
-    /* The XMV player hands the movie surface in the tiled aperture
-     * (0xF0000000 | physical). This is not lifted device-aware, and the
-     * Switch build does not fold every access (RECOMP_FOLD_TILED=0), so the
-     * addresses are folded onto the contiguous window here. */
-#define FO2_FOLD(x) ((x) - 0xF0000000u < 0x08000000u ? (0x80000000u | ((x) & 0x03FFFFFFu)) : (x))
-    dst = FO2_FOLD(dst); ys = FO2_FOLD(ys); us = FO2_FOLD(us); vs = FO2_FOLD(vs);
-#undef FO2_FOLD
-    XmvCoef k = { mm4, mm5, mm7, xmm4, xmm5, xmm6, xmm7 };
-    RecompMmx m6 = mm6, r0 = mm0, r1 = mm1, r2 = mm2, r3 = mm3, u, v;
-    RecompXmm x0 = xmm0, x1 = xmm1, x2 = xmm2, x3 = xmm3;
-
-    for (n = 16;;) {
-        u = MMX_PUNPCKLBW(MMX_FROM32(xmv_ld32(us)), k.m4);
-        r3 = u;
-        x1 = xmv_chroma(x1, MMX_PADDD(MMX_PUNPCKLWD(u, k.m4), m6));
-        v = MMX_PUNPCKLBW(MMX_FROM32(xmv_ld32(vs)), k.m4);
-        r1 = v;
-        x2 = xmv_chroma(x2, MMX_PADDD(MMX_PUNPCKLWD(v, k.m4), m6));
-        r3 = MMX_PUNPCKHWD(r3, r1);
-
-        xmv_quad(&k, MMX_FROM32(xmv_ld32(ys)), x1, x2, &x0, &x3, &r0, &r1);
-        MMX_STORE(dst, r0);
-        MMX_STORE(dst + 8, r1);
-        xmv_quad(&k, MMX_FROM32(xmv_ld32(ys + ypitch)), x1, x2, &x0, &x3, &r0, &r1);
-        MMX_STORE(dst + dpitch, r0);
-        MMX_STORE(dst + dpitch + 8, r1);
-
-        r0 = MMX_PADDD(MMX_PSRLD(MMX_PSLLD(r3, 16u), 16u), m6);
-        x1 = xmv_chroma(x1, r0);
-        r3 = MMX_PADDD(MMX_PSRLD(r3, 16u), m6);
-        x2 = xmv_chroma(x2, r3);
-
-        xmv_quad(&k, MMX_FROM32(xmv_ld32(ys + 4)), x1, x2, &x0, &x3, &r0, &r1);
-        MMX_STORE(dst + 0x10, r0);
-        MMX_STORE(dst + 0x18, r1);
-        xmv_quad(&k, MMX_FROM32(xmv_ld32(ys + ypitch + 4)), x1, x2, &x0, &x3, &r0, &r1);
-        MMX_STORE(dst + dpitch + 0x10, r0);
-        MMX_STORE(dst + dpitch + 0x18, r1);
-
-        if (--n == 0)
-            break;
-        if (n & 1) {                            /* right half of the same rows */
-            dst += 0x20; ys += 8; us += 4; vs += 4;
-        } else {                                /* next two rows, back to the left */
-            dst += dpitch * 2 - 32;
-            ys += ypitch * 2 - 8;
-            us += uvpitch - 4;
-            vs += uvpitch - 4;
-        }
-    }
-    /* r2 is only the packing scratch: the last value it held */
-    r2 = xmv_pack(x0.f[0], x0.f[1], k.m4);
-    r2 = MMX_PSLLQ(r2, 8u);
-    mm0 = r0; mm1 = r1; mm2 = r2; mm3 = r3;
-    xmm0 = x0; xmm1 = x1; xmm2 = x2; xmm3 = x3;
-    eax = 0;
-    ecx = us;
-    edx = vs;
-    g_ebp = g_seh_ebp = esp - 4;                /* as its push ebp / mov ebp, esp left them */
-    esp += 4 + 28;                              /* return address, ret 28 */
-}
-
-void sub_002A5F31(void)
-{
-    static int mode = -1;                       /* 0 lifted, 1 native, 2 both + compare */
-
-    if (__builtin_expect(mode < 0, 0)) {
-        const char *e = getenv("RECOMP_NATIVE"), *k = getenv("RECOMP_NATIVE_CHECK");
-        mode = (e && *e == '0') ? 0 : (k && *k == '1') ? 2 : 1;
-    }
-    if (mode == 1) {
-        xmv_yuv_native();
-        return;
-    }
-    if (mode == 0) {
-        sub_002A5F31_gen();
-        return;
-    }
-    {
-        static unsigned long calls, bad;
-        static uint8_t want[16][64];
-        uint32_t sp = esp, dst = MEM32(esp + 4 + 20), dpitch = MEM32(esp + 4 + 24);
-        uint32_t r_eax, r_ecx, r_edx, r_esp, row;
-        uint64_t r_mm[4];
-        RecompXmm r_x[4];
-
-        sub_002A5F31_gen();
-        for (row = 0; row < 16; row++)
-            memcpy(want[row], (const void *)XBOX_PTR(dst + row * dpitch), 64);
-        r_eax = eax; r_ecx = ecx; r_edx = edx; r_esp = esp;
-        r_mm[0] = mm0.q; r_mm[1] = mm1.q; r_mm[2] = mm2.q; r_mm[3] = mm3.q;
-        r_x[0] = xmm0; r_x[1] = xmm1; r_x[2] = xmm2; r_x[3] = xmm3;
-        /* the lifted run clobbered the scratch registers the native one reads
-         * as its starting values; only lanes neither reads before writing */
-        esp = sp;
-        ecx = MEM32(sp + 4 + 4);
-        edx = MEM32(sp + 4 + 8);
-        xmv_yuv_native();
-        calls++;
-        for (row = 0; row < 16; row++)
-            if (memcmp(want[row], (const void *)XBOX_PTR(dst + row * dpitch), 64))
-                break;
-        if ((row < 16 || eax != r_eax || ecx != r_ecx || edx != r_edx || esp != r_esp
-             || mm0.q != r_mm[0] || mm1.q != r_mm[1] || mm2.q != r_mm[2] || mm3.q != r_mm[3]
-             || memcmp(&xmm0, &r_x[0], 16) || memcmp(&xmm1, &r_x[1], 16)
-             || memcmp(&xmm2, &r_x[2], 16) || memcmp(&xmm3, &r_x[3], 16)) && bad++ < 20)
-            fprintf(stderr, "[native] sub_002A5F31 mismatch at dst %08X: row %u, regs "
-                    "eax %d ecx %d edx %d esp %d mm %d%d%d%d xmm %d%d%d%d\n", dst, row,
-                    eax != r_eax, ecx != r_ecx, edx != r_edx, esp != r_esp,
-                    mm0.q != r_mm[0], mm1.q != r_mm[1], mm2.q != r_mm[2], mm3.q != r_mm[3],
-                    !!memcmp(&xmm0, &r_x[0], 16), !!memcmp(&xmm1, &r_x[1], 16),
-                    !!memcmp(&xmm2, &r_x[2], 16), !!memcmp(&xmm3, &r_x[3], 16));
-        if ((calls & 0xFFFF) == 0)
-            fprintf(stderr, "[native] sub_002A5F31: %lu calls, %lu mismatches\n", calls, bad);
-    }
-}
 
 
-/* ── DirectSound DSP command post (0x00252E89) ───────────────
+/* ── DirectSound DSP command post (FO2 0x00252E89) ───────────────
  *
  * thiscall, ecx = the DSP-side object. Copies a command block into the GP
  * DSP's scratch area, stores the command code at scratch + 0x810, and spins
  * until the DSP zeroes it (this loop does re-read memory). The scratch block
  * is ***(this + 8 + 0x10), the same chain the runtime's RECOMP_DSP_ACK notes
  * describe. There is no DSP, so register the word with the runtime's
- * completion list before running the original body. */
+ * completion list before running the original body.
+ *
+ * TODO: find in Conker XBE with scripts/match_hooks.py (FO2 0x00252E89). */
+#if 0
 extern int xbox_ApuDspAckWord(uint32_t va);
 extern void sub_00252E89_gen(void);
 
@@ -635,11 +407,13 @@ void sub_00252E89(void)
         xbox_ApuDspAckWord(scratch + 0x810);
     sub_00252E89_gen();
 }
+#endif
 
-/* ── DirectSound EP watchdog reset (0x0025360B) ──────────────
+
+/* ── DirectSound EP watchdog reset (FO2 0x0025360B) ──────────────
  *
  * thiscall, no arguments. FlatOut 2's DSOUND (the 5849 build Carbon has, flags 0x400B;
- * NFSU1/NFSU2 have no such check) ends its per-frame work (sub_0025384B) by
+ * NFSU1/NFSU2 have no such check) ends its per-frame work (0x0025384B) by
  * reading a word in the EP DSP's memory through the pointer at 0x0026CF50
  * (0xFE85A018); the EP firmware keeps 0xCCCCCC there. Anything else means
  * the DSP died, and it calls this: reset the whole APU (both AC'97
@@ -649,7 +423,12 @@ void sub_00252E89(void)
  *
  * The DSP memory cannot just start holding writes: DSOUND's mailboxes there
  * "complete" today because they read back 0. So only the watchdog's call
- * (return address 0x002538EF) is skipped; DirectSound's own resets run. */
+ * (return address 0x002538EF) is skipped; DirectSound's own resets run.
+ *
+ * TODO: find in Conker XBE with scripts/match_hooks.py
+ *       (FO2 0x0025360B, caller return address 0x002538EF). Only the
+ *       DSOUND 5849 build with flags 0x400B has it; may be absent. */
+#if 0
 extern void sub_0025360B_gen(void);
 
 void sub_0025360B(void)
@@ -660,8 +439,10 @@ void sub_0025360B(void)
     }
     sub_0025360B_gen();
 }
+#endif
 
-/* ── DirectSound AC'97 channel reset (0x002596A8) ────────────
+
+/* ── DirectSound AC'97 channel reset (FO2 0x002596A8) ────────────
  *
  * thiscall, ecx = channel object. Sets RR (bit 1) in the channel's NABM
  * control byte, then waits for the controller to clear it -- except MSVC
@@ -678,9 +459,15 @@ void sub_0025360B(void)
  * On hardware the reset has completed by then. The Windows runtime answers it
  * with a write trap on the NABM page; there is no fault handling on POSIX or
  * Switch, so this is the same function with the reset completing at once.
- * Everything else -- the lock taken through sub_0024EF10/sub_0024EF32, the
+ * Everything else -- the lock taken through 0x0024EF10/0x0024EF32, the
  * buffer-descriptor base store, the 0xFEC0017C write for channel 1 and the
- * sub_002594B2 re-arm -- is as the original does it. */
+ * 0x002594B2 re-arm -- is as the original does it.
+ *
+ * TODO: find in Conker XBE with scripts/match_hooks.py
+ *       (FO2 0x002596A8; every address inside is FO2's too: lock
+ *       0x0024EF10/0x0024EF32, re-arm 0x002594B2, NABM table 0x0026C8F8,
+ *       return addresses 0x002596BC/0x0025970F/0x00259717). */
+#if 0
 void sub_002596A8(void)
 {
     uint32_t ebp_saved = g_ebp, frame, chan, nabm;
@@ -729,46 +516,7 @@ void sub_002596A8(void)
     g_ebp = ebp_saved;
     esp += 4;
 }
-
-
-
-
-
-
-
-
-
-
-/* ── Movie stream "primed" check (0x000E01D0) ─────────────────
- *
- * thiscall, no arguments. The XMV file stream keeps a ring of six 256 KB
- * overlapped reads (slot i at this + 0x148 + 12i: state 0 free, 1 reading,
- * 2 full; current slot at this + 0x13C). This polls the ring (sub_000DFFC0:
- * a finished read becomes full and the cursor moves on, a free slot gets its
- * read issued) and answers "primed" when the cursor is on the last slot.
- * Movie start (sub_000E0280) spins on it with Sleep(1).
- *
- * From a DVD the last read is still in flight when the cursor gets there.
- * The runtime completes reads at once, so the poll that finishes slot 5 also
- * wraps the cursor to slot 0, which is full and waits to be consumed: the
- * answer stays no and the boot hung before the Dolby logo. A ring that is
- * full everywhere is primed too. */
-extern void sub_000E01D0_gen(void);
-
-void sub_000E01D0(void)
-{
-    uint32_t self = ecx;
-    int i, full = 1;
-
-    sub_000E01D0_gen();
-    if (eax)
-        return;
-    for (i = 0; i < 6; i++)
-        if (MEM32(self + 0x148u + 12u * i) != 2)
-            full = 0;
-    eax = full;
-}
-
+#endif
 
 
 /* ── Manual function overrides ─────────────────────────────── */
