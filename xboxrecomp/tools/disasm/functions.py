@@ -777,6 +777,19 @@ class FunctionDetector:
         added = self._pass_cond_branch_orphans(bodies, starts) or added
         return added
 
+    def _follows_ret_or_padding(self, addr: int) -> bool:
+        """The bytes before `addr` end a ret (c3 / c2 imm16) or int3 padding."""
+        sec = self.image.get_section_at_va(addr)
+        if sec is None:
+            return False
+        data = self.image.get_section_data(sec)
+        off = addr - sec.virtual_addr
+        if not data or off < 1 or off > len(data):
+            return False
+        if data[off - 1] in (0xC3, 0xCC):
+            return True
+        return off >= 3 and data[off - 3] == 0xC2
+
     def _pass_data_ptr_targets(self, sections: List[SectionInfo]) -> bool:
         """
         A code pointer stored in a data section is a function whose address is
@@ -888,9 +901,20 @@ class FunctionDetector:
                 # an instruction the sweep records a start for, and a table does
                 # not point into it anyway.
                 if target not in self.engine.instructions:
-                    continue
-                first = self.engine.instructions[target]
-                if first.mnemonic.lower() in ("int3", "nop"):
+                    # The sweep stepped over it: it lost phase in data just
+                    # before (a byte jump table, `05 cc cc cc` read as an add
+                    # into the entry). Take it anyway when the address sits
+                    # right after a ret or int3 padding -- nothing falls into
+                    # it -- and decodes as a returning body. Conker: Live &
+                    # Reloaded's 0x0002D710, a method in 33 vtables, and 13
+                    # more were missed this way; the first one reached was an
+                    # unresolved indirect call and a crash.
+                    if not (self._follows_ret_or_padding(target)
+                            and self.engine.probes_as_returning_body(target)
+                            and self.engine.decode_at(target)):
+                        continue
+                first = self.engine.instructions.get(target)
+                if first is None or first.mnemonic.lower() in ("int3", "nop"):
                     continue
                 if not self.engine.probes_as_function_body(target,
                                                            max_insns=64):

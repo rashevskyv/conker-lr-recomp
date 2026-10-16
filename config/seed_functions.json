@@ -47,5 +47,15 @@
  {
   "start": "0x00016620",
   "note": "Same scan as 0x00248670: after int3 padding inside sub_000165C0; passed as a function pointer (`mov ebx, 0x16620; mov edi, 0x165C0` at 0x000162C0)."
+ },
+ {
+  "start": "0x0002D710",
+  "observed": true,
+  "note": "Observed at runtime ([ICALL] Failed, then a crash at 0x8B1975FF): a method in 33 vtables in .rdata, after a byte jump table + int3 padding the linear sweep lost phase in. tools.disasm now finds this class itself (test_data_ptr_realign.py); kept as the measurement."
+ },
+ {
+  "start": "0x00499849",
+  "observed": true,
+  "note": "XNET: indirect-call target observed at runtime ([ICALL] Failed); code right after a ret, pointed to by a table at 0x0049A27C inside XNET (a code section, so the data-pointer pass does not scan it)."
  }
 ]
