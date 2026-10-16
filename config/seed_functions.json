@@ -57,5 +57,53 @@
   "start": "0x00499849",
   "observed": true,
   "note": "XNET: indirect-call target observed at runtime ([ICALL] Failed); code right after a ret, pointed to by a table at 0x0049A27C inside XNET (a code section, so the data-pointer pass does not scan it)."
+ },
+ {
+  "start": "0x000D70B0",
+  "note": "Pointer in .rdata/.data at 0x597B24 to code right after a ret, in a gap no function covered (or the tail of one that ends at that ret), with a function-like start. Found by scanning data sections for code pointers that are not function starts; tools.disasm's data-pointer pass does not take these (cause not yet found, CLAUDE.md)."
+ },
+ {
+  "start": "0x001350E0",
+  "note": "Pointer in .rdata/.data at 0x747D58 to code right after a ret, in a gap no function covered (or the tail of one that ends at that ret), with a function-like start. Found by scanning data sections for code pointers that are not function starts; tools.disasm's data-pointer pass does not take these (cause not yet found, CLAUDE.md)."
+ },
+ {
+  "start": "0x001371C0",
+  "note": "Pointer in .rdata/.data at 0x747D7C to code right after a ret, in a gap no function covered (or the tail of one that ends at that ret), with a function-like start. Found by scanning data sections for code pointers that are not function starts; tools.disasm's data-pointer pass does not take these (cause not yet found, CLAUDE.md)."
+ },
+ {
+  "start": "0x00145060",
+  "note": "Pointer in .rdata/.data at 0x58E8FC to code right after a ret, in a gap no function covered (or the tail of one that ends at that ret), with a function-like start. Found by scanning data sections for code pointers that are not function starts; tools.disasm's data-pointer pass does not take these (cause not yet found, CLAUDE.md)."
+ },
+ {
+  "start": "0x00153340",
+  "note": "Pointer in .rdata/.data at 0x5915F8 (+4) to code right after a ret, in a gap no function covered (or the tail of one that ends at that ret), with a function-like start. Found by scanning data sections for code pointers that are not function starts; tools.disasm's data-pointer pass does not take these (cause not yet found, CLAUDE.md)."
+ },
+ {
+  "start": "0x001664E0",
+  "note": "Pointer in .rdata/.data at 0x595ABC to code right after a ret, in a gap no function covered (or the tail of one that ends at that ret), with a function-like start. Found by scanning data sections for code pointers that are not function starts; tools.disasm's data-pointer pass does not take these (cause not yet found, CLAUDE.md)."
+ },
+ {
+  "start": "0x00167530",
+  "note": "Pointer in .rdata/.data at 0x6B7614 to code right after a ret, in a gap no function covered (or the tail of one that ends at that ret), with a function-like start. Found by scanning data sections for code pointers that are not function starts; tools.disasm's data-pointer pass does not take these (cause not yet found, CLAUDE.md)."
+ },
+ {
+  "start": "0x00180CB0",
+  "note": "Pointer in .rdata/.data at 0x6B7744 to code right after a ret, in a gap no function covered (or the tail of one that ends at that ret), with a function-like start. Found by scanning data sections for code pointers that are not function starts; tools.disasm's data-pointer pass does not take these (cause not yet found, CLAUDE.md)."
+ },
+ {
+  "start": "0x001AF3C0",
+  "note": "Pointer in .rdata/.data at 0x5908D8 (+2) to code right after a ret, in a gap no function covered (or the tail of one that ends at that ret), with a function-like start. Found by scanning data sections for code pointers that are not function starts; tools.disasm's data-pointer pass does not take these (cause not yet found, CLAUDE.md)."
+ },
+ {
+  "start": "0x0027BC10",
+  "note": "Pointer in .rdata/.data at 0x600978 to code right after a ret, in a gap no function covered (or the tail of one that ends at that ret), with a function-like start. Found by scanning data sections for code pointers that are not function starts; tools.disasm's data-pointer pass does not take these (cause not yet found, CLAUDE.md)."
+ },
+ {
+  "start": "0x0029D0D0",
+  "note": "Pointer in .rdata/.data at 0x590E18 to code right after a ret, in a gap no function covered (or the tail of one that ends at that ret), with a function-like start. Found by scanning data sections for code pointers that are not function starts; tools.disasm's data-pointer pass does not take these (cause not yet found, CLAUDE.md)."
+ },
+ {
+  "start": "0x004B1FF9",
+  "note": "Pointer in .rdata/.data at 0x881FB0 to code right after a ret, in a gap no function covered (or the tail of one that ends at that ret), with a function-like start. Found by scanning data sections for code pointers that are not function starts; tools.disasm's data-pointer pass does not take these (cause not yet found, CLAUDE.md)."
  }
 ]
