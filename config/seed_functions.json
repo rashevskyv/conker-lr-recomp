@@ -110,5 +110,14 @@
   "start": "0x00123600",
   "observed": true,
   "note": "Observed at runtime in the Profiles menu ([ICALL] Failed x130): right after sub_00123290's jump table, pointed to from .rdata 0x00593570. tools.disasm now takes this shape too (test_data_ptr_realign.py)."
+ },
+ {
+  "start": "0x00359E00",
+  "observed": true,
+  "note": "Observed loading Beach Dead (Dumbots Solo): [ICALL] Failed, then the loader spun in sub_0005FFE0. A tail-jump thunk after int3 padding, stored by a static initialiser (`mov [0x0084D338], 0x00359E00` at 0x004805B6); the immediate pass skips it because the sweep is out of phase there."
+ },
+ {
+  "start": "0x00359FF0",
+  "note": "Tail-jump target of 0x00359E00; starts right where sub_00359F80 ends, not detected."
  }
 ]
