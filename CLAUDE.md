@@ -57,6 +57,19 @@ Burnout 3 ports.
   Profiles screen and the New Profile on-screen keyboard: menus render and the pad
   works. 0 failed ICALLs before the menus; the Profiles menu found 0x00123600.
   Frame dumps: `RECOMP_GL_DUMP=$PWD/f,120` (BMP every 120 frames).
+- **Profile, save and a level (2026-10-16, Linux):** with `preferences.bin` present the
+  boot goes intro → a dark title screen ("press A") → the multiplayer front end
+  (Xbox Live / System Link / Dumbots / Profiles). New Profile "123" was created and
+  saved (`UDATA\4d530051\003100320033\{profile.bin,SaveMeta.xbx}`), then Dumbots →
+  Solo → Beach Dead → team → class loaded the level: briefing (binoculars) and the
+  in-level cutscene render. Then an unresolved ICALL (0x00359E00) and the loader
+  spun; seeded.
+- **Driving menus:** `RECOMP_PAD_LIVE=$PWD/pad.live` + `RECOMP_GL_DUMP=$PWD/f,10`; append
+  one line per press (`a:400`, `down:150`, `right:120`, `start:400`) and look at the
+  newest BMP. At ~4-8 fps on llvmpipe: hold A/START 400 ms (shorter ones are missed),
+  directions 120-150 ms (longer ones auto-repeat), one press per line and wait a few
+  frames between them. On the New Profile keyboard START does nothing; from "0",
+  right wraps to Create. Scratch helpers: `waitf.sh N` (wait N frames, montage).
 - **Renderer plan** (user agreed): GL first (Eden can run it, debugging), then the
   Vulkan/NVK build; deko3d only if a hardware profile shows the driver's CPU cost
   dominating. Blocker for deko3d: its shader compiler `uam` is a PC tool, while our
@@ -253,3 +266,9 @@ disassemble). Every hook is a function start in `functions.json`.
   for a code address that is not a function start, preceded by ret or 16-aligned
   after int3, first instruction not int3/nop (41 hits; SEH filter funclets
   `mov eax, [ebp-0x14]` and data-looking "INSIDE" hits dropped).
+- **2026-10-16 · Immediate-pass gap (open).** Static initialisers in .text near
+  0x00480000 store function pointers with `mov [global], imm32` (0x003FA4F0,
+  0x00359E00). `_pass_imm_ref_targets` skips a target the sweep is out of phase at
+  unless it probes as a prologue/stub/vcall thunk, and a tail-jump thunk counts only
+  if its jump target is already a function (0x00359FF0 was not). Seeded; a generic
+  fix would accept targets after ret/int3/jump-table like the data-pointer pass.
