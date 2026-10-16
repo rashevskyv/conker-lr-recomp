@@ -787,6 +787,33 @@ static NTSTATUS errno_to_status(int e)
     }
 }
 
+/* What NT answers for a name that does not exist: OBJECT_NAME_NOT_FOUND when
+ * its directory exists, OBJECT_PATH_NOT_FOUND when the directory itself is
+ * missing. POSIX says ENOENT for both, and the difference matters: XAPI turns
+ * them into ERROR_FILE_NOT_FOUND (2) and ERROR_PATH_NOT_FOUND (3), and a
+ * "create this directory and its parents" routine creates the parents only on
+ * 3. Conker: Live & Reloaded's (0x001F1E80) got 2 for Z:\texture\frontend\tips,
+ * created only the last component, failed, and stopped on its fatal-error
+ * screen. tools/recomp/test_missing_path_status.py. */
+NTSTATUS xbox_missing_path_status(const char *host_path)
+{
+    char dir[MAX_PATH];
+    const char *slash = host_path ? strrchr(host_path, '/') : NULL;
+    struct stat st;
+    size_t n;
+
+    if (!slash || slash == host_path)
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+    n = (size_t)(slash - host_path);
+    if (n >= sizeof(dir))
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+    memcpy(dir, host_path, n);
+    dir[n] = '\0';
+    if (stat(dir, &st) == 0 && S_ISDIR(st.st_mode))
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+    return STATUS_OBJECT_PATH_NOT_FOUND;
+}
+
 /* The descriptor of a directory handle on hosts that cannot open() one. */
 #define XBOX_DIR_FD (-2)
 
@@ -915,12 +942,14 @@ NTSTATUS __stdcall xbox_NtCreateFile(
 
     if (fd < 0 && fd != XBOX_DIR_FD) {
         int e = errno;
+        NTSTATUS st = e == ENOENT ? xbox_missing_path_status(host_path)
+                                  : errno_to_status(e);
         XBOX_TRACE(XBOX_LOG_FILE, "NtCreateFile FAILED: %s (errno=%d)", host_path, e);
         if (IoStatusBlock) {
-            IoStatusBlock->Status = STATUS_OBJECT_NAME_NOT_FOUND;
+            IoStatusBlock->Status = st;
             IoStatusBlock->Information = 0;
         }
-        return errno_to_status(e);
+        return st;
     }
 
     *FileHandle = w32_open_handle(fd, host_path);
@@ -1226,7 +1255,8 @@ NTSTATUS __stdcall xbox_NtQueryFullAttributesFile(
     if (!xbox_path || !xbox_translate_path(xbox_path, host_path, MAX_PATH))
         return STATUS_OBJECT_PATH_NOT_FOUND;
     if (stat(host_path, &st) != 0)
-        return STATUS_OBJECT_NAME_NOT_FOUND;
+        return errno == ENOENT ? xbox_missing_path_status(host_path)
+                               : errno_to_status(errno);
 
     unix_to_filetime(st.st_ctime, 0, &FileInformation->CreationTime);
     unix_to_filetime(st.st_atime, 0, &FileInformation->LastAccessTime);

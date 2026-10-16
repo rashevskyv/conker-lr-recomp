@@ -29,5 +29,23 @@
  {
   "start": "0x0055F59A",
   "note": "XPP: class-driver table entry at 0x00558528/0x00558540 (table 0x005582E0-0x00558560); code right after a ret, no padding, in a gap no function covered. Found by scanning the table for code pointers that are not function starts (as FO2/B3/Carbon's XPP seeds: without them the pad may enumerate but never attach)."
+ },
+ {
+  "start": "0x003FA4F0",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime ([ICALL] Failed, then a crash at guest 0xCCCCCCF8): code after int3 padding behind a 5-entry jump table, swallowed by sub_003FA320. Pointer stored at 0x00480657."
+ },
+ {
+  "start": "0x0042F075",
+  "observed": true,
+  "note": "PsCreateSystemThreadEx StartContext1 observed at runtime (main thread; tools.disasm also finds it as an immediate)."
+ },
+ {
+  "start": "0x00248670",
+  "note": "Same shape as 0x003FA4F0, found by scanning every function for 16-aligned code after int3 padding that something references: after a 5-entry jump table inside sub_002485F0; stored as a callback by `mov [0x00807670], 0x00248670`."
+ },
+ {
+  "start": "0x00016620",
+  "note": "Same scan as 0x00248670: after int3 padding inside sub_000165C0; passed as a function pointer (`mov ebx, 0x16620; mov edi, 0x165C0` at 0x000162C0)."
  }
 ]
