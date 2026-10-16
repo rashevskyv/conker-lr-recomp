@@ -1358,6 +1358,10 @@ static uint32_t linear_twin(uint32_t fmt)
     case 0x06: return 0x12;                /* A8R8G8B8  -> LIN_A8R8G8B8  */
     case 0x07: return 0x1E;                /* X8R8G8B8  -> LIN_X8R8G8B8  */
     case 0x19: return 0x1F;                /* A8        -> LIN_A8        */
+    case 0x01: return 0x1B;                /* AL8       -> LIN_AL8       */
+    case 0x1A: return 0x20;                /* A8L8      -> LIN_A8L8      */
+    case 0x28: return 0x17;                /* G8B8      -> LIN_G8B8      */
+    case 0x29: return 0x16;                /* R8B8      -> LIN_R8B8      */
     default:   return fmt;                 /* already linear, or unhandled */
     }
 }
@@ -1465,6 +1469,32 @@ static int sample_texture(const Texture *t, uint32_t u, uint32_t v, uint32_t *ar
     case 0x1F:                                      /* LIN_A8 */
         *argb = ((uint32_t)p[u] << 24) | 0x00FFFFFFu;
         return 1;
+    case 0x1B: {                                    /* LIN_AL8 */
+        uint32_t a = p[u] >> 4, l = p[u] & 0x0F;
+        a |= a << 4;
+        l |= l << 4;
+        *argb = (a << 24) | (l << 16) | (l << 8) | l;
+        return 1;
+    }
+
+    /* 16-bit two-channel: the first named channel is the high byte, as in
+     * the 32-bit formats. A8L8 was magenta (no decode): Conker: Live &
+     * Reloaded's fur shells sample it, and the player was a pink egg. */
+    case 0x20: {                                    /* LIN_A8L8 */
+        uint32_t t = ((const uint16_t *)p)[u], l = t & 0xFF;
+        *argb = ((t >> 8) << 24) | (l << 16) | (l << 8) | l;
+        return 1;
+    }
+    case 0x17: {                                    /* LIN_G8B8 */
+        uint32_t t = ((const uint16_t *)p)[u];
+        *argb = 0xFF000000u | ((t >> 8) << 8) | (t & 0xFF);
+        return 1;
+    }
+    case 0x16: {                                    /* LIN_R8B8 */
+        uint32_t t = ((const uint16_t *)p)[u];
+        *argb = 0xFF000000u | ((t >> 8) << 16) | (t & 0xFF);
+        return 1;
+    }
 
     /* 4:2:2 packed YUV, two texels per four bytes.
      *
@@ -3452,6 +3482,19 @@ static void raw_batch(void)
                 s_reg[0x1B04 / 4], s_reg[0x1B0C / 4], s_reg[0x1B44 / 4], s_reg[0x1B4C / 4],
                 s_reg[0x1B84 / 4], s_reg[0x1B8C / 4], s_reg[0x1BC4 / 4], s_reg[0x1BCC / 4],
                 s_reg[0x1E70 / 4]);
+        {   /* Register combiners: control, then per stage colour ICW/OCW,
+             * alpha ICW/OCW and the two factors -- what decides a pass's
+             * output alpha. */
+            uint32_t st, n = s_reg[0x1E60 / 4] & 0xFF;
+            fprintf(stderr, "[FTRACE]   rc control %08X other %08X",
+                    s_reg[0x1E60 / 4], s_reg[0x1E78 / 4]);
+            for (st = 0; st < n && st < 8; st++)
+                fprintf(stderr, " | s%u c %08X/%08X a %08X/%08X k %08X %08X", st,
+                        s_reg[(0x0AC0 + st * 4) / 4], s_reg[(0x1E40 + st * 4) / 4],
+                        s_reg[(0x0260 + st * 4) / 4], s_reg[(0x0AA0 + st * 4) / 4],
+                        s_reg[(0x0A60 + st * 4) / 4], s_reg[(0x0A80 + st * 4) / 4]);
+            fprintf(stderr, "\n");
+        }
     }
     s_backend->draw_raw(&rb);
     s_gpu.tris_drawn += s_gpu.idx_count / 3;
