@@ -509,6 +509,37 @@ void sub_004CE34C(void)
 }
 
 
+/* ── Debug probe: the title's clock (CLX_TIME_PROBE=1) ─────────
+ *
+ * 0x00416770 returns milliseconds since boot in edx:eax (rdtsc * 3 / 2200,
+ * minus the base at [0x00828B48], / 1000); 0x004167B0 the same as a float in
+ * st(0). Logged every 2000th call, to check the game clock. */
+extern void sub_00416770_gen(void);
+extern void sub_004167B0_gen(void);
+
+static int time_probe(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("CLX_TIME_PROBE"); on = e && *e == '1'; }
+    return on;
+}
+
+void sub_00416770(void)
+{
+    static unsigned n;
+    sub_00416770_gen();
+    if (time_probe() && n++ % 2000 == 0)
+        fprintf(stderr, "[time] 0x416770 -> %u:%u ms\n", edx, eax);
+}
+
+void sub_004167B0(void)
+{
+    static unsigned n;
+    sub_004167B0_gen();
+    if (time_probe() && n++ % 2000 == 0)
+        fprintf(stderr, "[time] 0x4167B0 -> %g (top %d)\n", g_fp_stack[g_fp_top & 7], g_fp_top);
+}
+
 /* ── Manual function overrides ─────────────────────────────── */
 
 /*
