@@ -185,25 +185,40 @@ the disc inside WSL: the first unpack grew the vhdx, filled D: and turned WSL re
 files, XACT banks. Then the title's dirty-disc screen (`XeLoadSection(dirtydisk_bitmap)`, main
 thread in `jmp $` at 0x001F04F0, 0 fps, vblank 0 Hz) at ~5 s. Findings so far:
 
-- **Extended VMA commits ran out of kernel objects (fixed).** Conker reserves and commits
-  its own memory at guest 0x74000000+ (above RAM + mirror range). On Horizon every commit
-  was its own code-memory object; the third failed with 0xCE01 (KernelError 103,
-  OutOfResource) and the title got STATUS_NO_MEMORY. Fix: on `__SWITCH__` the whole extended
-  VMA (191 MB) is committed once at layout init (`xbox_memory_layout.c`).
-- **Kernel exports refused buffers in that memory (fixed, all platforms).** `bridge_va_mapped`
-  knew only RAM and the contiguous window, so `NtReadFile` of the font into 0x7402C8CC and
-  `NtWriteFile` from 0x7400C860 answered STATUS_ACCESS_VIOLATION. Fix:
+- **Extended VMA: off on Horizon, as on Linux.** Conker reserves and commits its own memory at
+  guest 0x74000000+ (above RAM + mirror range). On Linux that host reservation always fails
+  (`Extended VMA: FAILED ... error 8`), the title's commit is refused and it falls back to RAM:
+  the tested path. On Horizon it succeeded, every commit was its own code-memory object and
+  the third failed with 0xCE01 (KernelError 103, OutOfResource). Now `xbox_memory_layout.c`
+  does not reserve it on `__SWITCH__`; buffers are back in RAM (0x0135C890). It was not the
+  cause of the dirty-disc screen (same failure with it on, committed at once, or off).
+- **Kernel exports refused buffers in committed extended-VMA pages (fixed, all platforms).**
+  `bridge_va_mapped` knew only RAM and the contiguous window: `NtReadFile` of the font into
+  0x7402C8CC and `NtWriteFile` from 0x7400C860 answered STATUS_ACCESS_VIOLATION. Fix:
   `guest_vmem_committed()`; test `tools/recomp/test_vmem_committed.py`.
-- **Open: two async requests end with status 13 (ERROR_INVALID_DATA).** 0x002AA990 walks the
-  title's pending-read list (node+8 request, request+4 object, object+4 status); a status
-  outside 996..997 goes to the dirty-disc screen. Probe: `CLX_IO_PROBE=1` (wrapper in
-  `recomp_manual.c`). Both requests fail right after `am_frontend_lp.xwb` and
-  `m_frontend_lp.xwb` (XACT streaming banks) are opened. Every `[READ]` before it got all
-  its bytes. The Z: cache copies `save/Cache/Audio/{sfx_frontend,sfx_frontend_X,m_sloprano_lp}.xwb`
-  stay 0 bytes, also from a clean `save/`. Not the cause: native `_ftol2`
-  (`RECOMP_NATIVE=0` fails the same). SetLastError(13) sites: XAPI 0x0042D4FC (header magic
-  `XCSF` missing) and 0x0042D60F (0x70-byte header + SHA check). Next: a Linux build from the
-  same gen and disc with a clean save, to tell Switch-only from general.
+- **Open: dirty-disc screen, Switch only.** 0x002AA990 walks the title's pending-read list
+  (node+8 request, request+4 object, object+4 status); a status outside 996..997 goes to the
+  dirty-disc screen. Probe `CLX_IO_PROBE=1` (wrapper in `recomp_manual.c`): two requests end
+  with status 13 (ERROR_INVALID_DATA) right after `am_frontend_lp.xwb` and `m_frontend_lp.xwb`
+  (XACT streaming banks) are opened. Every `[READ]` before it got all its bytes.
+  - **Linux build here, same gen, same disc, clean save: passes** (BootIntro.xmv, 1140
+    frames in 60 s, no `[io]` line). Build: `cmake -S . -B /root/clx/build-linux -G Ninja
+    -DNFSU2_GEN_DIR=/root/clx/gen -DXBOXRECOMP_DIR=/root/clx/xboxrecomp`; run from
+    `/root/clx/run` with `NFSU2_GAME_DIR=/mnt/e/.../clx/game SDL_VIDEODRIVER=offscreen
+    SDL_AUDIODRIVER=dummy`; Linux's save is `~/.local/share/xboxrecomp`.
+  - Difference: Linux copies the XACT banks into the Z: cache (2700 `NtWriteFile` from XAPI
+    WriteFile 0x0042BDC6; `Cache/Audio/sfx_frontend.xwb` = 1648640 bytes). Switch never calls
+    them; its cache files stay 0 bytes, also from a clean `save/`.
+  - Main-thread kernel calls (budget 1000000, both logs in `E:\conker-data\eden-runs\`) are
+    identical up to an XACT loop that only enters/leaves critical sections (ret 0x004007E8).
+    Next call: Linux `NtSetInformationFile` (226, ret 0x0042C066) on the Z: file, then the
+    copy; Switch `NtAllocateVirtualMemory` (184, ret 0x0042E634), no copy. So a decision made
+    in guest code between those calls differs on AArch64.
+  - Not the cause: native `_ftol2` (`RECOMP_NATIVE=0`), the extended VMA, a poisoned cache.
+    Next: find the branch between 0x004007E8 and the two calls (trace the caller chain with
+    `TRACE_FUNCS`), then compare its inputs (file sizes/times from `NtQueryInformationFile`
+    on Horizon's fs, or a lifted computation that differs at -O2 on AArch64; the Switch
+    build uses -O2, Linux -O1).
 
 ## Rules
 

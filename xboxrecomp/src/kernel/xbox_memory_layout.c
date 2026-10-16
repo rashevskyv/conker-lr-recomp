@@ -3131,18 +3131,20 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         uint64_t extvma_size = (uint64_t)0x7FFE0000u - aliased_top;
         void *extvma_base = (void *)((uintptr_t)g_memory_base + (uintptr_t)aliased_top);
 
-        /* Horizon: every commit would be its own code-memory object, and the
-         * kernel has only a handful (Conker's third extended-VMA commit got
-         * 0xCE01 OutOfResource, then a fatal screen). Commit it all now as
-         * one object; later commits find it already there.
-         * ponytail: 191 MB up front; commit in large chunks in nx_commit if
-         * that memory is ever needed. */
+        /* Horizon: none. Linux never gets this range either (the reservation
+         * fails there, error 8, so a title's commit up here is refused and it
+         * falls back to RAM), and that is the tested path. On Horizon it
+         * succeeded: Conker then put its I/O buffers at 0x74000000+, its
+         * cache copies to Z: stayed empty and two XACT bank requests ended
+         * with ERROR_INVALID_DATA -> dirty-disc screen. Commits here also
+         * cost one code-memory object each (0xCE01 OutOfResource by the third).
+         * ponytail: off on Horizon; find what mishandles high buffers
+         * (physical-address or scatter/gather paths) before turning it on. */
 #ifdef __SWITCH__
-        DWORD extvma_type = MEM_RESERVE | MEM_COMMIT;
+        if (0) {
 #else
-        DWORD extvma_type = MEM_RESERVE;
+        if (VirtualAlloc(extvma_base, (SIZE_T)extvma_size, MEM_RESERVE, PAGE_NOACCESS)) {
 #endif
-        if (VirtualAlloc(extvma_base, (SIZE_T)extvma_size, extvma_type, PAGE_NOACCESS)) {
             g_xbox_extvma_reserved = 1;
             fprintf(stderr, "  Extended VMA: reserved %llu MB at %p\n",
                     (unsigned long long)(extvma_size / (1024 * 1024)), extvma_base);
