@@ -1548,6 +1548,17 @@ uint32_t g_xbox_rtdata_rwdata     = 0x00700000;
 uint32_t g_xbox_rtdata_tls_block  = 0x00770000;
 uint32_t g_xbox_rtdata_tls_thread = 0x00770200;
 
+uint32_t g_xbox_stack_base = XBOX_STACK_BASE_DEFAULT;
+
+static void xbox_StackPlace(void)
+{
+    g_xbox_stack_base = xbox_StackBaseFor(g_xbox_image_hi);
+    if (g_xbox_stack_base != XBOX_STACK_BASE_DEFAULT)
+        fprintf(stderr, "  [MEM] image ends 0x%08X, past the default stack base 0x%08X:"
+                " stack region moved to 0x%08X\n", g_xbox_image_hi,
+                XBOX_STACK_BASE_DEFAULT, g_xbox_stack_base);
+}
+
 static void xbox_RtDataPlace(void)
 {
     uint32_t base = (g_xbox_image_hi + 0xFFFu) & ~0xFFFu;
@@ -2615,6 +2626,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
      * The stack area lives at XBOX_STACK_BASE in Xbox address space.
      * g_esp is the global stack pointer shared by all translated functions.
      */
+    xbox_StackPlace();
     g_esp = XBOX_STACK_TOP;
     fprintf(stderr, "  Stack: %u KB at Xbox VA 0x%08X (ESP = 0x%08X)\n",
             XBOX_STACK_SIZE / 1024, XBOX_STACK_BASE, g_esp);
@@ -3383,7 +3395,7 @@ ptrdiff_t xbox_GetMemoryOffset(void)
  * Returns Xbox VAs within the mapped region so MEM32() works correctly.
  * No free support (bump-only for now).
  */
-static uint32_t g_heap_next = XBOX_HEAP_BASE;
+static uint32_t g_heap_next;   /* XBOX_HEAP_BASE once the stack is placed */
 
 static int g_heap_alloc_count = 0;
 
@@ -3850,6 +3862,8 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
     }
 
     /* Align the next pointer */
+    if (!g_heap_next)
+        g_heap_next = XBOX_HEAP_BASE;
     result = (g_heap_next + alignment - 1) & ~(alignment - 1);
 
     if (result + size > XBOX_HEAP_TOP) {

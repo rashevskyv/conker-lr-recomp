@@ -72,3 +72,4 @@ runs/
 *.bmp
 *.log
 .mcp.json
+run/

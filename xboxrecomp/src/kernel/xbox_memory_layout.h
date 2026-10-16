@@ -421,7 +421,27 @@ typedef union RecompXmm {
 #include "../../include/xbox/recomp_regs.h"   /* g_fs_base and the rest of the register file */
 #define XBOX_FS_BASE        g_fs_base
 
-#define XBOX_STACK_BASE     0x00780000
+/* Where the stack region starts: 0x00780000, or above the image when the
+ * image reaches past that (xbox_StackPlace, at load). Conker: Live &
+ * Reloaded's .data/.bss runs to 0x00881A64, so the fixed base put the worker
+ * stack slices (the timer thread's, the OHCI ISR's) and the runtime data
+ * block (TLS, kernel data exports) inside the title's globals. */
+#define XBOX_STACK_BASE_DEFAULT 0x00780000u
+extern uint32_t g_xbox_stack_base;
+#define XBOX_STACK_BASE     g_xbox_stack_base
+
+/* The stack base for an image ending at image_hi: the default, or the first
+ * 64 KB boundary above the image that leaves room for the runtime data block
+ * (XBOX_RTDATA_SIZE) between the image and the stack. The heap follows the
+ * stack, so it moves up with it. tools/recomp/test_stack_base.py. */
+static inline uint32_t xbox_StackBaseFor(uint32_t image_hi)
+{
+    uint32_t need = ((image_hi + 0xFFFu) & ~0xFFFu) + XBOX_RTDATA_SIZE;
+
+    if (!image_hi || need <= XBOX_STACK_BASE_DEFAULT)
+        return XBOX_STACK_BASE_DEFAULT;
+    return (need + 0xFFFFu) & ~0xFFFFu;
+}
 
 /** Initial ESP value (top of stack, 16-byte aligned). */
 #define XBOX_STACK_TOP      (XBOX_STACK_BASE + XBOX_STACK_SIZE - 16)
@@ -447,7 +467,7 @@ typedef union RecompXmm {
  * adding it changes nothing for them.
  */
 #define XBOX_WORKER_STACK_SIZE   (256 * 1024)
-#define XBOX_WORKER_STACK_BASE   XBOX_STACK_BASE             /* 0x00780000 */
+#define XBOX_WORKER_STACK_BASE   XBOX_STACK_BASE             /* 0x00780000 by default */
 #define XBOX_WORKER_STACK_COUNT  16                          /* 4 MB total */
 #define XBOX_WORKER_STACK_END    (XBOX_WORKER_STACK_BASE + \
                                   XBOX_WORKER_STACK_SIZE * XBOX_WORKER_STACK_COUNT)
@@ -461,7 +481,7 @@ typedef union RecompXmm {
  * ================================================================ */
 
 /** Base VA of the dynamic heap area (above stack). */
-#define XBOX_HEAP_BASE      (XBOX_STACK_BASE + XBOX_STACK_SIZE)  /* 0x00F80000 */
+#define XBOX_HEAP_BASE      (XBOX_STACK_BASE + XBOX_STACK_SIZE)  /* 0x00F80000 by default */
 
 /** Exclusive top of the dynamic heap: the end of RAM for this run. Runtime,
  *  not a macro, because RAM size is now configurable (retail 64 MB vs devkit
