@@ -19,18 +19,17 @@ Burnout 3 ports.
     `/root/clx/{game,gen,build-switch}`; env `FO2_*` → `CLX_*` (`CLX_XBE`,
     `CLX_GEN_DIR` in `tools/regen.sh`, `CLX_DOCK_BOOST`). `NFSU2_*` names kept.
   - `src/recomp_manual.c`: only the generic CRT/D3D/DSOUND hooks (memmove, `_ftol2`,
-    BlockOnTime, vblank/PGRAPH, DSP ack, EP watchdog, AC'97 reset). Each still has FO2
-    addresses, so each is in `#if 0` with `TODO: find in Conker XBE with
-    scripts/match_hooks.py` and the FO2 VA. Remove the `#if 0` when its address is found.
-  - `config/seed_functions.json`: FO2's 9 XPP/thread seeds kept as notes only
-    (`"fo2_start"`, no `"start"`): tools.disasm ignores them until matched.
+    BlockOnTime, vblank/PGRAPH, DSP ack, EP watchdog, AC'97 reset), now at Conker's
+    addresses.
   - `src/main.c`: `NFSU2_ENTRY_POINT` = 0x0042F0E9 (only printed). FO2's
     `RECOMP_APU_DOWNMIX` (FMOD) default removed. CMake: FO2's `RECOMP_FOLD_TILED=0`
     removed (Switch default folds); re-check for Conker before turning it off.
-  - `tools/regen.sh`: `--mmio-sections DSOUND,XPP,D3D,D3DX,XGRPH,XMV` is still FO2's
-    list: set it from Conker's section names in Phase 0.
-- **Phase 0 done**: facts in "XBE facts" below. Next: Phase 2 (full regen), hooks by
-  behaviour (no donor XBE for `match_hooks.py`).
+  - `tools/regen.sh`: `--mmio-sections DSOUND,XPP,D3D,D3DX,XGRPH,XMV` (FO2's list);
+    Conker has all six. Its other library sections (XACTENG, WMADEC, XNET, XONLINE)
+    talk to hardware only through DSOUND/XAPI, so they stay out.
+- **Phase 0 done**: facts in "XBE facts" below.
+- **Phase 3 hooks found** (by behaviour, no donor XBE) and live in `src/recomp_manual.c`;
+  table in "Hook addresses" below. Seeds: 7 XPP table targets.
 - The game's `default.xbe` is provided by the user. Ask where to download it if it is
   not in `game/`. Never commit it, the disc or anything from it (`.gitignore` covers
   `game/`, `*.xbe`, `*.iso`, `gen/`, `switch_sd/`).
@@ -64,6 +63,25 @@ Burnout 3 ports.
   XMV movies, WMA decoder, Xbox Live (XONLINE/XNET, not needed offline).
 - Closest donor: Carbon/FlatOut 2 (same XDK 5849, same DSOUND 0x400B build). No donor
   XBE is available here, so hooks are found by behaviour (library-hooks.md "No match").
+
+## Hook addresses (Conker, found 2026-10-16)
+
+Scratch helper used: capstone over the XBE sections (search bytes, sweep a section,
+disassemble). Every hook is a function start in `functions.json`.
+
+| Hook | Conker | FO2 | How found |
+|---|---|---|---|
+| Entry / main thread StartContext1 | 0x0042F0E9 / 0x0042F075 | 0x13216D / 0x1320F9 | entry calls CreateThread(.., 0x42F075, ..): entry - 0x74 as in FO2; XAPI StartRoutine 0x0042DF42; PsCreateSystemThreadEx thunk slot 0x005610CC |
+| CRT memmove | 0x0046E670 (one copy) | 0x218550, 0x21BFD0 | prologue bytes `55 8B EC 57 56 8B 75 0C 8B 4D 10 8B 7D 08`; jump tables at 0x46E7BC/0x46E750 |
+| `_ftol2` | 0x00471288 | 0x218FD4 | body `fst [esp+18h]; fistp/fild qword [esp+10h]`; 646 callers |
+| D3D BlockOnTime | 0x0053C190 | 0x240240 | ret 8, loads `[0x5499E8]`, spins `*(dev+0x30)` against `dev+0x2C`, waits on event `dev+0x1DCC` |
+| D3D device global | 0x005499E8 | 0x24C9D8 | the D3D section's most used absolute global (143 refs) |
+| vblank handler | 0x00540F70, **block in eax** | 0x242AF0 (ecx) | writes `[blk+0x600100]`, spins on `[blk+0x100]` bit 24; `in al, 0x80C0` field bit; all 6 callers `mov eax, esi/edi` |
+| PGRAPH handler | 0x005411D0, ecx | 0x243060 | reads `+0x400100`, `+0x400108`, acks with 0x1000; same 6 callers |
+| flip retire helper | 0x00540EA0 (block in esi) | | bumps retire index `+0x1BC`; `+0x1C0` = vblank count |
+| DSOUND DSP ack | 0x004C763D, thiscall, ret 4 | 0x252E89 | only `add reg, 0x810` in DSOUND, store + `cmp [reg],0; jne` spin; scratch `***(this+8+0x10)` |
+| DSOUND EP watchdog | 0x004C7DBF, skip return 0x004C80A3 | 0x25360B / 0x2538EF | called when `cmp [[0x4E1C60]], 0xCCCCCC` fails; return - function = 0x2E4 as in FO2 |
+| DSOUND AC'97 reset | 0x004CE34C | 0x2596A8 | `mov byte [eax+0FEC0010Bh], 2` + hoisted poll; lock 0x4C36B0/0x4C36D2, re-arm 0x4CE156, NABM table 0x4E1608 |
 
 ## References (clone `--depth 1` outside the repo, read only)
 
@@ -125,3 +143,23 @@ Burnout 3 ports.
 - **2026-10-16 · `tools.seed_from_log` crashed on a seed entry without `"start"`**
   (KeyError merging into our note-only seed file). Fix: `seeded_starts()` skips such
   entries as `tools.disasm` does; test `tools/recomp/test_seed_note_entries.py`.
+- **2026-10-16 · No donor XBE: hooks found by behaviour.** `match_hooks.py` needs a
+  donor XBE with the same XDK; none is available. Every hook in "Hook addresses" was
+  found from its constants and checked in the disassembly. A linear capstone sweep
+  stops at the first undecodable byte; resume one byte later (the D3D section also has
+  data between functions).
+- **2026-10-16 · Conker's vblank handler takes its block in eax, not ecx.** FO2's
+  wrapper read `ecx`. Conker's LTCG D3D passes the block to 0x540F70 in eax (all 6
+  callers `mov eax, esi/edi`), and to the retire helper 0x540EA0 in esi. PGRAPH
+  0x5411D0 still takes ecx. The wrapper reads `eax`. Lesson: check the register per
+  hook; the same XDK build can still differ under LTCG.
+- **2026-10-16 · XPP class-driver table targets not found by tools.disasm.** The table
+  at 0x5582E0-0x558560 (start of XPP, data in a code section) points at 7 code
+  addresses that no function covered, each right after a `ret` with no padding:
+  0x558C9D, 0x55A788, 0x55DF38, 0x55EB46, 0x55EB98, 0x55EF7B, 0x55F59A. Seeded
+  (same class as FO2/B3/Carbon's XPP seeds, which were found only at run time). How
+  found: walk every dword of the table, keep those pointing into XPP outside the table,
+  classify against `functions.json` (start / inside / gap).
+- **2026-10-16 · `pgrep -f regen.sh | xargs kill -9` killed the calling shell.** The
+  pattern matched the command line of the shell running it (the skill warns about
+  this). Kill by PID from `pgrep -f "python3 -m tools.recomp"` instead.
