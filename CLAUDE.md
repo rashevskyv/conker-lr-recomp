@@ -35,8 +35,15 @@ Burnout 3 ports.
   translated, **0 failed**, 3.95 M lines in 86 files (192 MB), 1636 MMIO functions,
   308 unresolved call targets stubbed, 2 functions excluded + 6 wrapped by
   `recomp_manual.c`. Whole run ~10 min on 4 cores / 15 GB.
-- **Next: Phase 4** (Linux boot loop). The full disc (4.76 GB) is not uploaded; ask
-  the user when boot needs more than `default.xbe`.
+- **Phase 4 started** (Linux boot loop). Build: `cmake -S . -B build/linux -G Ninja
+  -DNFSU2_GEN_DIR=$PWD/gen && ninja -C build/linux -j4` (~20 min from scratch, 37 MB
+  binary). Run from `run/` (git-ignored): `NFSU2_GAME_DIR=$PWD/../game
+  SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy RECOMP_WATCHDOG_SECS=15
+  ../build/linux/clx_recomp > run.log 2>&1 &`, kill by PID with -9.
+  Milestones 1 and 2 reached with `default.xbe` only: thread created, 0 failed ICALLs,
+  `[D3D] GPU semaphore`, `SetDisplayMode` twice, 3 frames drawn (GL on llvmpipe),
+  OHCI operational with a pad attached. Then it waits in the loader for
+  `\Device\CdRom0\dvddata\aid\font\ConkerFont\default.bin`: **needs the disc**.
 - The game's `default.xbe` is provided by the user. Ask where to download it if it is
   not in `game/`. Never commit it, the disc or anything from it (`.gitignore` covers
   `game/`, `*.xbe`, `*.iso`, `gen/`, `switch_sd/`).
@@ -177,3 +184,19 @@ disassemble). Every hook is a function start in `functions.json`.
   `stmxcsr`/`ldmxcsr` (3 each), `cli`/`sti`, `wbinvd`, `rdmsr`, `lock adc`, `enter`.
   They log `[UNIMPL]` if reached (`RECOMP_UNIMPL_TRAP=1` stops there); fix in the
   toolkit when one is reached.
+- **2026-10-16 · The stack region, worker stacks and runtime data block sat inside
+  Conker's .data/.bss.** Symptom: `[MEM] no room for the runtime data block between
+  the image (end 0x00891D10) and the stack; legacy fixed addresses`; timer thread on
+  worker slice 0 (top 0x007BFFF0), OHCI ISR on slice 1 (0x007FFFF0), TLS at
+  0x770000, kernel data exports at 0x740000: all below .data's end 0x00881A64. Cause:
+  `XBOX_STACK_BASE` fixed at 0x00780000 (thread stacks had already moved to the heap
+  for Half-Life 2; the rest had not). Fix (toolkit): `g_xbox_stack_base` =
+  `xbox_StackBaseFor(image_hi)`, here 0x008A0000; runtime data block at
+  0x00892000-0x00896000, heap 0x010A0000-0x04000000 (47 MB).
+  `tools/recomp/test_stack_base.py`. Found from the first run's memory-layout lines.
+- **2026-10-16 · Translator: `lahf` after inc/dec used an undeclared `_cf`** (build
+  error in `sub_00389F5A`, data decoded as code). Fix in `_function_needs_cf`;
+  `tools/recomp/test_lahf_carry.py`.
+- **2026-10-16 · First run: harmless UNIMPL.** `wbinvd` at 0x0053ECFF (D3D),
+  `cli`/`sti` at 0x0055FC40/0x0055FC51 (XPP, around the OHCI ISR) are reached and
+  stay no-ops; with one guest lock this is right. `[PORT] out 0x80C0` not modelled.
