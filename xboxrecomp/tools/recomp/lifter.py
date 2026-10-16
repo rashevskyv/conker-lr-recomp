@@ -3901,6 +3901,17 @@ class Lifter:
                     " double _s = frexp(_x, &_e) * 2.0;"
                     " fp_top() = _x == 0.0 ? -INFINITY : (double)(_e - 1);"
                     " fp_push(_x == 0.0 ? _x : _s); } /* fxtract */"]
+        if m in ("fincstp", "fdecstp"):
+            # Rotate TOP without touching a register. Was a comment, so a
+            # value parked by `fincstp` (it reappears as st(7)) was read back
+            # from the wrong slot: Conker's rotation-matrix builder
+            # (0x003E2E60: fmul st(6); fincstp; fmul st(5), st(0); ...) gave
+            # a degenerate camera and every 3D scene drew off screen.
+            step = "1u" if m == "fincstp" else "7u"
+            return [f"g_fp_top = (g_fp_top + {step}) & 7u; /* {m} */"]
+        if m == "ffree":
+            # Only marks the register empty; the tag word is not modelled.
+            return [f"/* ffree {insn.op_str} */"]
         if m.startswith("fcmov"):
             # Reached only when no flag setter was tracked for it.
             return [f'RECOMP_UNIMPL("{m} {insn.op_str} (no flags)", 0x{insn.address:08X}u);']
