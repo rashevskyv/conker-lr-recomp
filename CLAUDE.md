@@ -42,8 +42,19 @@ Burnout 3 ports.
   ../build/linux/clx_recomp > run.log 2>&1 &`, kill by PID with -9.
   Milestones 1 and 2 reached with `default.xbe` only: thread created, 0 failed ICALLs,
   `[D3D] GPU semaphore`, `SetDisplayMode` twice, 3 frames drawn (GL on llvmpipe),
-  OHCI operational with a pad attached. Then it waits in the loader for
-  `\Device\CdRom0\dvddata\aid\font\ConkerFont\default.bin`: **needs the disc**.
+  OHCI operational with a pad attached.
+- **Full disc in `game/`** (2026-10-16): release `gamedata-xbox` of this repo (2-part
+  .7z, sha1 c232483...; `curl -L -H "Accept: application/octet-stream"
+  https://api.github.com/repos/rashevskyv/conker-lr-xbox/releases/assets/<id>` works
+  through the proxy, `gh` is not logged in), unpacked with `tools.xiso unpack`: 881
+  files, 4.5 GB, `dvddata/{Audio,aid,fmv}`, `media/`. With it the boot reads fonts,
+  boot packages, localisation and multiplayer text (189 file opens) before the next
+  blocker.
+- **Renderer plan** (user agreed): GL first (Eden can run it, debugging), then the
+  Vulkan/NVK build; deko3d only if a hardware profile shows the driver's CPU cost
+  dominating. Blocker for deko3d: its shader compiler `uam` is a PC tool, while our
+  shaders are generated at run time (nfsu2-sw CLAUDE.md, "Vulkan?"); a path would be
+  `uam` built for the Switch, or compiling `progcache.bin` programs offline.
 - The game's `default.xbe` is provided by the user. Ask where to download it if it is
   not in `game/`. Never commit it, the disc or anything from it (`.gitignore` covers
   `game/`, `*.xbe`, `*.iso`, `gen/`, `switch_sd/`).
@@ -200,3 +211,24 @@ disassemble). Every hook is a function start in `functions.json`.
 - **2026-10-16 · First run: harmless UNIMPL.** `wbinvd` at 0x0053ECFF (D3D),
   `cli`/`sti` at 0x0055FC40/0x0055FC51 (XPP, around the OHCI ISR) are reached and
   stay no-ops; with one guest lock this is right. `[PORT] out 0x80C0` not modelled.
+- **2026-10-16 · Crash at guest 0x84000000 in the LZ decoder 0x0054AAD0 (PAGELK).**
+  Cause: lifter, `sub ch, cl; jl` rebuilt the original operand as
+  `(uint32_t)_fa + (uint32_t)_fb` and compared at 32 bits; at 8/16 bits the sum does
+  not wrap, so the refill branch never ran and the decoder wrote past its buffer
+  to the end of the contiguous window. Fix: cast the reconstruction to the operand
+  width (`tools/recomp/test_sub_narrow_signed.py`, every 8-bit pair). Found: crash
+  report → host backtrace (`addr2line`) → disassembly of the decoder.
+- **2026-10-16 · Fatal-error screen after `Z:\texture\frontend\tips` failed.** The
+  title's mkdir-with-parents (0x001F1E80) creates parents only on
+  ERROR_PATH_NOT_FOUND; the POSIX file backend answered NAME_NOT_FOUND for every
+  missing name. 0x001F04F0 is the title's fatal handler (draws text, `jmp $`); a hang
+  with the main thread there means a failed load. Fix: `xbox_missing_path_status`
+  (`tools/recomp/test_missing_path_status.py`). Found: gdb `thread apply all bt` on
+  the live process (the watchdog's stack scan showed stale frames).
+- **2026-10-16 · ICALL to 0x003FA4F0, then a crash at 0xCCCCCCF8.** Code after int3
+  padding behind a jump table, swallowed by sub_003FA320 (FO2 had 7 such seeds).
+  Scanned every function for referenced 16-aligned code after `cc` padding: 2 more
+  (0x00248670, 0x00016620). Seeded all three.
+- **2026-10-16 · `stmxcsr`/`ldmxcsr` at 0x002A65DA/0x002A65ED** (init: sets FTZ, bit
+  15). Untranslated no-ops; denormals are not flushed. Revisit only if float results
+  differ.
