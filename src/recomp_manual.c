@@ -82,7 +82,8 @@ extern ptrdiff_t g_xbox_mem_offset;
  * esi/edi are preserved, as the original restores them. Generated bodies are
  * skipped by tools.recomp --exclude-manual reading this file. FlatOut 2 also
  * had a title-own SSE memcpy (0x001C8380, a computed jump into a movsb run)
- * replaced the same way: TODO look for one in Conker. */
+ * replaced the same way. Conker's SSE/MMX copy, 0x0045DB10, has no computed
+ * jumps (plain loops and a tail by bit tests), so it is lifted as is. */
 static void crt_memmove(void)
 {
     uint32_t dst = MEM32(esp + 4);
