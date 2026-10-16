@@ -30,6 +30,13 @@ Burnout 3 ports.
 - **Phase 0 done**: facts in "XBE facts" below.
 - **Phase 3 hooks found** (by behaviour, no donor XBE) and live in `src/recomp_manual.c`;
   table in "Hook addresses" below. Seeds: 7 XPP table targets.
+- **Phase 2 done** (gate passed): `CLX_XBE=$PWD/game/default.xbe CLX_GEN_DIR=$PWD/gen
+  bash tools/regen.sh` → disasm 176 s, 21271 functions (1545 thiscall), 21269
+  translated, **0 failed**, 3.95 M lines in 86 files (192 MB), 1636 MMIO functions,
+  308 unresolved call targets stubbed, 2 functions excluded + 6 wrapped by
+  `recomp_manual.c`. Whole run ~10 min on 4 cores / 15 GB.
+- **Next: Phase 4** (Linux boot loop). The full disc (4.76 GB) is not uploaded; ask
+  the user when boot needs more than `default.xbe`.
 - The game's `default.xbe` is provided by the user. Ask where to download it if it is
   not in `game/`. Never commit it, the disc or anything from it (`.gitignore` covers
   `game/`, `*.xbe`, `*.iso`, `gen/`, `switch_sd/`).
@@ -163,3 +170,10 @@ disassemble). Every hook is a function start in `functions.json`.
 - **2026-10-16 · `pgrep -f regen.sh | xargs kill -9` killed the calling shell.** The
   pattern matched the command line of the shell running it (the skill warns about
   this). Kill by PID from `pgrep -f "python3 -m tools.recomp"` instead.
+- **2026-10-16 · Untranslated instructions after the first regen.** `summary.json`
+  lists ~40 mnemonics as unimplemented. Most (outsb/insb/outsd/arpl/das/aaa/aas/bound,
+  lcall/ljmp, sysret, sldt) are data decoded as code inside detected "functions" and
+  should never run. Possibly real: `pushfd`/`popfd` (9/7 sites), `cmovp`/`cmovnp`,
+  `stmxcsr`/`ldmxcsr` (3 each), `cli`/`sti`, `wbinvd`, `rdmsr`, `lock adc`, `enter`.
+  They log `[UNIMPL]` if reached (`RECOMP_UNIMPL_TRAP=1` stops there); fix in the
+  toolkit when one is reached.
