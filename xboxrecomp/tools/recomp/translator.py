@@ -1649,6 +1649,10 @@ class FunctionTranslator:
                 cc = m[3:]
             elif m.startswith("cmov") and len(m) > 4:
                 cc = m[4:]
+            elif m == "lahf":
+                # LAHF builds AH from the jb condition of the last setter
+                # (lifter._lahf_value), which after inc/dec is _cf.
+                cc = "b"
             if (cc in FunctionTranslator._CARRY_CC
                     and (last_setter in CF_TRACKED
                          or last_setter in ("inc", "dec")
