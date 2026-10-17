@@ -241,9 +241,9 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
   and `[fps1] N` in the log every second. GL build only.
 
 - **Boot movie skipped by default on Switch (`CLX_SKIP_INTRO`, 2026-10-17).** The title opens
-  one boot movie, `dvddatamvrontend\BootIntro.xmv` (24 MB: the MS Game Studios logo and
+  one boot movie, `dvddata\fmv\frontend\BootIntro.xmv` (24 MB: the MS Game Studios logo and
   the multiplayer montage). Deleting it hangs the boot (open fails 0xC0000034, fatal screen,
-  0 fps); the disc's blank `dvddatamvlack.xmv` (4 KB) in its place goes straight to the
+  0 fps); the disc's blank `dvddata\fmv\black.xmv` (4 KB) in its place goes straight to the
   front end (<10 s in Eden). Mechanism (toolkit, generic): `RECOMP_FILE_ALIAS="tail=repl[;...]"`
   in POSIX `xbox_translate_path`, test `tools/recomp/test_file_alias.py`. `main.c` sets it
   when `CLX_SKIP_INTRO` is not 0 on Switch (1 needed elsewhere). Other movies keep the
