@@ -768,6 +768,48 @@ static void rt_scale(uint32_t w, uint32_t h, uint32_t sw, uint32_t sh,
 }
 
 /* Bind stage `i` from the method shadow; returns the texcoord scale. */
+/* A draw that samples the surface it renders into. On the NV2A that reads
+ * the surface as it was (Conker blurs its 128x128 shadow maps in place: four
+ * taps of the map, drawn into the map); in GL it is a feedback loop, and the
+ * shadows flickered. Sample a copy taken just before the draw instead. */
+static GLuint s_snap_tex, s_snap_fbo;
+static GLsizei s_snap_w, s_snap_h;
+
+static GLuint surf_snapshot(const GlSurf *rt)
+{
+    GLint sc = 0;
+
+    glGetIntegerv(GL_SCISSOR_TEST, &sc);
+
+    if (!s_snap_fbo)
+        glGenFramebuffers(1, &s_snap_fbo);
+    if (!s_snap_tex || s_snap_w != (GLsizei)rt->pw || s_snap_h != (GLsizei)rt->ph) {
+        if (s_snap_tex)
+            glDeleteTextures(1, &s_snap_tex);
+        glGenTextures(1, &s_snap_tex);
+        tex_param_forget(s_snap_tex);
+        glBindTexture(GL_TEXTURE_2D, s_snap_tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)rt->pw, (GLsizei)rt->ph, 0,
+                     GL_BGRA, GL_UNSIGNED_BYTE, NULL);
+        tex_bind_forget();
+        glBindFramebuffer(GL_FRAMEBUFFER, s_snap_fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                               s_snap_tex, 0);
+        s_snap_w = (GLsizei)rt->pw;
+        s_snap_h = (GLsizei)rt->ph;
+    }
+    if (sc)
+        glDisable(GL_SCISSOR_TEST);             /* blits obey the scissor */
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, rt->fbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s_snap_fbo);
+    glBlitFramebuffer(0, 0, (GLint)rt->pw, (GLint)rt->ph, 0, 0, (GLint)rt->pw,
+                      (GLint)rt->ph, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, rt->fbo);
+    if (sc)
+        glEnable(GL_SCISSOR_TEST);
+    return s_snap_tex;
+}
+
 static void bind_stage(const uint32_t *regs, int i, float scale[2])
 {
     uint32_t base = (0x1B00u + (uint32_t)i * 0x40u) / 4;
@@ -804,7 +846,7 @@ static void bind_stage(const uint32_t *regs, int i, float scale[2])
     s_palette_va = s_batch->pal_va[i];
     rt = surf_find(va);
     if (rt) {
-        tex = rt->tex;
+        tex = rt == s_last ? surf_snapshot(rt) : rt->tex;
         /* The image the title samples is the logical one; the FBO holds it
          * at the anti-aliased size. Normalised coordinates cover both. */
         rt_scale(w, h, rt->w, rt->h, rt->aa_sx, rt->aa_sy, scale);
@@ -2022,6 +2064,20 @@ static void gl_clear(const Nv2aSurface *sf, const Nv2aRenderState *rs,
         }
     }
     if (flags & 0xF0) {
+        /* A 16-bit surface takes the clear value as a packed pixel of its
+         * own format, not as ARGB: Conker clears its R5G6B5 shadow maps with
+         * 0x0000FFFF, white (no shadow). Read as ARGB it was cyan, and every
+         * receiver of the empty map turned into a dark green rectangle. */
+        uint32_t cf = s_regs ? (s_regs[0x208 / 4] & 0xF) : 0;
+        if (cf == 3) {                                      /* R5G6B5 */
+            uint32_t p = argb & 0xFFFF;
+            argb = 0xFF000000u | (((p >> 11) & 0x1F) * 255 / 31) << 16
+                 | (((p >> 5) & 0x3F) * 255 / 63) << 8 | ((p & 0x1F) * 255 / 31);
+        } else if (cf == 1 || cf == 2) {                    /* X1R5G5B5 */
+            uint32_t p = argb & 0xFFFF;
+            argb = 0xFF000000u | (((p >> 10) & 0x1F) * 255 / 31) << 16
+                 | (((p >> 5) & 0x1F) * 255 / 31) << 8 | ((p & 0x1F) * 255 / 31);
+        }
         argb_vec4(argb, c);
         glColorMask((flags & 0x10) != 0, (flags & 0x20) != 0,
                     (flags & 0x40) != 0, (flags & 0x80) != 0);

@@ -268,6 +268,32 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 - Section-aware disassembly matters: D3D/XPP/DSOUND have their own raw offsets in the
   XBE (D3D VA 0x535DC0 at file 0x52A000); mapping them as `.text` gives garbage.
 
+- **Shadows: dark green ground rectangles and flicker (fixed, GL, 2026-10-17).** Conker
+  renders a 128x128 R5G6B5 shadow map per caster (cleared with 0x0000FFFF, Conker drawn in
+  grey), blurs it in place (4 taps of the map drawn into the map, shader 0x8421, factors
+  0x40) and projects it onto the ground (main surface, stage-0 projective texture).
+  1. `gl_clear` read every clear value as ARGB; a 16-bit surface takes it as a packed pixel
+     of its own format (0xFFFF in R5G6B5 = white, no shadow). As ARGB it was cyan, and every
+     receiver of an empty map turned dark green. Now unpacked for R5G6B5/X1R5G5B5 (format
+     from `SET_SURFACE_FORMAT` 0x208).
+  2. The in-place blur sampled the GL texture it was rendering into (a feedback loop,
+     undefined in GL). `bind_stage` now samples a copy taken just before the draw
+     (`surf_snapshot`, a blit into a scratch texture).
+  Found with `RECOMP_FRAME_TRACE=<flag file>` on Linux (touch the file, the next frame's
+  draws go to the log: surfaces, textures, formats, combiners). Before/after frames:
+  `E:\conker-data\flick\`. No Python test (needs a GL context). The Vulkan back end may
+  need the same two fixes.
+- **Open: cutscene close-ups are blurred all over (DOF/bloom chain).** Trace of a blurry
+  frame: 11 alpha-blended full-screen quads on the main surface from last frame's copies
+  (80D9D000/80D4C280/80CEC180), then 128x128 downsample of the frame, bloom (src_alpha/one,
+  alpha 0.2), a 256x256 pass reading the frame **and its depth buffer (80BC0000) as a
+  LIN_R8G8B8A8 texture** (format 0x41, shader 0x21), a 3-pass blur into 128x256, and an
+  additive composite. GL keeps depth in a renderbuffer, so the depth texture reads stale
+  guest memory. A constant instead (experiment) shows the mask uses it (0xFF washes the
+  frame white) but 0x00 stays blurred: the 11 quads also blur. Next: give a depth buffer
+  sampled as a texture its real bytes (depth texture + conversion pass to Z24S8 bytes),
+  then check the 11 quads' inputs.
+
 - **Title starts on Game 1; single-player path checked in Eden (2026-10-17).**
   `CLX_START_SINGLE` (Switch default; wrapper on the title menu handler 0x00045730 sets the
   cursor byte 0x0077625D (+1, +2) to 3 after its first two calls; 0 = Xbox Live & Co,
