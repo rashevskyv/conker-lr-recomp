@@ -240,6 +240,18 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 - FPS on screen: `RECOMP_FPS_OSD=1` (nv2a_gl.c `osd_fps`): seven-segment digits top-left
   and `[fps1] N` in the log every second. GL build only.
 
+- **Boot movie skipped by default on Switch (`CLX_SKIP_INTRO`, 2026-10-17).** The title opens
+  one boot movie, `dvddatamvrontend\BootIntro.xmv` (24 MB: the MS Game Studios logo and
+  the multiplayer montage). Deleting it hangs the boot (open fails 0xC0000034, fatal screen,
+  0 fps); the disc's blank `dvddatamvlack.xmv` (4 KB) in its place goes straight to the
+  front end (<10 s in Eden). Mechanism (toolkit, generic): `RECOMP_FILE_ALIAS="tail=repl[;...]"`
+  in POSIX `xbox_translate_path`, test `tools/recomp/test_file_alias.py`. `main.c` sets it
+  when `CLX_SKIP_INTRO` is not 0 on Switch (1 needed elsewhere). Other movies keep the
+  title's own skip (A/Start). Never delete movies from the disc copies.
+- The "crash when gameplay starts" from the first console run is the 0x0014FE60 ICALL at
+  310 s (above), fixed by the full regen; the console log fetched afterwards was still that
+  run's.
+
 - **Extended VMA: off on Horizon, as on Linux.** Conker reserves and commits its own memory at
   guest 0x74000000+ (above RAM + mirror range). On Linux that host reservation always fails
   (`Extended VMA: FAILED ... error 8`), the title's commit is refused and it falls back to RAM:

@@ -329,6 +329,20 @@ static int game_main(void)
      * matters on a console. RECOMP_QUIET=0 in clx_env.txt brings it back. */
     setenv("RECOMP_QUIET", "1", 0);
 #endif
+    /* CLX_SKIP_INTRO=1 (Switch default): the boot movie, the Microsoft Game
+     * Studios logo and the multiplayer montage in BootIntro.xmv, is swapped
+     * for the disc's blank black.xmv. Deleting the file instead hangs the
+     * boot on the title's fatal screen. CLX_SKIP_INTRO=0 plays it. */
+    {
+        const char *skip = getenv("CLX_SKIP_INTRO");
+#if defined(__SWITCH__)
+        if (!skip || *skip != '0')
+#else
+        if (skip && *skip == '1')
+#endif
+            setenv("RECOMP_FILE_ALIAS",
+                   "dvddata\\fmv\\frontend\\BootIntro.xmv=dvddata\\fmv\\black.xmv", 0);
+    }
 
     game_dir = getenv("NFSU2_GAME_DIR");
     if (!game_dir || !game_dir[0])

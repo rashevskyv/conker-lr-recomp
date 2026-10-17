@@ -32,3 +32,9 @@ NFSU2_MEM_MHZ=1600
 
 # Picture per mode is in clx_options.txt (scale_docked, scale_handheld,
 # aniso, fxaa). RECOMP_GL_SCALE=1.5 here would force one scale for both.
+
+# Boot movie (MS Game Studios logo + multiplayer montage, BootIntro.xmv): 1 = skip
+# it (swapped for the blank black.xmv; deleting the file hangs the boot), 0 = play it.
+CLX_SKIP_INTRO=1
+# FPS top-left on screen + "[fps1] N" in clx_log.txt every second.
+RECOMP_FPS_OSD=1
