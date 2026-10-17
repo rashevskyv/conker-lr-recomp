@@ -268,6 +268,23 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 - Section-aware disassembly matters: D3D/XPP/DSOUND have their own raw offsets in the
   XBE (D3D VA 0x535DC0 at file 0x52A000); mapping them as `.text` gives garbage.
 
+- **Title starts on Game 1; single-player path checked in Eden (2026-10-17).**
+  `CLX_START_SINGLE` (Switch default; wrapper on the title menu handler 0x00045730 sets the
+  cursor byte 0x0077625D (+1, +2) to 3 after its first two calls; 0 = Xbox Live & Co,
+  3/4/5 = Game 1/2/3, left/right wrap; writer 0x001FD0F0). Found on Linux: four guest-RAM
+  dumps across left presses, kept addresses constant within a state and equal for Live
+  before/after (0x0076FFA0 and frame counters were false leads), then a gdb watchpoint.
+  Eden run (pad script, frame dumps every 90, ~30 fps): title on Game 1 -> A -> New Game ->
+  A -> "Microsoft presents", "A Rare Game", throne room, Berri's phone, the pub, the
+  street, the castle, the Panther King (~6.7 min) -> Hungover field: the stick moves Conker,
+  29.5 fps; 12 min, no crash, 0x0014FE60 gone. On a saved slot A -> Play loads the field
+  in ~20 s. Cutscene skip is the title's own: **L trigger, only for cutscenes already
+  watched in that save slot** (TrainingLevel text `cutscene_W1_TRAINING_8`); a new game's
+  opening cannot be skipped (Start/Back/A/B/X/Y/White/Black/L all tried). Text tool:
+  `nastys/conker-live-and-reloaded-decensor` `caff_tool.py unpack default.bin out.toml`.
+  Eden pad driving: `RECOMP_PAD_SCRIPT` (times from the first pad read); the earlier
+  "`pad.live` does not work in Eden" was a script bug (PowerShell `$p` = `$P`).
+
 - **Boot movie skipped by default on Switch (`CLX_SKIP_INTRO`, 2026-10-17).** The title opens
   one boot movie, `dvddata\fmv\frontend\BootIntro.xmv` (24 MB: the MS Game Studios logo and
   the multiplayer montage). Deleting it hangs the boot (open fails 0xC0000034, fatal screen,
