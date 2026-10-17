@@ -240,6 +240,34 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 - FPS on screen: `RECOMP_FPS_OSD=1` (nv2a_gl.c `osd_fps`): seven-segment digits top-left
   and `[fps1] N` in the log every second. GL build only.
 
+- **Performance levers measured in Eden (2026-10-17, front end after the skipped intro,
+  mean `[fps1]` over 30-75 s, `measure.ps1` in the session scratchpad):**
+  1. **D3D write-combine flush no-op: 14.6 -> 29.2 fps** (= the title's 30 fps cap). The
+     PGRAPH/vblank wrappers were already at DISPATCH with the trap lock handshake; the cost
+     was inside the handler. `RECOMP_TRAP_STATS=1` showed ~1090 NOP traps/s (classes by low
+     5 bits: 12 = `addr|0x0C/0x8C` ~880/s, 8/0x28 ~120/s, 1 = flip `0x41` 30/s, 13 = fixups)
+     and a 480 us round trip, 52% of the executor's time: delivery 0.9 s, handler 3.8 s,
+     executor wake 0.2 s per 10 s. gdb sampling (Linux, handler 300 us there too) put the
+     handler in `0x00541410 -> 0x0053C630 -> recomp_spin_block`: 0x0053C630 sets PFB
+     `+0x100410` bit 16 after an sfence and spins until the hardware clears it (NFSU2 hit
+     the same flush in its KickOff). Override in `recomp_manual.c` (same registers, no write,
+     no spin); main-thread time there (~12%) went too. Round trip now 97 us.
+  2. **Frame-lag wrapper: not applicable.** D3D Present (0x0053D700, called from the main
+     loop at 0x002A499B) already waits on the fence of the frame before (two slots,
+     `[dev+0x2478]-1 & 1` at `+0x1974`), not the one just built as NFSU2's main loop did;
+     0.5% of the main thread in Eden.
+  3. **30 fps cap: no change (29.9 fps).** The flip trap is `NOP((interval << 5) | 1)`,
+     Conker posts interval 2; `CLX_FPS_CAP=60` rewrites it to 1 in the PGRAPH wrapper
+     (`[fps] flip interval 2 -> 1`), but flips stay at 30/s: the title paces itself to 30
+     elsewhere. Left off by default.
+  4. **Vertex memmove (31% of the console executor): not done.** `raw_batch` has no vertex
+     copies of its own; the console profile's `memmove < draw_primitive.part.0` is inlined
+     code of a build whose ELF is gone. Needs a console profile of the new build first.
+  - Eden's `prof.bin` only samples the main thread (`RECOMP_NX_PROFILE=2` too); use Linux
+    gdb sampling (`thread apply all bt`) for the other threads.
+- Section-aware disassembly matters: D3D/XPP/DSOUND have their own raw offsets in the
+  XBE (D3D VA 0x535DC0 at file 0x52A000); mapping them as `.text` gives garbage.
+
 - **Boot movie skipped by default on Switch (`CLX_SKIP_INTRO`, 2026-10-17).** The title opens
   one boot movie, `dvddata\fmv\frontend\BootIntro.xmv` (24 MB: the MS Game Studios logo and
   the multiplayer montage). Deleting it hangs the boot (open fails 0xC0000034, fatal screen,
