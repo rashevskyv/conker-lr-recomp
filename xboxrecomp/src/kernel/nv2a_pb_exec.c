@@ -4183,6 +4183,25 @@ void nv2a_pb_trap_taken(void)
     SetEvent(driver_event());
 }
 
+/* RECOMP_TRAP_STATS: time from posting a NOP trap to the guest taking it,
+ * split at the PGRAPH handler's entry and exit (nv2a_pb_trap_mark, called
+ * by the title's handler wrapper): delivery, handler, executor wake-up. */
+static uint64_t s_trap_wait_ns, s_trap_wait_max_ns, s_trap_waits;
+static uint64_t s_trap_deliver_ns, s_trap_handler_ns, s_trap_wake_ns;
+static volatile uint64_t s_trap_in_ns, s_trap_out_ns;
+static uint64_t trap_now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+void nv2a_pb_trap_mark(int out)
+{
+    if (out) s_trap_out_ns = trap_now_ns();
+    else s_trap_in_ns = trap_now_ns();
+}
+
 static void trap_deliver_hooked(volatile uint32_t *nv, uint32_t method,
                                 uint32_t subch, uint32_t param)
 {
@@ -4190,6 +4209,7 @@ static void trap_deliver_hooked(volatile uint32_t *nv, uint32_t method,
     extern void xbox_Nv2aHoldInterrupts(int on);
     ULONGLONG give_up = GetTickCount64() + 2000;
     static unsigned handled_n;
+    uint64_t t0 = trap_now_ns();
 
     xbox_Nv2aHoldInterrupts(1);        /* the ack thread leaves PGRAPH alone */
     while (InterlockedCompareExchange(&s_trap_lock, 1, 0) != 0)
@@ -4223,6 +4243,18 @@ static void trap_deliver_hooked(volatile uint32_t *nv, uint32_t method,
         WaitForSingleObject(driver_event(), 1);
     }
     xbox_set_irq_line(3, 0);
+    {
+        uint64_t t1 = trap_now_ns(), dt = t1 - t0;
+        uint64_t in = s_trap_in_ns, out = s_trap_out_ns;
+        if (in >= t0 && out >= in && t1 >= out) {
+            s_trap_deliver_ns += in - t0;
+            s_trap_handler_ns += out - in;
+            s_trap_wake_ns += t1 - out;
+        }
+        s_trap_wait_ns += dt;
+        s_trap_waits++;
+        if (dt > s_trap_wait_max_ns) s_trap_wait_max_ns = dt;
+    }
     if ((++handled_n & 1023) == 0)
         fprintf(stderr, "  [PB] NOP trap handled, %u so far\n", handled_n);
     xbox_Nv2aHoldInterrupts(0);
@@ -4316,6 +4348,38 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             ((uint8_t *)xbox_GetMemoryOffset() + 0xFD000000u);
         ULONGLONG give_up = GetTickCount64() + 2000;
 
+        {   /* RECOMP_TRAP_STATS=1: NOP trap parameters per 10 s (above 0xFFFF
+             * by low byte, shown as 800000xx). */
+            static int on = -1;
+            static uint32_t vals[16], cnt[16];
+            static ULONGLONG next;
+            int i;
+            if (on < 0) {
+                const char *e = getenv("RECOMP_TRAP_STATS");
+                on = e && *e == '1';
+                next = GetTickCount64() + 10000;
+            }
+            if (on) {
+                uint32_t key = param > 0xFFFF ? (param & 0xFF) | 0x80000000u : param;
+                for (i = 0; i < 16 && cnt[i] && vals[i] != key; i++) { }
+                if (i < 16) { vals[i] = key; cnt[i]++; }
+                if (GetTickCount64() >= next) {
+                    fprintf(stderr, "  [PB] NOP traps in 10 s:");
+                    for (i = 0; i < 16 && cnt[i]; i++)
+                        fprintf(stderr, " %08X x%u", vals[i], cnt[i]);
+                    fprintf(stderr, "\n  [PB] trap wait: %llu traps, %.1f ms total, avg %.0f us, max %.1f ms\n",
+                            (unsigned long long)s_trap_waits, s_trap_wait_ns / 1e6,
+                            s_trap_waits ? s_trap_wait_ns / 1e3 / s_trap_waits : 0.0,
+                            s_trap_wait_max_ns / 1e6);
+                    fprintf(stderr, "  [PB] trap split: delivery %.1f ms, handler %.1f ms, executor wake %.1f ms\n",
+                            s_trap_deliver_ns / 1e6, s_trap_handler_ns / 1e6, s_trap_wake_ns / 1e6);
+                    s_trap_wait_ns = s_trap_wait_max_ns = s_trap_waits = 0;
+                    s_trap_deliver_ns = s_trap_handler_ns = s_trap_wake_ns = 0;
+                    memset(cnt, 0, sizeof cnt);
+                    next = GetTickCount64() + 10000;
+                }
+            }
+        }
         if (InterlockedCompareExchange(&s_trap_hooked, 0, 0)) {
             trap_deliver_hooked(nv, method, subch, param);
             return;

@@ -239,6 +239,7 @@ extern void sub_005411D0_gen(void);
 extern void nv2a_pb_trap_lock(void);
 extern void nv2a_pb_trap_unlock(void);
 extern void nv2a_pb_trap_taken(void);
+extern void nv2a_pb_trap_mark(int out);
 
 void sub_005411D0(void)
 {
@@ -250,7 +251,26 @@ void sub_005411D0(void)
 
     nv2a_pb_trap_lock();
     nsource = nv[0x400108 / 4];
+    /* The flip trap is NOP((interval << 5) | 1) (0x00541410 case 1: bits 0-2
+     * of param >> 5 = vblanks per flip, bit 3 = immediate). Conker presents
+     * with interval 2, a 30 fps cap; CLX_FPS_CAP=60 rewrites it to 1. */
+    if (nsource && (nv[0x400704 / 4] & 0x1FFC) == 0x100) {
+        static int uncap = -1;
+        uint32_t d = nv[0x400708 / 4];
+        if (uncap < 0) {
+            const char *e = getenv("CLX_FPS_CAP");
+            uncap = e && atoi(e) >= 60;
+        }
+        if (uncap && (d & 0x1F) == 1 && ((d >> 5) & 7) == 2) {
+            static int said;
+            nv[0x400708 / 4] = (d & ~(7u << 5)) | (1u << 5);
+            if (!said++)
+                fprintf(stderr, "[fps] flip interval 2 -> 1 vblank (CLX_FPS_CAP=60)\n");
+        }
+    }
+    if (nsource) nv2a_pb_trap_mark(0);
     sub_005411D0_gen();
+    if (nsource) nv2a_pb_trap_mark(1);
     nv2a_pb_flip_retired(MEM32(blk + 0x1BC) - head);   /* a flip queued on its vblank retires at once */
     if (nsource)
         nv2a_pb_trap_taken();
@@ -538,6 +558,21 @@ void sub_004167B0(void)
     sub_004167B0_gen();
     if (time_probe() && n++ % 2000 == 0)
         fprintf(stderr, "[time] 0x4167B0 -> %g (top %d)\n", g_fp_stack[g_fp_top & 7], g_fp_top);
+}
+
+/* ── D3D write-combine flush (0x0053C630) ───────────────────
+ *
+ * Sets PFB +0x100410 bit 16 and spins until the hardware clears it, after
+ * an sfence. Guest memory here is coherent: there is nothing to flush, and
+ * the spin only ended when the runtime's spin waits timed out. The PGRAPH
+ * handler calls it for every NOP(12)/(13) trap (Eden: ~1000 traps/s, 410 us
+ * each, 52% of the executor's time spent waiting for the handler), and the
+ * main thread spent ~12% here. Same registers on return, no write, no spin. */
+void sub_0053C630(void)
+{
+    eax = MEM32(MEM32(0x005499E8u) + 0x1C28);   /* the PFB base, as it left it */
+    ecx = 0x10000;
+    esp += 4;                                   /* ret */
 }
 
 /* ── Debug probe: failed async reads (CLX_IO_PROBE=1) ─────────
