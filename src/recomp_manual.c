@@ -575,6 +575,37 @@ void sub_0053C630(void)
     esp += 4;                                   /* ret */
 }
 
+/* ── Title menu: start on Game 1 (CLX_START_SINGLE, Switch default) ──
+ *
+ * The title screen is a camera between six items; the cursor is the byte at
+ * 0x0077625D (with two copies at +1, +2): 0 = Xbox Live & Co (the multiplayer
+ * front end), 3/4/5 = Game 1/2/3, wrapping left/right (written by 0x001FD0F0
+ * from this handler). It starts on 0, so A opened multiplayer. 0x00045730 is
+ * the title menu's per-frame handler (first called when the menu appears);
+ * after its first two calls the cursor is set to Game 1, and A then offers
+ * New Game / Play. CLX_START_SINGLE=0 keeps the title's own start. */
+extern void sub_00045730_gen(void);
+
+void sub_00045730(void)
+{
+    static int on = -1, calls;
+    if (on < 0) {
+        const char *e = getenv("CLX_START_SINGLE");
+#if defined(__SWITCH__)
+        on = !(e && *e == '0');
+#else
+        on = e && *e == '1';
+#endif
+    }
+    sub_00045730_gen();
+    if (on && calls < 2) {
+        calls++;
+        MEM8(0x0077625Du) = 3;
+        MEM8(0x0077625Eu) = 3;
+        MEM8(0x0077625Fu) = 3;
+    }
+}
+
 /* ── Debug probe: failed async reads (CLX_IO_PROBE=1) ─────────
  *
  * 0x002AA990 (stdcall, 1 arg) walks the title's list of pending reads:
