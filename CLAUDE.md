@@ -208,6 +208,38 @@ main thread in `jmp $` at 0x001F04F0, 0 fps, vblank 0 Hz).
   on Switch and real times on Linux. Not the cause (tested): native `_ftol2`, the extended
   VMA, RAM mirrors (`RECOMP_NO_MIRRORS=1` on Linux passes), a poisoned cache, slowness
   (Linux throttled ~10x passes), the FileFsSizeInformation fallback (8 GB = 2^33).
+**Console results (2026-10-17, handheld, 150% scale, clocks 1785/768/1600, GL NRO 09c4706).**
+Boots with title takeover, the intro movie plays, the front end renders. `[perf]`: 28-33
+fps in the movie and some scenes (exactly 30.0 there: the title's own 30 fps cap), 13-15
+fps in the front-end bar scene, 8-9 fps while shaders compile. Crash at 310 s:
+`[ICALL] Failed to resolve VA 0x0014FE60`, then exception 257 at guest 0x44200014.
+0x0014FE60 is a function right after `jmp [eax*4+0x597C58]` (0x0014FE59), referenced
+from two .rdata tables: the class the cloud's disasm fix 79fc849 takes; this gen predates
+it, so a full regen with the current toolkit is the fix (verify it is in functions.json).
+- Profile (`prof.bin` + `tools/prof_report.py`, ELF of the same build) in the 13-fps scene:
+  - game main thread: 25% of a core busy; 44% in `KeWaitForSingleObject`, ~15% in the D3D
+    fence wait (BlockOnTime 0x0053C190 from 0x0053D700 < 0x002A4610), 6% file I/O (the Z:
+    cache copy on first boot), 2% `xbox_log` flushes.
+  - executor (`nv2a_ack_thread`): 31% `memmove` in `draw_primitive` (vertex ranges copied
+    for the GL thread), 40% waiting for the guest to take PGRAPH NOP traps (~750 traps/s,
+    `[PB] NOP trap handled`), 7% `fetch_attr`.
+  - GL thread: idle 44% (queue empty); `gl_draw_raw` 10%.
+  - No thread is saturated: the frame is a chain of hand-offs (title -> executor -> trap ->
+    guest ISR -> title), not GPU or CPU bound. Render scale will not help much.
+- Levers, in the order to try (switch.md "Performance levers", nfsu2-sw CLAUDE.md):
+  1. The trap round trip: ~750 NOP traps/s each stall the executor until the guest ISR
+     takes them (needs the GIL). NFSU2 fixed the same chain with DPC locking and vblank/
+     PGRAPH handlers at DISPATCH (nfsu2-sw CLAUDE.md "Hang starting Quick Race").
+  2. `RECOMP_FRAME_LAG`-style wrapper: wait on the previous frame's fence, not the one just
+     built (NFSU2: Eden 9-18 -> 21-24 fps). Needs Conker's main-loop fence call (from
+     0x002A4610 -> 0x0053D700 -> BlockOnTime).
+  3. The 30 fps cap: NFSU2 rewrote the presentation interval in the flip NOP trap word
+     (`(bits << 5) | 1`) in its PGRAPH wrapper; Conker's is 0x005411D0.
+  4. Vertex copies: 31% of the executor in `memmove`.
+  5. Vulkan NRO (NVK) later; GL thread is not the limit now.
+- FPS on screen: `RECOMP_FPS_OSD=1` (nv2a_gl.c `osd_fps`): seven-segment digits top-left
+  and `[fps1] N` in the log every second. GL build only.
+
 - **Extended VMA: off on Horizon, as on Linux.** Conker reserves and commits its own memory at
   guest 0x74000000+ (above RAM + mirror range). On Linux that host reservation always fails
   (`Extended VMA: FAILED ... error 8`), the title's commit is refused and it falls back to RAM:

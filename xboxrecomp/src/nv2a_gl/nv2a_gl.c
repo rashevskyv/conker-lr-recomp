@@ -97,6 +97,62 @@ static uint64_t hz_now(void)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
+/* RECOMP_FPS_OSD=1: presented frames per second, drawn top-left as
+ * seven-segment digits (scissored clears: no font, no shader) and logged
+ * once a second as "[fps1] N". */
+static void osd_fps(int ww, int wh)
+{
+    static const unsigned char seg[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66,
+                                           0x6D, 0x7D, 0x07, 0x7F, 0x6F };
+    static int on = -1;
+    static unsigned shown, frames;
+    static uint64_t t0;
+    uint64_t now = hz_now();
+    char buf[12];
+    int u, dw, dh, x0, top, n, i;
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_FPS_OSD");
+        on = e && *e == '1';
+        t0 = now;
+    }
+    if (!on)
+        return;
+    frames++;
+    if (now - t0 >= 1000000000ull) {
+        shown = (unsigned)(frames * 1e9 / (double)(now - t0) + 0.5);
+        fprintf(stderr, "[fps1] %u\n", shown);
+        frames = 0;
+        t0 = now;
+    }
+    u = wh / 180 > 2 ? wh / 180 : 2;        /* segment thickness */
+    dw = 4 * u;
+    dh = 7 * u;
+    x0 = 3 * u;
+    top = wh - 3 * u;
+    n = snprintf(buf, sizeof buf, "%u", shown);
+    glEnable(GL_SCISSOR_TEST);
+    glClearColor(0, 0, 0, 1);
+    glScissor(x0 - u, top - dh - u, n * (dw + 2 * u) + u, dh + 2 * u);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glClearColor(1, 1, 0, 1);
+#define OSD_RECT(x, y, w, h) (glScissor((x), (y), (w), (h)), glClear(GL_COLOR_BUFFER_BIT))
+    for (i = 0; i < n; i++) {
+        unsigned m = seg[buf[i] - '0'];
+        int x = x0 + i * (dw + 2 * u);
+        if (m & 0x01) OSD_RECT(x, top - u, dw, u);                  /* a */
+        if (m & 0x02) OSD_RECT(x + dw - u, top - dh / 2, u, dh / 2); /* b */
+        if (m & 0x04) OSD_RECT(x + dw - u, top - dh, u, dh / 2 + 1); /* c */
+        if (m & 0x08) OSD_RECT(x, top - dh, dw, u);                  /* d */
+        if (m & 0x10) OSD_RECT(x, top - dh, u, dh / 2 + 1);          /* e */
+        if (m & 0x20) OSD_RECT(x, top - dh / 2, u, dh / 2);          /* f */
+        if (m & 0x40) OSD_RECT(x, top - dh / 2 - u / 2, dw, u);      /* g */
+    }
+#undef OSD_RECT
+    glClearColor(0, 0, 0, 1);
+    glDisable(GL_SCISSOR_TEST);
+}
+
 static GLuint        s_cur_prog;         /* what glUseProgram last got */
 static void state_dirty(void);
 /* Last sampler state set on a GL texture (bind_stage). */
@@ -2166,6 +2222,7 @@ static void gl_flip(void)
                           dx, dy + dh, dx + dw, dy, GL_COLOR_BUFFER_BIT, GL_LINEAR);
         glDisable(GL_SCISSOR_TEST);
     }
+    osd_fps(ww, wh);
 swap:
     gl_step_done("present");
     SDL_GL_SwapWindow(s_win);
