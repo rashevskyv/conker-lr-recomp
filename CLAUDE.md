@@ -323,8 +323,14 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
   trailing separator); `main.c` sets `sdmc:/switch/clx/` on Switch. Linux: run 2
   precompiled 102 programs in 141 ms. Eden: 105 programs precompiled at boot in 5-7.5 s.
   Eden fps were not comparable that day (host CPU at 100% from an unrelated job: with and
-  without the cache 20-27 fps). Console after-numbers still to measure. Keep
-  `CLX_IO_PROBE`/watchdog lines out of the console env for perf runs (log writes cost).
+  without the cache 20-27 fps). Console after-numbers still to measure; the first boot
+  writes the cache, later boots precompile at start (console ~80 ms per program, so
+  ~8-9 s more before the first frame: not a hang). The check is the Linux two-run result
+  (no `test_*.py`: `prog_cache_path` is static). `nv2a_vk.c` takes the same variable but
+  was not compiled here (the Linux build is GL only). Keep `CLX_IO_PROBE`/watchdog lines
+  out of the console env for perf runs (log writes cost; the watchdog is off by default).
+  Save slot 3 (`10C2167B1952` in `game/UDATA`) is a new game from 2026-10-18; the one
+  before it is in `E:\conker-data\eden-runs\udata-bak`.
 - **Cutscene skip on the first viewing: not done (2026-10-18).** The "first video" after
   the intro alias is the new game's in-engine opening, not an XMV (the console log opens
   no movie besides the aliased BootIntro). Facts found on the way (Linux, gdb):
