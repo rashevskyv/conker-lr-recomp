@@ -1265,9 +1265,31 @@ static void clk_apply(void)
     clk_start_keeper();
 }
 
+/* The last step of every exit (registered first, so it runs after every other
+ * atexit handler): main returning, or the title quitting through
+ * HalReturnToFirmware -> ExitProcess -> exit(). Returning to hbl would unmap
+ * the NRO while the guest's threads still run (the N64 port crashed so), and
+ * svcExitProcess alone, with the services open, makes the system report "the
+ * software was closed because an error occurred". So: clocks back, log out,
+ * libnx's own service teardown, then the process ends. (Not from
+ * userAppExit: __appExit calls that first.) HOME -> Close needs nothing here:
+ * nothing locks exit, so the system ends the process itself. */
+void __appExit(void);                       /* libnx: closes its services */
+
+static void switch_exit_now(void)
+{
+    switch_saltynx_stop();
+    clk_restore();
+    printf("[switch] exit\n");
+    log_flush(1);
+    __appExit();
+    svcExitProcess();
+}
+
 void switch_boot(void)
 {
     s_t0 = armGetSystemTick();
+    atexit(switch_exit_now);
     socketInitializeDefault();
     s_nxlink = nxlinkStdio();
     if (s_nxlink < 0 && !log_open())
