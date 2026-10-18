@@ -35,6 +35,13 @@ void switch_saltynx_start(void);
 void switch_saltynx_stop(void);
 
 #define NFSU2_SWITCH_DIR "sdmc:/switch/clx"
+/* The Vulkan NRO keeps its own log and profile, so a GL run and a Vulkan run
+ * can follow each other without one overwriting the other's numbers. */
+#if defined(NFSU2_VULKAN)
+#define CLX_RUN_TAG "_vk"
+#else
+#define CLX_RUN_TAG ""
+#endif
 
 extern ptrdiff_t g_xbox_mem_offset;
 void print_guest_state(void);
@@ -355,7 +362,7 @@ static void *log_flusher(void *arg)
 static int log_open(void)
 {
     s_log_buf = (char *)malloc(LOG_CAP);
-    s_log_fd = open(NFSU2_SWITCH_DIR "/clx_log.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    s_log_fd = open(NFSU2_SWITCH_DIR "/clx_log" CLX_RUN_TAG ".txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (!s_log_buf || s_log_fd < 0 || AddDevice(&s_log_dev) < 0)
         return 0;
     if (!freopen("log:", "w", stdout))
@@ -813,7 +820,7 @@ static void prof_flush(void)
     FILE *f;
     if (!s_prof_n)
         return;
-    f = fopen("sdmc:/switch/clx/prof.bin", "ab");
+    f = fopen(NFSU2_SWITCH_DIR "/prof" CLX_RUN_TAG ".bin", "ab");
     if (f) {
         fwrite(s_prof, sizeof s_prof[0], s_prof_n, f);
         fclose(f);
@@ -830,7 +837,7 @@ static void prof_thread(void *arg)
     int busy[MAXT] = {0}, n = 0, i;
     u64 t_list = 0, t_flush = armGetSystemTick(), freq = armGetSystemTickFreq();
     (void)arg;
-    remove("sdmc:/switch/clx/prof.bin");
+    remove(NFSU2_SWITCH_DIR "/prof" CLX_RUN_TAG ".bin");
     for (;;) {
         u64 now;
         svcSleepThread(1000000ull);

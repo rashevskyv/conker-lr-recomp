@@ -1588,7 +1588,7 @@ static int cache_path(char *out, size_t cap, const char *name)
     }
     if (s_cache_off)
         return 0;
-    if (!strcmp(name, "progcache.bin")) {
+    if (!strcmp(name, "vkprog.bin")) {   /* GL keeps progcache.bin: its records carry a key bit VK has not */
         const char *e = getenv("RECOMP_PROG_CACHE");
         if (e && *e) {
             snprintf(out, cap, "%s", e);
@@ -1844,7 +1844,7 @@ static void prog_rec_append(const Nv2aRawBatch *b, const Nv2aPshKey *pk)
     char path[256];
     ProgRec rec;
     FILE *f;
-    if (s_prewarming || !cache_path(path, sizeof path, "progcache.bin"))
+    if (s_prewarming || !cache_path(path, sizeof path, "vkprog.bin"))
         return;
     prog_rec_fill(&rec, b, pk);
     if ((f = fopen(path, "ab"))) {
@@ -2227,7 +2227,7 @@ static void prewarm(void)
 
     spv_load();
     s_prewarming = 1;
-    if (cache_path(path, sizeof path, "progcache.bin") && (f = fopen(path, "rb"))) {
+    if (cache_path(path, sizeof path, "vkprog.bin") && (f = fopen(path, "rb"))) {
         while (fread(&rec, sizeof rec, 1, f) == 1) {
             Nv2aRawBatch bb;
             if (rec.magic != PROG_REC_MAGIC || rec.slots > 136) { bad++; break; }
@@ -3389,6 +3389,8 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
         return;
     s_drew_any = 1;
     psh_key(r, &pk);
+    if (!r[0x300 / 4] || r[0x33C / 4] == 0x207)   /* early Z: see gl_psh.h */
+        pk.other_input |= NV2A_PSH_NO_ALPHA_TEST;
     {
         uint32_t made = s_prog_made;
         uint64_t t0 = hz_now();
@@ -3713,11 +3715,12 @@ static void vk_clear(const Nv2aSurface *sf, const Nv2aRenderState *rs,
     if (d && rect.rect.extent.height > d->ph - (uint32_t)rect.rect.offset.y)
         rect.rect.extent.height = d->ph - (uint32_t)rect.rect.offset.y;
     memset(ca, 0, sizeof ca);
-    if ((flags & 0xF0) == 0xF0) {
+    if (flags & 0xF0) {
         /* The clear value is in the surface's own format (as xemu reads
          * it): a R5G6B5 target's white is 0xFFFF. Taken as A8R8G8B8 that is
          * A=0 R=0 G=B=255 -- FlatOut 2 clears its car-shadow target white,
-         * multiplies the ground by it, and every shadow came out teal. */
+         * multiplies the ground by it, and every shadow came out teal. Both
+         * the full and the masked clear below take it. */
         uint32_t cf = s_regs ? s_regs[0x0208 / 4] & 0xF : 0;
         if (cf == 3) {                                  /* R5G6B5 */
             uint32_t r5 = (argb >> 11) & 0x1F, g6 = (argb >> 5) & 0x3F, b5 = argb & 0x1F;
@@ -3728,6 +3731,8 @@ static void vk_clear(const Nv2aSurface *sf, const Nv2aRenderState *rs,
             argb = 0xFF000000u | ((r5 << 3 | r5 >> 2) << 16) | ((g5 << 3 | g5 >> 2) << 8)
                  | (b5 << 3 | b5 >> 2);
         }
+    }
+    if ((flags & 0xF0) == 0xF0) {
         ca[nca].aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         ca[nca].colorAttachment = 0;
         argb_vec4(argb, ca[nca].clearValue.color.float32);
