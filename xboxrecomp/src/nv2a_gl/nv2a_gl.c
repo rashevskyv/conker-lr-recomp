@@ -1097,7 +1097,8 @@ static uint64_t prog_hash(const Nv2aRawBatch *b)
  * takes: transform mode, program slots, combiner key), and at start-up the
  * renderer compiles everything in it before the title draws, so a later run
  * finds them ready. RECOMP_PROG_CACHE=<path> moves the file, =0 disables. */
-#define PROG_REC_MAGIC 0x4350564Eu          /* "NVPC" */
+/* "NVPD": records from before NV2A_PSH_NO_ALPHA_TEST ("NVPC") are dropped. */
+#define PROG_REC_MAGIC 0x4450564Eu
 typedef struct {
     uint32_t   magic, xform, vp_start, slots;
     Nv2aPshKey pk;
@@ -1180,6 +1181,8 @@ static void prog_cache_prewarm(void)
     }
     s_prewarming = 0;
     fclose(f);
+    if (bad && !n)                      /* an older format: start the file over */
+        remove(path);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     fprintf(stderr, "  [GL] %u shader programs precompiled from %s in %.0f ms%s\n", n, path,
             (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6,
@@ -1853,6 +1856,8 @@ static void gl_draw_raw(const Nv2aRawBatch *b)
         return;
     s_drew_any = 1;
     psh_key(r, &pk);
+    if (!r[0x300 / 4] || r[0x33C / 4] == 0x207)
+        pk.other_input |= NV2A_PSH_NO_ALPHA_TEST;
     if (s_trace) {
         /* Texture modes not yet done in gl_psh.c: bump, dot product, cube. */
         static uint32_t seen[32];
@@ -2728,10 +2733,10 @@ static void q_flip(void)
 
 static void *q_gl_thread(void *arg)
 {
-    extern void xbox_nx_spread_thread(void);
+    extern void xbox_nx_pin_renderer(void);   /* win32_compat.c: core 2 (Switch) */
     extern void xbox_nx_track_thread(void *entry);
     (void)arg;
-    xbox_nx_spread_thread();
+    xbox_nx_pin_renderer();
     xbox_nx_track_thread((void *)q_gl_thread);
     for (;;) {
         size_t avail = __atomic_load_n(&s_q_head, __ATOMIC_SEQ_CST) - s_q_tail;

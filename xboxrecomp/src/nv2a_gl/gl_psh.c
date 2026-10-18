@@ -401,8 +401,9 @@ int nv2a_gl_psh(const Nv2aPshKey *k, char *buf, size_t cap)
         emit(&o, "    float fG = "); final_input(&o, cw1 >> 8, 1, k); emit(&o, ";\n");
         emit(&o, "    fragColor = vec4(fA * fB + (1.0 - fA) * fC + fD, fG);\n");
     }
+    emit(&o, "    fragColor = clamp(fragColor, 0.0, 1.0);\n");
+    if (!(k->other_input & NV2A_PSH_NO_ALPHA_TEST))
     emit(&o,
-        "    fragColor = clamp(fragColor, 0.0, 1.0);\n"
         "    float ar = fragColor.a * 255.0;\n"
         "    bool pass = true;\n"
         "    if (u_alpha_func == 0x200) pass = false;\n"
@@ -412,7 +413,7 @@ int nv2a_gl_psh(const Nv2aPshKey *k, char *buf, size_t cap)
         "    else if (u_alpha_func == 0x204) pass = ar >  u_alpha_ref;\n"
         "    else if (u_alpha_func == 0x205) pass = ar != u_alpha_ref;\n"
         "    else if (u_alpha_func == 0x206) pass = ar >= u_alpha_ref;\n"
-        "    if (!pass) discard;\n"
-        "}\n");
+        "    if (!pass) discard;\n");
+    emit(&o, "}\n");
     return o.overflow ? -1 : (int)(cap - o.left);
 }
