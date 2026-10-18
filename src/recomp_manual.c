@@ -606,6 +606,61 @@ void sub_00045730(void)
     }
 }
 
+/* ── Cutscene skip on the first viewing (CLX_SKIP_CUTSCENES, Switch default) ──
+ *
+ * 0x0004FF00 (edi = cutscene slot; eax = 1: skip it) is N64 CBFD's
+ * func_1501E05C, called each frame by 0x00050020, which fades out and ends
+ * the cutscene. The title's rules: L (the pad block 0x00763260 + 0x14*0x1B0
+ * or + 0, word +0xA0) skips only a cutscene watched before in this slot
+ * (0x0004EBE0: a bit per scene/cutscene at 0x00765608, or byte 0x007655E9
+ * set = all watched), never one the script marks unskippable (0x007655F7),
+ * in scene 0x1D only cutscene 5, in scene 0x18 never cutscene 1 (the
+ * opening's throne room), and in scene 0x21 only START after 5 s. The
+ * wrapper lifts all of them for the call: every
+ * cutscene skips with L or START, as the N64 port's "Skip Cutscenes: All". */
+extern void sub_0004FF00_gen(void);
+
+void sub_0004FF00(void)
+{
+    static int on = -1;
+    uint32_t pad, l, scene;
+    uint8_t seen, blocked;
+
+    if (on < 0) {
+        const char *e = getenv("CLX_SKIP_CUTSCENES");
+#if defined(__SWITCH__)
+        on = !(e && *e == '0');
+#else
+        on = e && *e == '1';
+#endif
+    }
+    if (!on) {
+        sub_0004FF00_gen();
+        return;
+    }
+    pad = 0x00763260u + ((int8_t)MEM8(0x006BCFEBu) > 0 ? 0 : 0x14u * 0x1B0u);
+    l = MEM32(pad + 0xA0);
+    scene = MEM32(0x007FA1F8u);
+    seen = MEM8(0x007655E9u);
+    blocked = MEM8(0x007655F7u);
+    /* The player's raw pressed bits (START 0x10, L 0x4000): 0x0004D320 copies
+     * L to pad+0xA0 only while 0x008471A0 is clear. */
+    if (MEM32(MEM32(MEM32(0x008470FCu) + 8) + 8) & 0x4010)
+        MEM32(pad + 0xA0) = l | 0x4000;
+    MEM8(0x007655E9u) = 1;
+    MEM8(0x007655F7u) = 0;
+    if ((scene == 0x1D && !MEM8(0x008497F9u)) || scene == 0x21 || scene == 0x18)
+        MEM32(0x007FA1F8u) = 0;
+    sub_0004FF00_gen();
+    if (eax)
+        fprintf(stderr, "[skip] cutscene %u (slot %u) in scene 0x%X skipped\n",
+                MEM8(0x0076F0DCu + edi), edi, scene);
+    MEM32(0x007FA1F8u) = scene;
+    MEM8(0x007655F7u) = blocked;
+    MEM8(0x007655E9u) = seen;
+    MEM32(pad + 0xA0) = l;
+}
+
 /* ── Debug probe: failed async reads (CLX_IO_PROBE=1) ─────────
  *
  * 0x002AA990 (stdcall, 1 arg) walks the title's list of pending reads:
