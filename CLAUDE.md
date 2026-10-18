@@ -331,7 +331,41 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
   out of the console env for perf runs (log writes cost; the watchdog is off by default).
   Save slot 3 (`10C2167B1952` in `game/UDATA`) is a new game from 2026-10-18; the one
   before it is in `E:\conker-data\eden-runs\udata-bak`.
-- **Cutscene skip on the first viewing: not done (2026-10-18).** The "first video" after
+- **Cutscene skip on the first viewing: done (`CLX_SKIP_CUTSCENES`, Switch default, 2026-10-18).**
+  0x0004FF00 is N64 CBFD's `func_1501E05C` (the per-frame "skip this cutscene?", edi =
+  slot, eax = 1 skips; driven by 0x00050020, which fades out and ends it via 0x0004FDC0).
+  The title's rules there: L (pad block 0x00763260 + 0 or 0x14*0x1B0, word +0xA0) only for
+  a cutscene watched before (0x0004EBE0: bit per scene/cutscene at 0x00765608, byte
+  0x007655E9 = all watched), never when the script marks it unskippable (0x007655F7), scene
+  0x1D only cutscene 5, scene 0x18 never cutscene 1 (the opening's throne room), scene 0x21
+  only START after 5 s. The wrapper in `recomp_manual.c` lifts all of them for the call and
+  takes L or START from the player's raw pressed bits (`[[[0x8470FC]+8]+8]`; 0x0004D320
+  copies L to +0xA0 only while 0x008471A0 is clear). Each skip logs `[skip] cutscene N (slot
+  S) in scene 0xX skipped`. Linux: L every 4 s took a new game from the opening to the
+  Hungover field in ~100 s (skips in scenes 0x18, 0x1D, 0x06, 0x18, 0x29). Eden: the field's
+  intro cutscene (0x29) skipped on L. Found from the N64 port's `mods/skip_cutscenes`
+  (constants 0x12D, 0x1E; L&R kept the scene numbers) and a gdb dump of the check's inputs.
+  The earlier notes below (state 10 is quit-to-title) stay true.
+- **Blurred cutscenes fixed: the Z buffer is now sampled (GL, 2026-10-18).** The depth of
+  field pass reads the scene's Z buffer as a LIN_R8G8B8A8 (0x41) texture. GL depth is now a
+  texture (`depth_tex_new`, was a renderbuffer), and a texture address equal to a Z buffer's
+  goes through `depth_as_color`: a pass packs GL depth as the NV2A's Z24S8 dword
+  `(z << 8) | s`, i.e. R = z >> 16, G = z >> 8, B = z, A = stencil (0). With A and R
+  swapped the frame washed out white. Linux: the throne room close-up is sharp with a soft
+  background, as on the Xbox. Eden renders. Vulkan back end not changed.
+- **Quit (2026-10-18).** `HalReturnToFirmware` -> `ExitProcess` -> `exit()` returned to
+  hbl while the guest's threads ran (the N64 port crashed that way). `switch_nx.c` registers
+  `switch_exit_now` first in `atexit` (so it runs last): clocks back, `[switch] exit` in the
+  log, `__appExit()`, `svcExitProcess()`. Not from `userAppExit`: libnx's `__appExit` calls
+  `userAppExit` first, so calling `__appExit` from it recurses (the N64 port's userAppExit
+  does that). HOME -> Close: nothing locks exit, the system ends the process. Not run on
+  the console yet.
+- **Console run 2 (icon build, 78 s, 2026-10-18):** shader cache precompiled 108 programs
+  in 8.8 s at boot; the front-end bar scene still 12-15 fps for its first ~12 s: frames of
+  66 ms with ~800 draws, 0 compiles; two threads at 83-87% of a core (GL thread idle 9-26%).
+  Then 30 fps. Its ELF was rebuilt over, so the profile has no names; ELFs of pushed NROs
+  are now kept in `/root/clx/elf/clx-<NRO sha1 prefix>.elf`.
+- **Cutscene skip on the first viewing: investigation notes (2026-10-18, before the fix).** The "first video" after
   the intro alias is the new game's in-engine opening, not an XMV (the console log opens
   no movie besides the aliased BootIntro). Facts found on the way (Linux, gdb):
   - Pad: XInputGetState 0x0055BDF8, called only from the pad poll 0x003D1A80; per-pad
