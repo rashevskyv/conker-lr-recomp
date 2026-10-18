@@ -86,6 +86,9 @@ typedef ptrdiff_t     GLintptr;
 #define GL_MIRRORED_REPEAT                0x8370
 #define GL_TEXTURE0                       0x84C0
 #define GL_DEPTH_STENCIL                  0x84F9
+#define GL_UNSIGNED_INT_24_8              0x84FA
+#define GL_CURRENT_PROGRAM                0x8B8D
+#define GL_DRAW_FRAMEBUFFER_BINDING       0x8CA6
 #define GL_UNSIGNED_INT_8_8_8_8_REV       0x8367
 #define GL_ARRAY_BUFFER                   0x8892
 #define GL_ELEMENT_ARRAY_BUFFER           0x8893

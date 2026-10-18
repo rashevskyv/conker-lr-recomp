@@ -213,8 +213,9 @@ typedef struct {
  * with a colour surface of another size gets a buffer of its own. */
 typedef struct {
     uint32_t va, pw, ph;
-    GLuint   rb;
+    GLuint   rb;                        /* a depth_tex_new texture */
     uint32_t used;
+    uint32_t w, h, aa_sx, aa_sy;        /* the colour surface's, for sampling */
 } GlDepth;
 
 #define GL_MAX_DEPTH 16
@@ -251,6 +252,22 @@ static GlSurf *surf_find(uint32_t va)
     return NULL;
 }
 
+/* Depth and stencil are textures, not renderbuffers: a title may sample its
+ * Z buffer (Conker's depth of field reads it as A8R8G8B8, see depth_as_color). */
+static GLuint depth_tex_new(uint32_t pw, uint32_t ph)
+{
+    GLuint t;
+    glGenTextures(1, &t);
+    tex_param_forget(t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, (GLsizei)pw, (GLsizei)ph, 0,
+                 GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    tex_bind_forget();
+    return t;
+}
+
 static GlSurf *surf_get(uint32_t va, uint32_t w, uint32_t h,
                         uint32_t aa_sx, uint32_t aa_sy)
 {
@@ -278,8 +295,8 @@ static GlSurf *surf_get(uint32_t va, uint32_t w, uint32_t h,
     if (s->fbo) {
         glDeleteFramebuffers(1, &s->fbo);
         glDeleteTextures(1, &s->tex);
+        glDeleteTextures(1, &s->ds);
         tex_bind_forget();
-        glDeleteRenderbuffers(1, &s->ds);
     }
     memset(s, 0, sizeof *s);
     s_new_obj = 1;
@@ -300,14 +317,12 @@ static GlSurf *surf_get(uint32_t va, uint32_t w, uint32_t h,
                  GL_BGRA, GL_UNSIGNED_BYTE, NULL);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glGenRenderbuffers(1, &s->ds);
-    glBindRenderbuffer(GL_RENDERBUFFER, s->ds);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, (GLsizei)s->pw, (GLsizei)s->ph);
+    s->ds = depth_tex_new(s->pw, s->ph);
     glGenFramebuffers(1, &s->fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s->tex, 0);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
-                              GL_RENDERBUFFER, s->ds);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D,
+                           s->ds, 0);
     s->ds_on = s->ds;
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
         fprintf(stderr, "  [GL] surface 0x%08X %ux%u incomplete\n", va, s->pw, s->ph);
@@ -347,14 +362,12 @@ static GLuint depth_get(uint32_t va, uint32_t pw, uint32_t ph, int *fresh)
         for (i = 0; i < GL_MAX_SURF; i++)
             if (s_surf[i].ds_on == d->rb)
                 s_surf[i].ds_on = 0;
-        glDeleteRenderbuffers(1, &d->rb);
+        glDeleteTextures(1, &d->rb);
     }
     s_new_obj = 1;
     *fresh = 1;
     d->va = va; d->pw = pw; d->ph = ph; d->used = s_frame;
-    glGenRenderbuffers(1, &d->rb);
-    glBindRenderbuffer(GL_RENDERBUFFER, d->rb);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, (GLsizei)pw, (GLsizei)ph);
+    d->rb = depth_tex_new(pw, ph);
     if (s_trace)
         fprintf(stderr, "  [GL] depth 0x%08X %ux%u\n", va, pw, ph);
     return d->rb;
@@ -381,9 +394,17 @@ static GlSurf *surf_bind(const Nv2aSurface *sf, uint32_t zeta_va)
     }
     ds = zeta_va && s_shared_z ? depth_get(zeta_va, s->pw, s->ph, &fresh) : s->ds;
     if (s->ds_on != ds) {
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
-                                  GL_RENDERBUFFER, ds);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D,
+                               ds, 0);
         s->ds_on = ds;
+    }
+    if (zeta_va && s_shared_z) {
+        int i;
+        for (i = 0; i < GL_MAX_DEPTH; i++)
+            if (s_depth[i].rb == ds) {
+                s_depth[i].w = s->w; s_depth[i].h = s->h;
+                s_depth[i].aa_sx = s->aa_sx; s_depth[i].aa_sy = s->aa_sy;
+            }
     }
     if (fresh) {                        /* new storage is undefined */
         glDisable(GL_SCISSOR_TEST);
@@ -810,6 +831,102 @@ static GLuint surf_snapshot(const GlSurf *rt)
     return s_snap_tex;
 }
 
+/* A Z buffer sampled as a colour texture. The NV2A keeps Z24S8 as
+ * (z << 8) | stencil per pixel, so read as LIN_R8G8B8A8 (0x41, the decoder's
+ * A = low byte) a texel is R = z >> 16, G = z >> 8, B = z, A = stencil.
+ * Conker's depth of field reads its scene Z buffer that way (shader 0x21;
+ * with A and R swapped the frame washed out white); in GL the depth lives in a
+ * texture the guest's memory never sees, and the pass read stale bytes: the
+ * whole cutscene frame came out blurred. A pass packs the GL depth into
+ * those bytes (stencil left 0). */
+static GLuint compile(GLenum type, const char *const *src, int n);
+static GLuint s_zc_tex, s_zc_fbo, s_zc_prog, s_zc_vao;
+static GLsizei s_zc_w, s_zc_h;
+
+static GLuint depth_as_color(const GlDepth *d)
+{
+    GLint fbo = 0, prog = 0, vp[4], sc = 0;
+
+    if (!s_zc_prog) {
+        static const char *vs[1] = {
+            "#version 330 core\n"
+            "out vec2 uv;\n"
+            "void main() {\n"
+            "    vec2 p = vec2(float((gl_VertexID & 1) << 2), float((gl_VertexID & 2) << 1));\n"
+            "    uv = p * 0.5;\n"
+            "    gl_Position = vec4(p - 1.0, 0.0, 1.0);\n"
+            "}\n" };
+        static const char *fs[1] = {
+            "#version 330 core\n"
+            "uniform sampler2D z;\n"
+            "in vec2 uv;\n"
+            "out vec4 o;\n"
+            "void main() {\n"
+            "    uint v = uint(texture(z, uv).r * 16777215.0 + 0.5);\n"
+            "    o = vec4(float(v >> 16), float((v >> 8) & 255u), float(v & 255u), 0.0) / 255.0;\n"
+            "}\n" };
+        GLuint v = compile(GL_VERTEX_SHADER, vs, 1), f = compile(GL_FRAGMENT_SHADER, fs, 1);
+        GLint ok = 0;
+        if (!v || !f)
+            return 0;
+        s_zc_prog = glCreateProgram();
+        glAttachShader(s_zc_prog, v);
+        glAttachShader(s_zc_prog, f);
+        glLinkProgram(s_zc_prog);
+        glDeleteShader(v);
+        glDeleteShader(f);
+        glGetProgramiv(s_zc_prog, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            fprintf(stderr, "  [GL] depth-as-colour program did not link\n");
+            glDeleteProgram(s_zc_prog);
+            s_zc_prog = 0;
+            return 0;
+        }
+        glGenVertexArrays(1, &s_zc_vao);
+        glGenFramebuffers(1, &s_zc_fbo);
+    }
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fbo);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
+    glGetIntegerv(GL_VIEWPORT, vp);
+    glGetIntegerv(GL_SCISSOR_TEST, &sc);
+    if (!s_zc_tex || s_zc_w != (GLsizei)d->pw || s_zc_h != (GLsizei)d->ph) {
+        if (s_zc_tex)
+            glDeleteTextures(1, &s_zc_tex);
+        glGenTextures(1, &s_zc_tex);
+        tex_param_forget(s_zc_tex);
+        glBindTexture(GL_TEXTURE_2D, s_zc_tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)d->pw, (GLsizei)d->ph, 0,
+                     GL_BGRA, GL_UNSIGNED_BYTE, NULL);
+        glBindFramebuffer(GL_FRAMEBUFFER, s_zc_fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                               s_zc_tex, 0);
+        s_zc_w = (GLsizei)d->pw;
+        s_zc_h = (GLsizei)d->ph;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, s_zc_fbo);
+    glViewport(0, 0, s_zc_w, s_zc_h);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_CULL_FACE);
+    glColorMask(1, 1, 1, 1);
+    glUseProgram(s_zc_prog);
+    glUniform1i(glGetUniformLocation(s_zc_prog, "z"), (GLint)(s_active_unit));
+    glBindTexture(GL_TEXTURE_2D, d->rb);
+    glBindVertexArray(s_zc_vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(s_vao);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)fbo);
+    glUseProgram((GLuint)prog);
+    glViewport(vp[0], vp[1], vp[2], vp[3]);
+    if (sc)
+        glEnable(GL_SCISSOR_TEST);
+    tex_bind_forget();
+    state_dirty();
+    return s_zc_tex;
+}
+
 static void bind_stage(const uint32_t *regs, int i, float scale[2])
 {
     uint32_t base = (0x1B00u + (uint32_t)i * 0x40u) / 4;
@@ -851,7 +968,17 @@ static void bind_stage(const uint32_t *regs, int i, float scale[2])
          * at the anti-aliased size. Normalised coordinates cover both. */
         rt_scale(w, h, rt->w, rt->h, rt->aa_sx, rt->aa_sy, scale);
     } else {
-        tex = tex_get(va, color, w, h, pitch);
+        const GlDepth *d = NULL;
+        int k;
+        for (k = 0; k < GL_MAX_DEPTH; k++)
+            if (s_depth[k].rb && s_depth[k].va == va && s_depth[k].w
+                && (!d || s_depth[k].used > d->used))
+                d = &s_depth[k];
+        tex = d ? depth_as_color(d) : 0;
+        if (tex)
+            rt_scale(w, h, d->w, d->h, d->aa_sx, d->aa_sy, scale);
+        else
+            tex = tex_get(va, color, w, h, pitch);
     }
     bind_tex(tex);
     {
