@@ -392,6 +392,38 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
   Checked: Linux new game with auto-skip to the field, picture unchanged; Eden saved slot to
   the field, 30 fps, `[NX]` pin lines in the log, no crash.
+- **Renderer decision (2026-10-18): Vulkan/NVK next to GL; deko3d not now.**
+  - Why Vulkan: on the console the front-end bar scene ran at 12-15 fps with ~800 draws per
+    frame, 66 ms frames and 0 shader compiles; the executor and the GL thread sat at 83-87%
+    of a core (GL thread idle 9-26%). Mesa nouveau GL costs ~35 us per draw (nfsu2-sw notes),
+    and all five antoxa2584x ports ship their Switch builds on NVK (NFSU2 v0.5.12 races to
+    60 fps). The toolkit's `nv2a_vk` came with flatout2-sw.
+  - Why not deko3d now: its shader compiler (uam) is a PC tool and our NV2A shaders are
+    generated at run time; weeks of work. Reopen only if the Vulkan NRO's profile shows NVK's
+    own CPU cost dominating.
+  - Not measured on the console yet: one GL run (`clx.nro`, NRO 2c84f8ec) and one Vulkan run
+    (`clx-vulkan.nro`) are needed. The Vulkan NRO writes `clx_log_vk.txt` and `prof_vk.bin`.
+- **Vulkan build (2026-10-18).**
+  - Switch: `VULKAN=1 NVK_SDK=/root/clx/nvk-sdk GLSLANG_DIR=/root/clx/glslang-switch
+    XBOXRECOMP_DIR=/root/clx/xboxrecomp ... switch/build.sh` -> `clx-vulkan.nro` (69 MB),
+    build dir `/root/clx/build-switch-vk`. `nvk-sdk/lib/libvulkan.a` links to the N64 session's
+    mesa-switch NVK (`/root/cbfd/nvk-sdk-real`, danfromtico/mesa-switch 0ff5207, no GPL
+    patch), `nvk-sdk/include` to its tree's headers. That Mesa needs zstd: added to the link.
+    glslang 15.4.0 for Switch: `cmake -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/Switch.cmake
+    -DBUILD_SHARED_LIBS=OFF -DENABLE_OPT=OFF -DGLSLANG_TESTS=OFF -DENABLE_GLSLANG_BINARIES=OFF
+    -DENABLE_HLSL=OFF` into `/root/clx/glslang-switch`. Eden cannot run NVK.
+  - Linux: `-DNFSU2_VULKAN=ON` in `/root/clx/build-linux-vk` (needs `glslang-dev
+    glslang-tools libvulkan-dev spirv-tools`, `vulkan-validationlayers` for
+    `RECOMP_VK_VALIDATION=1`); `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
+    RECOMP_VK_HEADLESS=1`. On lavapipe the opening (throne-room close-up sharp, the depth of
+    field right) and the field (grass, Conker's fur and shadow) render as on GL.
+  - Fixed for Vulkan: R5G6B5/X1R5G5B5 clear values now converted for masked clears too
+    (was only the full-mask path). Early Z key bit as on GL. Program records in their own
+    file `vkprog.bin` (GL's `progcache.bin` records carry the early-Z key bit).
+  - Open: validation reports once a point-list pipeline whose vertex shader writes no
+    PointSize (VUID-...-topology-08773). Depth sampled as colour is not ported to Vulkan
+    (the lavapipe frames looked right without it; check on the console).
+  - ELFs of pushed NROs: `/root/clx/elf/clx-<sha1>.elf`, `clx-vulkan-<sha1>.elf`.
 - **Console run 2 (icon build, 78 s, 2026-10-18):** shader cache precompiled 108 programs
   in 8.8 s at boot; the front-end bar scene still 12-15 fps for its first ~12 s: frames of
   66 ms with ~800 draws, 0 compiles; two threads at 83-87% of a core (GL thread idle 9-26%).
