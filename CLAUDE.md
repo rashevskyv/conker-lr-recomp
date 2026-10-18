@@ -368,6 +368,30 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
   `userAppExit` first, so calling `__appExit` from it recurses (the N64 port's userAppExit
   does that). HOME -> Close: nothing locks exit, the system ends the process. Not run on
   the console yet.
+- **Other ports' updates, ported 2026-10-18** (clones in `/root/ref/<repo>`; every
+  `xboxrecomp/` is MIT; the nfsu1/nfsu2/nfsc game layers have no licence: ideas only).
+  FPS on the console not measured yet (needs a run of NRO 2c84f8ec; Eden sits at its 30 cap).
+
+  | Commit | What | Applies to Conker | Ported | FPS effect |
+  |---|---|---|---|---|
+  | flatout2-sw 7c8478f | lifter: ZF join snapshot, fprem C2/quotient, shl/shr count & 31 | yes | yes (patch merge, lift-only regen: ~1400 lines changed) | correctness |
+  | flatout2-sw 7c8478f | APU limiter, voice volume glide (pops) | yes | yes (patch merge) | none (audio) |
+  | flatout2-sw 7c8478f | raw CMP normals, Vulkan self_snapshot | Vulkan only | yes (merged, idle on GL) | later (Vulkan) |
+  | flatout2-sw 7c8478f | flip interval 2 -> 1 (60 fps) | tried 2026-10-17 | no | none: Conker paces itself to 30 |
+  | flatout2-sw 7c8478f | frame-start fence on the last frame (latency) | no | no | Present already waits on the frame before |
+  | flatout2-sw a89f73d, nfsu2-sw 236ebb4 | square pixels (Vulkan surfaces with AA) | Vulkan only | a89f73d merged | later |
+  | nfsu2-sw e3cbdd8 | early Z: shader without the alpha-test discard when the test is off | yes (GL too) | yes: key bit `NV2A_PSH_NO_ALPHA_TEST`, cache records "NVPD" | GPU side; console to measure |
+  | nfsu2-sw e3cbdd8 | Vulkan fewer barriers, async present, uniform reuse | Vulkan only | no | later |
+  | nfsu2-sw de0f62f | cutscene speed when uncapped, VK snap | no (not uncapped) | no | none |
+  | nfsu1-sw 99ead07 | executor core 1, renderer core 2 (0x3A), timer thread 0x2C (`RECOMP_NX_PIN`, `RECOMP_NX_TIMER_PRIO`) | yes | yes (GL thread pinned like their VK thread) | console to measure |
+  | nfsu1-sw 99ead07 | PulseEvent woke nobody; KeSetTimer reset before publishing; interrupt hold/ack serialised | yes | yes | correctness |
+  | nfsu1-sw 99ead07 | threaded Vulkan recording, VK kick/pace/pools | Vulkan only | no | later |
+  | nfsc-sw 476283d | 60 fps flip rewrite, SaltyNX hook | flip no; hook already here | - | none |
+  | nfsc-sw 77a6ee2 | flag-join translator, cvtss2si rounding, flip stall | yes | already in our base (Oct 14) | - |
+  | burnout3-sw 778a4c9 | present crop (`RECOMP_PRESENT_CROP_Y`) | no (Conker fills 480) | no | none |
+
+  Checked: Linux new game with auto-skip to the field, picture unchanged; Eden saved slot to
+  the field, 30 fps, `[NX]` pin lines in the log, no crash.
 - **Console run 2 (icon build, 78 s, 2026-10-18):** shader cache precompiled 108 programs
   in 8.8 s at boot; the front-end bar scene still 12-15 fps for its first ~12 s: frames of
   66 ms with ~800 draws, 0 compiles; two threads at 83-87% of a core (GL thread idle 9-26%).
