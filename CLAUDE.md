@@ -346,6 +346,14 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
   intro cutscene (0x29) skipped on L. Found from the N64 port's `mods/skip_cutscenes`
   (constants 0x12D, 0x1E; L&R kept the scene numbers) and a gdb dump of the check's inputs.
   The earlier notes below (state 10 is quit-to-title) stay true.
+  Modes: `CLX_SKIP_CUTSCENES` unset = L, + (START) or A skips (Switch default);
+  `=1` = every cutscene ends as soon as it starts (in `switch/clx_env.txt` while testing);
+  `=0` = the title's rules. Eden (frames in `E:\conker-data\skip-evidence\`): with `=1`,
+  Game 1 -> Play reached the field ~7 s after Play, its intro cutscene (scene 0x29) skipped
+  with no press, 30 fps; with presses, Game 3 -> New Game went from "Microsoft presents"
+  to the field in ~30 s (+ and A alternating every 4 s; 5 skips). With `=1` the front
+  end's bar scene (scene 0x1D, cutscene 1) also counts as a cutscene and is skipped at boot;
+  the menu still works.
 - **Blurred cutscenes fixed: the Z buffer is now sampled (GL, 2026-10-18).** The depth of
   field pass reads the scene's Z buffer as a LIN_R8G8B8A8 (0x41) texture. GL depth is now a
   texture (`depth_tex_new`, was a renderbuffer), and a texture address equal to a Z buffer's

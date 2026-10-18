@@ -616,23 +616,33 @@ void sub_00045730(void)
  * set = all watched), never one the script marks unskippable (0x007655F7),
  * in scene 0x1D only cutscene 5, in scene 0x18 never cutscene 1 (the
  * opening's throne room), and in scene 0x21 only START after 5 s. The
- * wrapper lifts all of them for the call: every
- * cutscene skips with L or START, as the N64 port's "Skip Cutscenes: All". */
+ * wrapper lifts all of them for the call: every cutscene skips with L, START
+ * or A, as the N64 port's "Skip Cutscenes: All".
+ *   CLX_SKIP_CUTSCENES unset: skip on a press (Switch default; off elsewhere)
+ *   CLX_SKIP_CUTSCENES=1: every cutscene ends as soon as it starts
+ *   CLX_SKIP_CUTSCENES=0: the title's own rules */
 extern void sub_0004FF00_gen(void);
 
 void sub_0004FF00(void)
 {
-    static int on = -1;
+    static int on = -1;                         /* 0 off, 1 on a press, 2 always */
     uint32_t pad, l, scene;
     uint8_t seen, blocked;
 
     if (on < 0) {
         const char *e = getenv("CLX_SKIP_CUTSCENES");
+        if (e && *e == '1')
+            on = 2;
+        else if (e && *e == '0')
+            on = 0;
+        else
 #if defined(__SWITCH__)
-        on = !(e && *e == '0');
+            on = 1;
 #else
-        on = e && *e == '1';
+            on = 0;
 #endif
+        fprintf(stderr, "[skip] cutscenes: %s\n", on == 2 ? "skipped at once (CLX_SKIP_CUTSCENES=1)"
+                : on ? "L, START or A skips" : "the title's own rules");
     }
     if (!on) {
         sub_0004FF00_gen();
@@ -643,9 +653,9 @@ void sub_0004FF00(void)
     scene = MEM32(0x007FA1F8u);
     seen = MEM8(0x007655E9u);
     blocked = MEM8(0x007655F7u);
-    /* The player's raw pressed bits (START 0x10, L 0x4000): 0x0004D320 copies
-     * L to pad+0xA0 only while 0x008471A0 is clear. */
-    if (MEM32(MEM32(MEM32(0x008470FCu) + 8) + 8) & 0x4010)
+    /* The player's raw pressed bits (START 0x10, A 0x100, L 0x4000):
+     * 0x0004D320 copies L to pad+0xA0 only while 0x008471A0 is clear. */
+    if (on == 2 || (MEM32(MEM32(MEM32(0x008470FCu) + 8) + 8) & 0x4110))
         MEM32(pad + 0xA0) = l | 0x4000;
     MEM8(0x007655E9u) = 1;
     MEM8(0x007655F7u) = 0;
