@@ -406,10 +406,10 @@ static void load_env(void)
  * framebuffer on the same native window cannot be used: SDL_CreateWindow
  * blocks forever once one has been open. The logo is one textured quad
  * (Switch Mesa misplaces framebuffer blits), and the bar is scissored
- * clears. src/nfsu2_logo.h comes from assets/nfsu2_logo.png via tools/make_logo.py. */
+ * clears. src/logo.h is the XBE title image, made by tools/make_logo.py. */
 #include <SDL.h>
 #include <EGL/egl.h>
-#include "nfsu2_logo.h"
+#include "logo.h"
 
 #define LW 1280
 #define LH 720
@@ -489,9 +489,9 @@ static pthread_t      s_loader_thread;
 static int            s_loader_running;
 static volatile int   s_loader_ready;       /* 1 up, -1 failed */
 
-#define BG_R (NFSU2_LOGO_BG_R / 255.0f)
-#define BG_G (NFSU2_LOGO_BG_G / 255.0f)
-#define BG_B (NFSU2_LOGO_BG_B / 255.0f)
+#define BG_R (LOGO_BG_R / 255.0f)
+#define BG_G (LOGO_BG_G / 255.0f)
+#define BG_B (LOGO_BG_B / 255.0f)
 
 static int s_vw = LW, s_vh = LH;           /* the real drawable, per frame */
 
@@ -507,27 +507,27 @@ static void rect(int x, int y, int w, int h, float r, float g, float b)
 
 static void logo_upload(void)
 {
-    unsigned char *rgba = malloc((size_t)NFSU2_LOGO_W * NFSU2_LOGO_H * 4);
-    size_t i, o = 0, end = (size_t)NFSU2_LOGO_W * NFSU2_LOGO_H * 4;
+    unsigned char *rgba = malloc((size_t)LOGO_W * LOGO_H * 4);
+    size_t i, o = 0, end = (size_t)LOGO_W * LOGO_H * 4;
     unsigned tex;
 
     if (!rgba)
         return;
     /* Rows stored bottom-first, GL's own order, so texture coordinates
      * run the same way as the quad's. */
-    for (i = 0; i + 3 < sizeof k_nfsu2_logo_rle && o < end; i += 4)
-        for (unsigned n = k_nfsu2_logo_rle[i]; n && o < end; n--, o += 4) {
-            size_t row = o / (NFSU2_LOGO_W * 4), col = o % (NFSU2_LOGO_W * 4);
-            unsigned char *d = rgba + (NFSU2_LOGO_H - 1 - row) * NFSU2_LOGO_W * 4 + col;
-            d[0] = k_nfsu2_logo_rle[i + 1];
-            d[1] = k_nfsu2_logo_rle[i + 2];
-            d[2] = k_nfsu2_logo_rle[i + 3];
+    for (i = 0; i + 3 < sizeof k_logo_rle && o < end; i += 4)
+        for (unsigned n = k_logo_rle[i]; n && o < end; n--, o += 4) {
+            size_t row = o / (LOGO_W * 4), col = o % (LOGO_W * 4);
+            unsigned char *d = rgba + (LOGO_H - 1 - row) * LOGO_W * 4 + col;
+            d[0] = k_logo_rle[i + 1];
+            d[1] = k_logo_rle[i + 2];
+            d[2] = k_logo_rle[i + 3];
             d[3] = 0xFF;
         }
     gl.GenTextures(1, &tex);
     gl.BindTexture(GL_TEXTURE_2D_, tex);
     gl.PixelStorei(GL_UNPACK_ALIGNMENT_, 4);
-    gl.TexImage2D(GL_TEXTURE_2D_, 0, GL_RGBA8_, NFSU2_LOGO_W, NFSU2_LOGO_H, 0,
+    gl.TexImage2D(GL_TEXTURE_2D_, 0, GL_RGBA8_, LOGO_W, LOGO_H, 0,
                   GL_RGBA_, GL_UNSIGNED_BYTE_, rgba);
     gl.TexParameteri(GL_TEXTURE_2D_, GL_TEXTURE_MIN_FILTER_, GL_LINEAR_);
     gl.TexParameteri(GL_TEXTURE_2D_, GL_TEXTURE_MAG_FILTER_, GL_LINEAR_);
@@ -658,7 +658,11 @@ static void loader_draw(unsigned frame)
     screen_size(&W, &H);
     s_vw = W; s_vh = H;
     lw = W / 2;
-    lh = lw * NFSU2_LOGO_H / NFSU2_LOGO_W;
+    lh = lw * LOGO_H / LOGO_W;
+    if (lh > H / 2) {                   /* a square logo: limit its height */
+        lh = H / 2;
+        lw = lh * LOGO_W / LOGO_H;
+    }
     lx = (W - lw) / 2;
     ly = (H - lh) / 2 - H / 24;
     bar_w = W * 9 / 32; bar_h = H / 180 > 2 ? H / 180 : 2;
