@@ -311,6 +311,44 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
   Eden pad driving: `RECOMP_PAD_SCRIPT` (times from the first pad read); the earlier
   "`pad.live` does not work in Eden" was a script bug (PowerShell `$p` = `$P`).
 
+- **Shader program cache was never saved on Switch (fixed 2026-10-18).** Both back ends
+  had FO2's folder built in (`sdmc:/switch/fo2x/progcache.bin`, `vk*.bin`); it does not
+  exist here, so every boot compiled every program again. Console run (a22c4f5, handheld,
+  1785/768/1600, 62 s, title only): 93 programs compiled in 7.5 s, 86 `[hitch]` frames
+  (18.7 s), `[fps1]` 5-15 for ~22 s, then 30 (the cap) from 25 s. Profile of that run:
+  main thread 37% in the Present fence wait (0x0053D700 -> BlockOnTime), 19% in
+  KeWaitForSingleObject, 5% `xbox_log` writes to SD; GL thread 18% idle, the rest
+  `gl_draw_raw`, Mesa GLSL compile/link, `ring_alloc` orphans (`nouveau_bo_new` + nvmap
+  ioctls, ~6-8%), `memmove` 3.6%. Fix: toolkit `RECOMP_CACHE_DIR` (GL and Vulkan, with the
+  trailing separator); `main.c` sets `sdmc:/switch/clx/` on Switch. Linux: run 2
+  precompiled 102 programs in 141 ms. Eden: 105 programs precompiled at boot in 5-7.5 s.
+  Eden fps were not comparable that day (host CPU at 100% from an unrelated job: with and
+  without the cache 20-27 fps). Console after-numbers still to measure. Keep
+  `CLX_IO_PROBE`/watchdog lines out of the console env for perf runs (log writes cost).
+- **Cutscene skip on the first viewing: not done (2026-10-18).** The "first video" after
+  the intro alias is the new game's in-engine opening, not an XMV (the console log opens
+  no movie besides the aliased BootIntro). Facts found on the way (Linux, gdb):
+  - Pad: XInputGetState 0x0055BDF8, called only from the pad poll 0x003D1A80; per-pad
+    state at `[0x806FD8]` + pad*0x140: +0 held, +8 pressed, +0xC released; bits = XINPUT
+    digital buttons (START 0x10, BACK 0x20) | A 0x100, B 0x200, X 0x400, Y 0x800, black
+    0x1000, white 0x2000, L 0x4000, R 0x8000 (analog >= 0x1E). Player copy:
+    `[[0x8470FC]+8]` (+4 held, +8 pressed). Per frame 0x001FC390 copies player 1's
+    pressed bits to 0x007761F0. UI word 0x00776238 (0x001FAB90; L held = 0x4000).
+  - Mode state machine: `[0x776574]`, handlers at table 0x0059B358 (called from
+    0x001FC731). 0 = gameplay **and** cutscenes (the opening runs in 0 from start to the
+    field), 3 = title menus, 7 = loading. State 10 (0x001FB9F0, set only by script command
+    20 at 0x00377E79) checks L and goes to state 4 (0x001FBC10) and then 7 with callback
+    0x001FBA70, which loads level 0x1D/0x46: a quit to the title, not a cutscene skip.
+  - Cutscene player globals 0x007655E8-0x007655FF (code 0x0004E9E0-0x00056050):
+    0x7655F6/0x7655F9 are 1 during the opening and 0 after; 0x0004FDC0 ends a cutscene.
+    The seen-cutscene check was not found; the L read of a seen cutscene never ran in an
+    unseen one (read watchpoints on the pad words caught only menu/attract readers).
+  - Save diff (fresh slot vs. after the opening): byte 0x132C goes 0 -> 1 in both slots
+    that watched it (candidate "opening seen"). Script flag bits live at `[0x84B290]`
+    (commands 0/1/10 of the interpreter 0x00377A80 set/clear them).
+  Next step: watch a seen cutscene's L read (replay a cutscene in a slot that saw it),
+  then force its seen check.
+
 - **Boot movie skipped by default on Switch (`CLX_SKIP_INTRO`, 2026-10-17).** The title opens
   one boot movie, `dvddata\fmv\frontend\BootIntro.xmv` (24 MB: the MS Game Studios logo and
   the multiplayer montage). Deleting it hangs the boot (open fails 0xC0000034, fatal screen,
