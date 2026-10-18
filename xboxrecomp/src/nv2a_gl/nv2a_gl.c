@@ -985,6 +985,14 @@ static const char *prog_cache_path(void)
         return NULL;
     if (e && *e)
         return e;
+    /* RECOMP_CACHE_DIR (with its trailing separator): the port's own folder,
+     * shared with the Vulkan back end's caches. */
+    e = getenv("RECOMP_CACHE_DIR");
+    if (e && *e) {
+        static char path[512];
+        snprintf(path, sizeof(path), "%sprogcache.bin", e);
+        return path;
+    }
 #if defined(__SWITCH__)
     return "sdmc:/switch/fo2x/progcache.bin";
 #else

@@ -1509,6 +1509,9 @@ static int s_cache_off = -1;
 
 static const char *cache_dir(void)
 {
+    const char *e = getenv("RECOMP_CACHE_DIR");
+    if (e && *e)
+        return e;
 #if defined(__SWITCH__)
     return "sdmc:/switch/fo2x/";
 #else

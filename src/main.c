@@ -344,6 +344,13 @@ static int game_main(void)
                    "dvddata\\fmv\\frontend\\BootIntro.xmv=dvddata\\fmv\\black.xmv", 0);
     }
 
+#if defined(__SWITCH__)
+    /* The back ends' shader caches (progcache.bin, vk*.bin). Their built-in
+     * Switch folder is FO2's sdmc:/switch/fo2x/, which does not exist here,
+     * so nothing was saved and every boot compiled every program again. */
+    setenv("RECOMP_CACHE_DIR", "sdmc:/switch/clx/", 0);
+#endif
+
     game_dir = getenv("NFSU2_GAME_DIR");
     if (!game_dir || !game_dir[0])
         game_dir = NFSU2_DEFAULT_GAME_DIR;
