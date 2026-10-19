@@ -454,7 +454,11 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
     2.9 us per tested draw on x86 (executor 8.6 -> 9.0 ms): stays off.
   - `switch/build.sh` builds Vulkan by default (`VULKAN=0` for GL); SDK paths `/root/clx/nvk-sdk`,
     `/root/clx/glslang-switch`. Eden GL regression after all this: field at 30 fps, no crash.
-  - NROs staged in Eden's sdmc: `clx-vulkan.nro` (sha1 30d74814) and `clx.nro` (65988f91),
+  - Also (not in any port yet): depth images without TRANSFER_DST, cleared by their first
+    pass's loadOp CLEAR, so NVK can use ZCULL (StevensND/nfsmw-nx: ~2 ms GPU per frame;
+    item 6 of nfsu2-sw VULKAN_NOTES.md); vertex shaders write `gl_PointSize = 1.0`
+    (VUID-...-topology-08773). Lavapipe with validation: clean, frames right.
+  - NROs staged in Eden's sdmc: `clx-vulkan.nro` (sha1 bedf4426) and `clx.nro` (f2c444ba),
     ELFs in `/root/clx/elf/`. The console was off when they were built: pushed by a waiting
     job when it comes up (check `cls -l /switch/clx/`).
 - **Console run 2 (icon build, 78 s, 2026-10-18):** shader cache precompiled 108 programs

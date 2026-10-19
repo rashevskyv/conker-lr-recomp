@@ -320,6 +320,7 @@ typedef struct {
     VkImage image; VkImageView view; VkDeviceMemory mem;
     uint32_t used;
     int dirty;                 /* used as an attachment since the last barrier */
+    int fresh;                 /* not cleared yet: the first pass clears it */
 } VkDepthBuf;
 
 #define VK_MAX_SURF 32
@@ -528,6 +529,12 @@ static void begin_rendering(VkSurf *s, VkDepthBuf *d)
         da.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         da.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        if (d->fresh) {
+            da.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            da.clearValue.depthStencil.depth = 1.0f;
+            da.clearValue.depthStencil.stencil = 0;
+            d->fresh = 0;
+        }
         ri.pDepthAttachment = &da;
         ri.pStencilAttachment = &da;
     }
@@ -934,20 +941,17 @@ static VkDepthBuf *depth_get(uint32_t va, uint32_t pw, uint32_t ph)
     }
     memset(d, 0, sizeof *d);
     d->va = va; d->pw = pw; d->ph = ph; d->used = s_frame;
-    if (!make_image(pw, ph, s_depth_fmt, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-                    VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+    /* No TRANSFER_DST: with it NVK leaves ZCULL off for the image (StevensND/
+     * nfsmw-nx measured ~2 ms of GPU per frame; nfsu2-sw VULKAN_NOTES.md).
+     * The first pass that uses it clears it (loadOp CLEAR, begin_rendering). */
+    if (!make_image(pw, ph, s_depth_fmt, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
                     VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
                     &d->image, &d->view, &d->mem)) {
         LOGE("depth 0x%08X %ux%u: image creation failed\n", va, pw, ph);
         memset(d, 0, sizeof *d);
         return NULL;
     }
-    {
-        VkClearDepthStencilValue z = { 1.0f, 0 };
-        VkImageSubresourceRange rg = { VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1 };
-        vkCmdClearDepthStencilImage(s_cb, d->image, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &rg);
-        s_transfer_pending = 1;
-    }
+    d->fresh = 1;
     if (s_trace)
         LOGE("depth 0x%08X %ux%u\n", va, pw, ph);
     return d;

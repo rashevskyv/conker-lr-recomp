@@ -426,6 +426,7 @@ const char *nv2a_gl_vsh_prelude(void)
     "    float w = abs(oPos.w) < 1e-6 ? 1e-6 : oPos.w;\n" \
     "    vec3 s = vec3(oPos.xy * u_aa, oPos.z);\n" \
     "    gl_Position = nv2a_clip(s * w, w);\n" \
+    "    gl_PointSize = 1.0;   /* a point-list pipeline must write it (Vulkan) */\n" \
     "    vD0 = clamp(oD0, 0.0, 1.0); vD1 = clamp(oD1, 0.0, 1.0);\n" \
     "    vT0 = oT0; vT1 = oT1; vT2 = oT2; vT3 = oT3; vFog = oFog.x;\n" \
     "}\n"
@@ -455,6 +456,7 @@ const char *nv2a_gl_vsh_fixed(void)
         "        float w = (v0.w > 0.0) ? 1.0 / v0.w : 1.0;\n"
         "        gl_Position = nv2a_clip(v0.xyz * w, w);\n"
         "    }\n"
+        "    gl_PointSize = 1.0;\n"
         "    vD0 = clamp(v3, 0.0, 1.0); vD1 = clamp(v4, 0.0, 1.0);\n"
         "    vT0 = v9; vT1 = v10; vT2 = v11; vT3 = v12; vFog = 0.0;\n"
         "}\n";
