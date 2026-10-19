@@ -11,6 +11,13 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
+> **For the user, next console run (2026-10-19):**
+> 1. Launch `clx-vulkan.nro` from hbmenu with title takeover (hold R on a game); it is the fast build (Vulkan, threaded).
+> 2. Title menu: A on Game 1, A on Play (cutscenes skip by themselves), walk outdoors with the left stick ~2 min, then HOME -> close.
+> 3. Then the same with `clx.nro` (OpenGL) for comparison.
+> 4. Report what you saw (picture right? fps on screen in GL) and say "runs done": logs `clx_log_vk.txt` / `clx_log.txt` and `prof_vk.bin` / `prof.bin` are fetched over FTP.
+> 5. If `clx-vulkan.nro` shows a black screen or closes, say so: `clx.nro` still works as before.
+
 - Base: a copy of `antoxa2584x/flatout2-sw` @ 375edee (newest toolkit and game
   layer). FO2's own notes: `docs/donor/flatout2-CLAUDE.md`, `docs/donor/flatout2-README.md`.
 - **Phase 1 done** (game layer adapted, no XBE needed):
@@ -424,6 +431,32 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
     PointSize (VUID-...-topology-08773). Depth sampled as colour is not ported to Vulkan
     (the lavapipe frames looked right without it; check on the console).
   - ELFs of pushed NROs: `/root/clx/elf/clx-<sha1>.elf`, `clx-vulkan-<sha1>.elf`.
+- **Vulkan made the default and sped up (2026-10-19, no console run yet).** All from
+  antoxa2584x's MIT toolkit copies (attribution in the code comments and commits):
+  - nfsu2-sw e3cbdd8 (patch, 2 hunks by hand): early Z (no-discard shader variant, PipeKey.nat,
+    `nv2a_gl_psh_no_alpha_test`), barriers only where a pass depends on earlier work
+    (`RECOMP_VK_SYNC`), present on a worker thread (`RECOMP_VK_ASYNC_PRESENT`, Switch default),
+    uniforms/constants/descriptors reused (`RECOMP_VK_STATE_CACHE`).
+  - nfsu2-sw 3911d7e: one "rendered" semaphore per swapchain image; texture cache key with
+    DXT mip bytes; the executor's merge survey only with `RECOMP_DRAW_MERGE_STATS=1`.
+  - nfsu1-sw 99ead07 (patch, 5 hunks by hand): recording on its own thread
+    (`RECOMP_VK_THREAD`, now default on the Switch), early submits every 300 draws
+    (`RECOMP_VK_KICK`), image memory pool, `xbox_vblank_count` for its frame pacing. Its own
+    constant reuse was left out (nfsu2's state cache does it).
+  - Linux, lavapipe, Hungover field (~750 draws/frame), CPU ms per frame on the executor
+    (threads named `nv2a-executor` / `renderer` on Linux): all off 22.7; nfsu2 changes 14.2
+    (barriers 25 full -> 8 full + 11 partial + 7 none, descriptor writes 5271 -> 544,
+    uniforms 1506 new -> 68); + early submits 14.6; + recording thread 8.8 (recording 16.5 ms
+    on its own thread), fps 20 -> 23 (lavapipe paces to 30/20). Frames (opening, throne-room
+    depth of field, field) match GL. Bench script: `/root/xt/bench_vk.sh TAG ENV=...`.
+  - Instancing merges none of Conker's draws (texture and per-object constants change on every
+    draw: "shape 513, regs 208" per frame); `RECOMP_CULL=1` skips 211 of 752 draws but costs
+    2.9 us per tested draw on x86 (executor 8.6 -> 9.0 ms): stays off.
+  - `switch/build.sh` builds Vulkan by default (`VULKAN=0` for GL); SDK paths `/root/clx/nvk-sdk`,
+    `/root/clx/glslang-switch`. Eden GL regression after all this: field at 30 fps, no crash.
+  - NROs staged in Eden's sdmc: `clx-vulkan.nro` (sha1 30d74814) and `clx.nro` (65988f91),
+    ELFs in `/root/clx/elf/`. The console was off when they were built: pushed by a waiting
+    job when it comes up (check `cls -l /switch/clx/`).
 - **Console run 2 (icon build, 78 s, 2026-10-18):** shader cache precompiled 108 programs
   in 8.8 s at boot; the front-end bar scene still 12-15 fps for its first ~12 s: frames of
   66 ms with ~800 draws, 0 compiles; two threads at 83-87% of a core (GL thread idle 9-26%).
