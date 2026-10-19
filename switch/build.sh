@@ -18,10 +18,11 @@
 #   SD_ROOT          staging SD root (default <repo>/switch_sd)
 #   BUILD_DIR        default /root/clx/build-switch
 #   JOBS             parallel compile jobs (default: nproc, capped by memory)
-#   VULKAN=1         the Vulkan renderer: stages clx-vulkan.nro, built in
+#   VULKAN=1         (default) the Vulkan renderer: stages clx-vulkan.nro, built in
 #                    BUILD_DIR (default /root/clx/build-switch-vk) against
-#                    NVK_SDK (mesa-switch install, default /root/nfsu2x/mesa-sdk/usr/local)
-#                    and GLSLANG_DIR (glslang for the Switch, default /root/nfsu2x/glslang-switch)
+#                    NVK_SDK (mesa-switch NVK: lib/libvulkan.a + include, default
+#                    /root/clx/nvk-sdk) and GLSLANG_DIR (glslang for the Switch,
+#                    default /root/clx/glslang-switch). VULKAN=0: the GL clx.nro.
 #   LTO=1            link-time optimisation of the lifted code (NFSU2_LTO):
 #                    BUILD_DIR gets a -lto suffix and the NRO is staged as
 #                    clx[-vulkan]-lto.nro next to the normal one, for A/B.
@@ -37,12 +38,12 @@ TK="${XBOXRECOMP_DIR:-$REPO/xboxrecomp}"
 GEN="${NFSU2_GEN_DIR:-/root/clx/gen}"
 GAME="${NFSU2_GAME_SRC:-/root/clx/game}"
 SD="${SD_ROOT:-$REPO/switch_sd}"
-VK="${VULKAN:-0}"
+VK="${VULKAN:-1}"
 if [ "$VK" = "1" ]; then
     BUILD="${BUILD_DIR:-/root/clx/build-switch-vk}"
     NRO_NAME=clx-vulkan.nro
-    NVK_SDK="${NVK_SDK:-/root/nfsu2x/mesa-sdk/usr/local}"
-    GLSLANG_DIR="${GLSLANG_DIR:-/root/nfsu2x/glslang-switch}"
+    NVK_SDK="${NVK_SDK:-/root/clx/nvk-sdk}"
+    GLSLANG_DIR="${GLSLANG_DIR:-/root/clx/glslang-switch}"
     VK_ARGS=(-DNFSU2_VULKAN=ON -DNVK_SDK="$NVK_SDK"
              -Dglslang_DIR="$GLSLANG_DIR/lib/cmake/glslang")
 else

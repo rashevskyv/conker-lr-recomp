@@ -1110,8 +1110,15 @@ void xbox_nx_thread_report(double interval_s)
 }
 #else
 void xbox_nx_spread_thread(void) { }
+/* Elsewhere: only a name, so per-thread CPU (/proc, top -H) tells them apart. */
+#if defined(__linux__)
+#include <sys/prctl.h>
+void xbox_nx_pin_executor(void) { prctl(PR_SET_NAME, "nv2a-executor", 0, 0, 0); }
+void xbox_nx_pin_renderer(void) { prctl(PR_SET_NAME, "renderer", 0, 0, 0); }
+#else
 void xbox_nx_pin_executor(void) { }
 void xbox_nx_pin_renderer(void) { }
+#endif
 void xbox_nx_raise_timer_thread(void) { }
 void xbox_nx_track_thread(void *entry) { (void)entry; }
 void xbox_nx_retag_thread(void *entry) { (void)entry; }

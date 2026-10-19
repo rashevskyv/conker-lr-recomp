@@ -2950,6 +2950,12 @@ static long long vb_now_us(void)
 static long long     s_vb_next_us;                /* when the next vblank is due */
 static volatile LONG s_vb_count;                  /* vblanks delivered */
 
+/* Vblanks delivered so far (nv2a_vk's frame pacing, from nfsu1-sw). */
+uint32_t xbox_vblank_count(void)
+{
+    return (uint32_t)s_vb_count;
+}
+
 /* For the fps reports: "vblank 59.9 Hz" since the previous call, dt s ago. */
 void xbox_vblank_report(double dt, char *buf, size_t n)
 {

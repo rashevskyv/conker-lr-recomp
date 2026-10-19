@@ -23,6 +23,9 @@ typedef struct {
  * from testing depth before it runs (early Z). From nfsu2-sw. */
 #define NV2A_PSH_NO_ALPHA_TEST 0x80000000u
 
+/* The same shader without the alpha test (nv2a_vk's PipeKey.nat, nfsu2-sw). */
+int nv2a_gl_psh_no_alpha_test(const Nv2aPshKey *k, char *buf, size_t cap);
+
 /* Nonzero: emit Vulkan GLSL (nv2a_vk) instead of GLSL 3.30 (gl_vsh.c). */
 extern int nv2a_shader_vk;
 

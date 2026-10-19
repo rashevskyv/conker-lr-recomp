@@ -4,8 +4,15 @@
 # SD has none, so edits on the card are kept.
 
 # GL calls on a thread of their own (pushbuffer decoding and the driver on
-# two cores). Set to 0 to compare.
+# two cores). Set to 0 to compare. (clx.nro only.)
 RECOMP_GL_THREAD=1
+
+# Vulkan (clx-vulkan.nro; these are its defaults on the Switch, listed to
+# compare): recording on its own thread (core 2), present on a worker
+# thread, the frame sent to the GPU every 300 draws. 0 turns one off.
+RECOMP_VK_THREAD=1
+RECOMP_VK_ASYNC_PRESENT=1
+RECOMP_VK_KICK=300
 # Guest lock handed over by guest priority. 0 = FIFO with 1 ms grace.
 RECOMP_GIL_EAGER=1
 RECOMP_AUDIO_VOLUME=100

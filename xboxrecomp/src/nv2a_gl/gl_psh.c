@@ -417,3 +417,10 @@ int nv2a_gl_psh(const Nv2aPshKey *k, char *buf, size_t cap)
     emit(&o, "}\n");
     return o.overflow ? -1 : (int)(cap - o.left);
 }
+
+int nv2a_gl_psh_no_alpha_test(const Nv2aPshKey *k, char *buf, size_t cap)
+{
+    Nv2aPshKey n = *k;
+    n.other_input |= NV2A_PSH_NO_ALPHA_TEST;
+    return nv2a_gl_psh(&n, buf, cap);
+}
