@@ -461,6 +461,27 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
   - NROs staged in Eden's sdmc: `clx-vulkan.nro` (sha1 2a96bb70) and `clx.nro` (2382579f), with the shadow-border fix,
     ELFs in `/root/clx/elf/`. The console was off when they were built: pushed by a waiting
     job when it comes up (check `cls -l /switch/clx/`).
+- **Console run 3 (GL NRO 2c84f8ec, handheld 150%, 132 s, 2026-10-20; log
+  `E:\conker-data\hub-logs\clx_now.txt`, report `crash_1792512449.log`).**
+  - Shader cache: "0 precompiled ... (file ends in a bad record)": that boot met records of
+    an older format, removed the file and compiled again (179 programs, 266 hitch frames,
+    e.g. 612 ms with 7 programs, entering the tall grass). A record cut short by a killed
+    process put every later append out of step; the loader now cuts the file back to its
+    whole records. A warm `progcache.bin` (and Vulkan `vkprog/vkspirv/vkpipes.bin`, made on
+    Linux and in Eden: the records hold only guest state) is shipped with the NROs.
+  - The title quit at 132.6 s: `HalReturnToFirmware(2)` after `launch data ... path
+    '\Device\CdRom0;dashupdate.xbe'` (launch data 7): it starts the Xbox dashboard updater
+    (Xbox Live). Then the exit handler closed libnx's services while the USB pad thread still
+    polled: abort (Result 0x1159) in `_hidGetNpadInternalState` < `nx_assign`
+    (xinput_nx.c:99) < `xbox_InputGetState` < `usb_gamepad_report` < `ohci_do_td` (resolved
+    with `/root/clx/elf/clx-2c84f8ec.elf`). Fix: `switch_exit_now` writes the log, stops the
+    profiler thread, pauses every other tracked thread, then `__appExit()` and
+    `svcExitProcess()`.
+  - The dark stripes in the user's console screenshot
+    (`E:\conker-data\screenshots\xbox-console-shadow-stripes.jpg`) are the border-colour bug
+    below; that build predates the fix.
+  - Picture: handheld default render scale now 200% (1280x960 scaled down to 720 lines;
+    `scale_handheld` in `clx_options.txt` overrides).
 - **Dark rectangles beside objects in the first field (fixed 2026-10-20, GL and Vulkan).**
   Conker projects each caster's 128x128 R5G6B5 shadow map onto the ground meshes again
   (stage 0 PROJECT2D, shader program 1, combiner multiplies by it) with
