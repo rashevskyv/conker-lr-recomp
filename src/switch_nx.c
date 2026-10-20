@@ -1314,6 +1314,15 @@ static void switch_exit_now(void)
     svcExitProcess();
 }
 
+/* CLX_EXIT_AFTER=<s>: a test of the exit path above, which the title reaches
+ * only through HalReturnToFirmware (e.g. launching dashupdate.xbe). */
+static void exit_after_thread(void *arg)
+{
+    svcSleepThread((s64)(uintptr_t)arg * 1000000000ll);
+    printf("[switch] CLX_EXIT_AFTER: exit(0)\n");
+    exit(0);
+}
+
 void switch_boot(void)
 {
     s_t0 = armGetSystemTick();
@@ -1349,6 +1358,14 @@ void switch_boot(void)
                (unsigned long)(total >> 20), (unsigned long)(used >> 20));
     }
     clk_apply();
+    {
+        const char *e = getenv("CLX_EXIT_AFTER");
+        static Thread t;
+        if (e && atoi(e) > 0
+            && R_SUCCEEDED(threadCreate(&t, exit_after_thread, (void *)(uintptr_t)atoi(e),
+                                        NULL, 0x8000, 0x2C, -2)))
+            threadStart(&t);
+    }
     switch_saltynx_start();
     loader_start();
     prof_start();

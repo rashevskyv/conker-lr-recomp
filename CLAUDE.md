@@ -11,7 +11,7 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-20; builds with the shadow fix, not yet on the console):**
+> **For the user, next console run (2026-10-20; GL f522fd20 / Vulkan 892fb3e8 with the shadow fix, clean exit, warm shader caches, 200% handheld; a waiting job pushes them when the console's FTP is up):**
 > 1. Launch `clx-vulkan.nro` from hbmenu with title takeover (hold R on a game); it is the fast build (Vulkan, threaded).
 > 2. Title menu: A on Game 1, A on Play (cutscenes skip by themselves), walk outdoors with the left stick ~2 min, then HOME -> close.
 > 3. Then the same with `clx.nro` (OpenGL) for comparison.
@@ -481,7 +481,17 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
     (`E:\conker-data\screenshots\xbox-console-shadow-stripes.jpg`) are the border-colour bug
     below; that build predates the fix.
   - Picture: handheld default render scale now 200% (1280x960 scaled down to 720 lines;
-    `scale_handheld` in `clx_options.txt` overrides).
+    `scale_handheld` in `clx_options.txt` overrides). The console had its own
+    `clx_options.txt` (52 bytes, likely handheld 150): the push keeps it as
+    `clx_options.txt.bak` and puts `switch/clx_options.txt` (200/200).
+  - Exit checked in Eden with `CLX_EXIT_AFTER=60` (test switch: `exit(0)` from a side thread,
+    the route the title's own exit takes): `[switch] exit`, then Eden's log shows the applet
+    closing and `ExitProcess: Process 81 exiting`, no abort. The title's dashupdate launch did
+    not happen in Eden from the Xbox Live menu.
+  - Warm caches: GL `progcache.bin` = console's + Linux run through the whole opening + Eden's
+    runs, merged by whole record without duplicates (`/root/xt/merge_prog.py`, 219+ records);
+    Vulkan `vkprog/vkspirv/vkpipes.bin` from a lavapipe run at 2x through the opening and the
+    field (`/root/clx/warm-vk/cache`; `vkpipecache.bin` is driver-specific: not pushed).
 - **Dark rectangles beside objects in the first field (fixed 2026-10-20, GL and Vulkan).**
   Conker projects each caster's 128x128 R5G6B5 shadow map onto the ground meshes again
   (stage 0 PROJECT2D, shader program 1, combiner multiplies by it) with
