@@ -11,7 +11,7 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-19):**
+> **For the user, next console run (2026-10-20; builds with the shadow fix, not yet on the console):**
 > 1. Launch `clx-vulkan.nro` from hbmenu with title takeover (hold R on a game); it is the fast build (Vulkan, threaded).
 > 2. Title menu: A on Game 1, A on Play (cutscenes skip by themselves), walk outdoors with the left stick ~2 min, then HOME -> close.
 > 3. Then the same with `clx.nro` (OpenGL) for comparison.
@@ -458,9 +458,32 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
     pass's loadOp CLEAR, so NVK can use ZCULL (StevensND/nfsmw-nx: ~2 ms GPU per frame;
     item 6 of nfsu2-sw VULKAN_NOTES.md); vertex shaders write `gl_PointSize = 1.0`
     (VUID-...-topology-08773). Lavapipe with validation: clean, frames right.
-  - NROs staged in Eden's sdmc: `clx-vulkan.nro` (sha1 bedf4426) and `clx.nro` (f2c444ba),
+  - NROs staged in Eden's sdmc: `clx-vulkan.nro` (sha1 2a96bb70) and `clx.nro` (2382579f), with the shadow-border fix,
     ELFs in `/root/clx/elf/`. The console was off when they were built: pushed by a waiting
     job when it comes up (check `cls -l /switch/clx/`).
+- **Dark rectangles beside objects in the first field (fixed 2026-10-20, GL and Vulkan).**
+  Conker projects each caster's 128x128 R5G6B5 shadow map onto the ground meshes again
+  (stage 0 PROJECT2D, shader program 1, combiner multiplies by it) with
+  SET_TEXTURE_ADDRESS 0x00010404 (CLAMP_TO_BORDER u and v) and SET_TEXTURE_BORDER_COLOR
+  0x00FFFFFF (white). Both renderers ignored the border colour (black), so each receiver was
+  dark outside its map: the rectangles beside the plant, the canisters and the stump. GL now
+  sets GL_TEXTURE_BORDER_COLOR from the register; Vulkan picks opaque white / opaque black /
+  transparent black (sampler key bits 0x2000/0x1000). Found with the frame trace, which now
+  prints `tex addr ... filt ... border ...`. Frames: `E:\conker-data\shadow-border\`
+  (`gl_before_after.png`, `vk_after.png`).
+- **Eden, GL NRO 2382579f, 4 min of the first field (2026-10-20, audio muted):** no crash, no
+  failed call; `[perf]` 29-30 fps most of the time, 20-25 in some view directions (more
+  draws); the field's two intro cutscenes skipped by themselves. Frames:
+  `E:\conker-data\eden-gl-run-1020\` (`montage.png`).
+- **Eden, `clx-vulkan.nro`:** NVK starts (Tegra X1 device, 1280x720 swapchain, all options
+  logged), then the log stops at 2.5 s, at the first GPU wait: Eden cannot run NVK.
+- **Vulkan on the PC's GPU through WSL: not possible.** WSL has `/dev/dxg` and the RTX 5060 Ti,
+  but its only Vulkan driver is Mesa's Dozen (on D3D12; built here, `/root/clx/dzn`, Mesa
+  25.2.8): Vulkan 1.2 without push descriptors or dynamic vertex input, and the renderer
+  stops at `vkCreateDevice failed (needs push descriptors, dynamic vertex input, Vulkan 1.3)`.
+  So the CPU-side numbers come from lavapipe (above); the console is the only real test.
+- Also ported: nfsu2-sw de0f62f's Vulkan pixel snap for render scale >= 2 (the Switch Vulkan
+  build renders at 2x), validation clean at 2x on lavapipe.
 - **Console run 2 (icon build, 78 s, 2026-10-18):** shader cache precompiled 108 programs
   in 8.8 s at boot; the front-end bar scene still 12-15 fps for its first ~12 s: frames of
   66 ms with ~800 draws, 0 compiles; two threads at 83-87% of a core (GL thread idle 9-26%).
