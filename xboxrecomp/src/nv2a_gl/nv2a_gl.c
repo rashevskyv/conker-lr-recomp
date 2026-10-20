@@ -156,7 +156,7 @@ static void osd_fps(int ww, int wh)
 static GLuint        s_cur_prog;         /* what glUseProgram last got */
 static void state_dirty(void);
 /* Last sampler state set on a GL texture (bind_stage). */
-typedef struct { GLuint id; uint32_t key; } TexParam;
+typedef struct { GLuint id; uint32_t key, border; } TexParam;
 #define TEX_PARAM_SLOTS 4096
 static TexParam s_tex_param[TEX_PARAM_SLOTS];
 static void tex_param_forget(GLuint id)
@@ -992,10 +992,20 @@ static void bind_stage(const uint32_t *regs, int i, float scale[2])
         GLint min = ((filter >> 16) & 0xFF) == 1 ? GL_NEAREST : GL_LINEAR;
         uint32_t key = (addr & 0xF0F) | ((uint32_t)(mag == GL_NEAREST) << 16)
                      | ((uint32_t)(min == GL_NEAREST) << 17) | 0x80000000u;
+        /* CLAMP_TO_BORDER samples SET_TEXTURE_BORDER_COLOR (A8R8G8B8), not
+         * GL's black: Conker projects each shadow map with a white border,
+         * and with black every receiver was dark outside the map. */
+        uint32_t border = ((addr & 0xF) == 4 || ((addr >> 8) & 0xF) == 4) ? regs[base + 9] : 0;
         TexParam *tp = &s_tex_param[tex % TEX_PARAM_SLOTS];
-        if (tp->id != tex || tp->key != key) {
+        if (tp->id != tex || tp->key != key || tp->border != border) {
             tp->id = tex;
             tp->key = key;
+            tp->border = border;
+            {
+                GLfloat bc[4] = { ((border >> 16) & 0xFF) / 255.0f, ((border >> 8) & 0xFF) / 255.0f,
+                                  (border & 0xFF) / 255.0f, (border >> 24) / 255.0f };
+                glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, bc);
+            }
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap_mode(addr & 0xF));
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap_mode((addr >> 8) & 0xF));
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag);

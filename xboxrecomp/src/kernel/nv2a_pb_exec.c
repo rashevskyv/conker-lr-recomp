@@ -3574,6 +3574,10 @@ static void raw_batch(void)
                 s_reg[0x1B04 / 4], s_reg[0x1B0C / 4], s_reg[0x1B44 / 4], s_reg[0x1B4C / 4],
                 s_reg[0x1B84 / 4], s_reg[0x1B8C / 4], s_reg[0x1BC4 / 4], s_reg[0x1BCC / 4],
                 s_reg[0x1E70 / 4]);
+        /* Per stage: SET_TEXTURE_ADDRESS (wrap u/v/p), filter, border colour. */
+        fprintf(stderr, "[FTRACE]   tex addr %08X %08X %08X %08X filt %08X %08X border %08X %08X\n",
+                s_reg[0x1B08 / 4], s_reg[0x1B48 / 4], s_reg[0x1B88 / 4], s_reg[0x1BC8 / 4],
+                s_reg[0x1B14 / 4], s_reg[0x1B54 / 4], s_reg[0x1B24 / 4], s_reg[0x1B64 / 4]);
         {   /* Register combiners: control, then per stage colour ICW/OCW,
              * alpha ICW/OCW and the two factors -- what decides a pass's
              * output alpha. */

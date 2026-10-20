@@ -1609,7 +1609,9 @@ static VkSampler sampler_get(uint32_t key)
             ci.maxAnisotropy = (float)(key >> 20);
         }
     }
-    ci.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+    ci.borderColor = (key & 0x2000) ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE
+                   : (key & 0x1000) ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK
+                   : VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
     if (s_nsamplers == 512)
         s_nsamplers = 0;                    /* never in practice: 6 x 6 x 8 keys x levels */
     if (vkCreateSampler(s_dev, &ci, NULL, &s_samplers[s_nsamplers].s) != VK_SUCCESS)
@@ -1724,6 +1726,14 @@ static void bind_stage(const uint32_t *regs, int i, float scale[2], VkDescriptor
     addr = regs[base + 2];
     filter = regs[base + 5];
     key = (addr & 0xF0F);
+    if ((addr & 0xF) == 4 || ((addr >> 8) & 0xF) == 4) {
+        /* CLAMP_TO_BORDER: SET_TEXTURE_BORDER_COLOR (A8R8G8B8) as the nearest
+         * fixed Vulkan border. Conker's projected shadow maps use white:
+         * outside a map nothing is darkened. */
+        uint32_t bc = regs[base + 9];
+        if ((bc & 0x808080u) == 0x808080u) key |= 0x2000;      /* opaque white */
+        else if (bc >> 24 >= 0x80) key |= 0x1000;              /* opaque black */
+    }
     minf = (filter >> 16) & 0xFF;
     if (((filter >> 24) & 0xF) == 1) key |= 0x10000;
     if (minf == 1) key |= 0x20000;
