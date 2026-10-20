@@ -243,9 +243,21 @@ int nv2a_gl_vsh_program(const uint32_t (*prog)[4], uint32_t slots,
  * i + 0.5: an edge snapped to 0.5 still missed real row/column 0. u_surf.w =
  * 0.5 - 0.5/k moves positions so that real centre lands on i + 0.5 (0 at
  * k = 1). */
+/* The constant shift misses edges once k is not 1 (nfsu2-sw de0f62f, ported
+ * from the Vulkan form below): each position moves by the smallest d that
+ * puts it where a title edge there would put it, p - d in (g - h, g + h],
+ * h = 0.5/k = 0.5 - u_surf.w. With the constant shift the frame's copies lost
+ * their last column/row and Conker's glow pass added a bright band along the
+ * right and bottom edges at every scale above 1x. */
 #define NV2A_SNAP_GLSL \
     "vec2 nv2a_snap(vec2 sw, float w) {\n" \
-    "    return w > 0.0 ? (trunc(sw / w * 16.0) / 16.0 - u_surf.w) * w : sw;\n" \
+    "    if (w <= 0.0) return sw;\n" \
+    "    vec2 h = vec2(0.5 - u_surf.w);\n" \
+    "    vec2 p = trunc(sw / w * 16.0) / 16.0;\n" \
+    "    vec2 f = p - floor(p);\n" \
+    "    vec2 c = f - vec2(greaterThan(f, vec2(0.5)));\n" \
+    "    vec2 d = clamp(vec2(0.0), c - h, c + h - 1.0 / 64.0);\n" \
+    "    return (p - d) * w;\n" \
     "}\n"
 /* Vulkan: the scale may differ per axis (RECOMP_GL_SCALE_X), so y has its
  * own offset, u_snap_y. */

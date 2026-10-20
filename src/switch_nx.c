@@ -1071,14 +1071,14 @@ static void clk_hook(AppletHookType hook, void *param)
  *
  * The picture follows the mode too, from sdmc:/switch/clx/clx_options.txt
  * (KEY=VALUE, all optional):
- *   scale_docked=200     render scale in % (640x480 x2 = 1280x960 for 1080p)
- *   scale_handheld=200   (x2, scaled down to the 720-line panel: sharper than x1.5)
+ *   scale_docked=225     render scale in % (640x480 x2.25 = 1440x1080, the 1080p TV)
+ *   scale_handheld=150   (x1.5 = 960x720, the 720-line handheld panel)
  *   aniso=16             anisotropic filtering 1/2/4/8/16
  *   fxaa=1               FXAA on the presented frame
  * RECOMP_GL_SCALE in clx_env.txt, when set, overrides both scales. */
 #define CLX_OPTIONS_FILE "sdmc:/switch/clx/clx_options.txt"
 static int s_dock_only;                    /* clocks set while docked only */
-static int s_scale_docked = 200, s_scale_handheld = 200, s_scale_env;
+static int s_scale_docked = 225, s_scale_handheld = 150, s_scale_env;
 #ifdef NFSU2_VULKAN
 extern volatile int nv2a_vk_scale_pct, nv2a_vk_fxaa, nv2a_vk_aniso;
 #endif
@@ -1097,8 +1097,8 @@ static void options_load(void)
         }
         fclose(f);
     }
-    if (s_scale_docked < 50 || s_scale_docked > 400) s_scale_docked = 200;
-    if (s_scale_handheld < 50 || s_scale_handheld > 400) s_scale_handheld = 200;
+    if (s_scale_docked < 50 || s_scale_docked > 400) s_scale_docked = 225;
+    if (s_scale_handheld < 50 || s_scale_handheld > 400) s_scale_handheld = 150;
     if (aniso < 1) aniso = 1;
     if (aniso > 16) aniso = 16;
     s_scale_env = getenv("RECOMP_GL_SCALE") && *getenv("RECOMP_GL_SCALE");
@@ -1128,6 +1128,17 @@ static void mode_apply(void)
 #ifdef NFSU2_VULKAN
     if (!s_scale_env)
         nv2a_vk_scale_pct = docked ? s_scale_docked : s_scale_handheld;
+#else
+    /* GL reads its scale once, from RECOMP_GL_SCALE, when the renderer starts
+     * (after this first call): hand it this mode's. It cannot rescale later,
+     * so a dock/undock keeps the boot mode's scale until the next start.
+     * Before 2026-10-21 GL ignored clx_options.txt and drew at 1x. */
+    if (!s_scale_env) {
+        char k[16];
+        snprintf(k, sizeof k, "%.2f", (docked ? s_scale_docked : s_scale_handheld) / 100.0);
+        setenv("RECOMP_GL_SCALE", k, 1);
+        s_scale_env = 1;
+    }
 #endif
     printf("[mode] %s: render scale %d%%%s\n", docked ? "docked" : "handheld",
            docked ? s_scale_docked : s_scale_handheld,

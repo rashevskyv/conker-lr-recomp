@@ -1,4 +1,4 @@
-scale_docked=200
-scale_handheld=200
+scale_docked=225
+scale_handheld=150
 aniso=16
 fxaa=1
