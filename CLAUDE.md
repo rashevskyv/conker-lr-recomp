@@ -11,7 +11,7 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-20; GL f522fd20 / Vulkan 892fb3e8 with the shadow fix, clean exit, warm shader caches, 200% handheld; a waiting job pushes them when the console's FTP is up):**
+> **For the user, next console run (2026-10-20; GL 64a93e89 / Vulkan 892fb3e8 with the shadow fix, clean exit, warm shader caches, 200% handheld; a waiting job pushes them when the console's FTP is up):**
 > 1. Launch `clx-vulkan.nro` from hbmenu with title takeover (hold R on a game); it is the fast build (Vulkan, threaded).
 > 2. Title menu: A on Game 1, A on Play (cutscenes skip by themselves), walk outdoors with the left stick ~2 min, then HOME -> close.
 > 3. Then the same with `clx.nro` (OpenGL) for comparison.
