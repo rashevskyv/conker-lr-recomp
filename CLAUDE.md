@@ -11,7 +11,7 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-20; GL 64a93e89 / Vulkan 892fb3e8 with the shadow fix, clean exit, warm shader caches, 200% handheld; a waiting job pushes them when the console's FTP is up):**
+> **For the user, next console run (2026-10-20; GL 82a7bcaa / Vulkan ea7fad67 with the shadow fix, clean exit, warm shader caches, native-panel scale (GL now honours it); a waiting job pushes them when the console's FTP is up):**
 > 1. Launch `clx-vulkan.nro` from hbmenu with title takeover (hold R on a game); it is the fast build (Vulkan, threaded).
 > 2. Title menu: A on Game 1, A on Play (cutscenes skip by themselves), walk outdoors with the left stick ~2 min, then HOME -> close.
 > 3. Then the same with `clx.nro` (OpenGL) for comparison.
@@ -480,10 +480,17 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
   - The dark stripes in the user's console screenshot
     (`E:\conker-data\screenshots\xbox-console-shadow-stripes.jpg`) are the border-colour bug
     below; that build predates the fix.
-  - Picture: handheld default render scale now 200% (1280x960 scaled down to 720 lines;
-    `scale_handheld` in `clx_options.txt` overrides). The console had its own
-    `clx_options.txt` (52 bytes, likely handheld 150): the push keeps it as
-    `clx_options.txt.bak` and puts `switch/clx_options.txt` (200/200).
+  - Picture (2026-10-21): the user wants the native panel resolution, so the defaults are
+    handheld 150% (960x720) and docked 225% (1440x1080); the console's `clx_options.txt`
+    (written by the main session with those values) is never overwritten by a push.
+    **The GL build had ignored `clx_options.txt` and drawn at 1x (640x480)**: only Vulkan read
+    the scale. `mode_apply` now hands the boot mode's scale to `RECOMP_GL_SCALE` ("2.25";
+    GL keeps fractions: Eden docked log `[GL] rendering at 2.25x`, frames 1440x1080). GL cannot
+    rescale later, so docking/undocking keeps the boot scale until the next start.
+  - With any GL scale above 1x a bright band showed along the right and bottom edges: the
+    constant-shift pixel snap dropped the last column/row of the frame's copies and the glow
+    pass added stale pixels back. GL now uses nfsu2-sw de0f62f's per-edge snap (as Vulkan);
+    Linux frames at 1.5x and 2.25x match 1x.
   - Exit checked in Eden with `CLX_EXIT_AFTER=60` (test switch: `exit(0)` from a side thread,
     the route the title's own exit takes): `[switch] exit`, then Eden's log shows the applet
     closing and `ExitProcess: Process 81 exiting`, no abort. The title's dashupdate launch did
