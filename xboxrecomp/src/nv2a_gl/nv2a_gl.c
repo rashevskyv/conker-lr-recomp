@@ -1168,10 +1168,14 @@ static void prog_cache_prewarm(void)
     const char *path = prog_cache_path();
     struct timespec t0, t1;
     ProgRec rec;
-    unsigned n = 0, bad = 0;
+    unsigned n = 0, bad = 0, whole = 0;
+    long size;
     FILE *f;
     if (!path || !(f = fopen(path, "rb")))
         return;
+    fseek(f, 0, SEEK_END);
+    size = ftell(f);
+    fseek(f, 0, SEEK_SET);
     clock_gettime(CLOCK_MONOTONIC, &t0);
     s_prewarming = 1;
     while (fread(&rec, sizeof rec, 1, f) == 1) {
@@ -1180,6 +1184,7 @@ static void prog_cache_prewarm(void)
             bad++;
             break;
         }
+        whole++;
         memset(&bb, 0, sizeof bb);
         bb.xform = rec.xform;
         bb.vp_program = (const uint32_t (*)[4])rec.prog;
@@ -1191,8 +1196,25 @@ static void prog_cache_prewarm(void)
     }
     s_prewarming = 0;
     fclose(f);
-    if (bad && !n)                      /* an older format: start the file over */
+    if (!whole && size > 0) {           /* an older format: start the file over */
         remove(path);
+    } else if (size != (long)(whole * sizeof rec)) {
+        /* A record cut short (the process ended mid-write) or garbage after
+         * the good ones: every later append would land out of step and be
+         * lost. Keep the whole records only. */
+        size_t keep = (size_t)whole * sizeof rec;
+        char *buf = (char *)malloc(keep ? keep : 1);
+        if (buf && (f = fopen(path, "rb"))) {
+            size_t got = fread(buf, 1, keep, f);
+            fclose(f);
+            if (got == keep && (f = fopen(path, "wb"))) {
+                fwrite(buf, 1, keep, f);
+                fclose(f);
+                fprintf(stderr, "  [GL] %s cut back to its %u whole records\n", path, whole);
+            }
+        }
+        free(buf);
+    }
     clock_gettime(CLOCK_MONOTONIC, &t1);
     fprintf(stderr, "  [GL] %u shader programs precompiled from %s in %.0f ms%s\n", n, path,
             (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6,

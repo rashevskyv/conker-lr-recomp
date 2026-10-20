@@ -1,0 +1,4 @@
+scale_docked=200
+scale_handheld=200
+aniso=16
+fxaa=1

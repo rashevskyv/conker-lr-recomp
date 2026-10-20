@@ -829,6 +829,10 @@ static void prof_flush(void)
     s_prof_n = 0;
 }
 
+static volatile int s_prof_quit;   /* switch_exit_now: stop sampling */
+static Thread s_prof_t;
+static int s_prof_up;
+
 static void prof_thread(void *arg)
 {
     enum { MAXT = 64 };
@@ -838,7 +842,7 @@ static void prof_thread(void *arg)
     u64 t_list = 0, t_flush = armGetSystemTick(), freq = armGetSystemTickFreq();
     (void)arg;
     remove(NFSU2_SWITCH_DIR "/prof" CLX_RUN_TAG ".bin");
-    for (;;) {
+    while (!s_prof_quit) {
         u64 now;
         svcSleepThread(1000000ull);
         now = armGetSystemTick();
@@ -916,7 +920,6 @@ static void prof_thread(void *arg)
 
 static void prof_start(void)
 {
-    static Thread t;
     const char *e = getenv("RECOMP_NX_PROFILE");
     if (!e || (*e != '1' && *e != '2'))
         return;
@@ -926,13 +929,14 @@ static void prof_start(void)
     if ((e = getenv("RECOMP_NX_PROFILE_AFTER")) && atoi(e) > 0)
         s_prof_after = (u64)atoi(e) * armGetSystemTickFreq();
     /* 0x2A: above every game and host thread, so it runs on time. */
-    if (R_FAILED(threadCreate(&t, prof_thread, NULL, NULL, 0x4000, 0x2A, -2))
-        || R_FAILED(threadStart(&t))) {
+    if (R_FAILED(threadCreate(&s_prof_t, prof_thread, NULL, NULL, 0x4000, 0x2A, -2))
+        || R_FAILED(threadStart(&s_prof_t))) {
         fprintf(stderr, "[prof] could not start the profiler thread\n");
         return;
     }
     fprintf(stderr, "[prof] sampling busy threads at 1 kHz into prof.bin (NRO base %p)\n",
             (void *)&_start);
+    s_prof_up = 1;
 }
 
 /* ── Clocks ───────────────────────────────────────────────────────
@@ -1068,13 +1072,13 @@ static void clk_hook(AppletHookType hook, void *param)
  * The picture follows the mode too, from sdmc:/switch/clx/clx_options.txt
  * (KEY=VALUE, all optional):
  *   scale_docked=200     render scale in % (640x480 x2 = 1280x960 for 1080p)
- *   scale_handheld=150   (x1.5 = 720 lines, the handheld panel)
+ *   scale_handheld=200   (x2, scaled down to the 720-line panel: sharper than x1.5)
  *   aniso=16             anisotropic filtering 1/2/4/8/16
  *   fxaa=1               FXAA on the presented frame
  * RECOMP_GL_SCALE in clx_env.txt, when set, overrides both scales. */
 #define CLX_OPTIONS_FILE "sdmc:/switch/clx/clx_options.txt"
 static int s_dock_only;                    /* clocks set while docked only */
-static int s_scale_docked = 200, s_scale_handheld = 150, s_scale_env;
+static int s_scale_docked = 200, s_scale_handheld = 200, s_scale_env;
 #ifdef NFSU2_VULKAN
 extern volatile int nv2a_vk_scale_pct, nv2a_vk_fxaa, nv2a_vk_aniso;
 #endif
@@ -1094,7 +1098,7 @@ static void options_load(void)
         fclose(f);
     }
     if (s_scale_docked < 50 || s_scale_docked > 400) s_scale_docked = 200;
-    if (s_scale_handheld < 50 || s_scale_handheld > 400) s_scale_handheld = 150;
+    if (s_scale_handheld < 50 || s_scale_handheld > 400) s_scale_handheld = 200;
     if (aniso < 1) aniso = 1;
     if (aniso > 16) aniso = 16;
     s_scale_env = getenv("RECOMP_GL_SCALE") && *getenv("RECOMP_GL_SCALE");
@@ -1285,10 +1289,27 @@ void __appExit(void);                       /* libnx: closes its services */
 
 static void switch_exit_now(void)
 {
+    int i;
+    Handle h, self = threadGetCurHandle();
+    uintptr_t entry;
+
     switch_saltynx_stop();
     clk_restore();
     printf("[switch] exit\n");
-    log_flush(1);
+    log_flush(1);               /* before any thread is paused: it may hold the log lock */
+    /* The profiler pauses and resumes threads itself: stop it first. */
+    if (s_prof_up) {
+        s_prof_quit = 1;
+        threadWaitForExit(&s_prof_t);
+        s_prof_up = 0;
+    }
+    /* Then every other thread of ours: closing hid under the USB pad thread
+     * aborted the process in _hidGetNpadInternalState (console 2026-10-20,
+     * Atmosphere report 1792512449, after the title asked to launch
+     * dashupdate.xbe). */
+    for (i = 0; xbox_nx_thread_at(i, &h, &entry); i++)
+        if (h != self)
+            svcSetThreadActivity(h, ThreadActivity_Paused);
     __appExit();
     svcExitProcess();
 }
