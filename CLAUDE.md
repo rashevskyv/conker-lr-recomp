@@ -11,11 +11,11 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-21; hbmenu shows version `0.80.567b09-vk` for `clx-vulkan.nro` (sha1 367d5db3) and `0.80.567b090` for `clx.nro` (54633c2d); both read back from the console and SHA-1 checked; one frame less input lag, decals with polygon offset, cutscenes play):**
+> **For the user, next console run (2026-10-21; hbmenu shows `0.83.86f45d-vk` for `clx-vulkan.nro` (sha1 b918100a) and `0.83.86f45d0` for `clx.nro` (e3e99496); pushed with switch/push_verified.sh; 4:3 picture with side bars, camera up/down x2, BACK switched off):**
 > 1. Launch `clx-vulkan.nro` from hbmenu with title takeover (hold R on a game). Check the version in hbmenu.
-> 2. The boot movie and cutscenes now play; + (or A / L) skips one. Title menu: A on Game 1, A on Play, walk in the first field ~2 min (the mud by the path: footprints), move the camera, then HOME -> close.
-> 3. Read the yellow FPS digits top-left (the small grey number under them is the build: 80).
-> 4. Then the same with `clx.nro` (OpenGL) for comparison.
+> 2. The picture is now 4:3 with black side bars (Conker has no 16:9 mode; the old full screen was a stretch). `RECOMP_WIDESCREEN=1` in clx_env.txt brings the stretch back.
+> 3. In the field: the right stick up/down turns the camera about as fast as left/right (`CLX_CAM_PITCH=1` = the game's own speed). The - (BACK) button does nothing now.
+> 4. Read the yellow FPS digits top-left (the small grey number under them is the build: 83).
 > 5. Say "runs done": logs `clx_log_vk.txt` / `clx_log.txt` and `prof_vk.bin` / `prof.bin` are fetched over FTP.
 
 - Base: a copy of `antoxa2584x/flatout2-sw` @ 375edee (newest toolkit and game
@@ -587,6 +587,41 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 - **Cutscenes play by default (2026-10-21).** `clx_env.txt`: `CLX_SKIP_INTRO=0` (BootIntro.xmv
   plays; A or START is the title's own skip), `CLX_SKIP_CUTSCENES=press` (+, A or L skips a
   cutscene, also on the first viewing).
+- **Console run 6: 0.80, 2026-10-21** (`clx_log_vk_080.txt`, `vk080.txt`). User: no lag, steady
+  30 fps. `[lat]`: pad change -> next frame decoded ~55 ms, GPU done ~95 ms (about 3 frames at
+  30 fps). Prewarm at boot: 261 programs, 166 pipelines in 1.57 s (driver cache 4.5 MB). The run
+  still compiled ~110 programs (261 -> 338): cutscenes and the boot movie now play, plus the
+  pause menu at 77-82 s (3 and 6 programs: 270 and 646 ms frames). They are new programs, not
+  rebuilt ones; the console's cache keeps them for the next boot (vkprog 611 -> 887 KB). The
+  warm cache in `/root/clx/warm-vk/cache` is the console's again. A background prewarm would
+  not help programs never seen before.
+- **Widescreen: Conker has no 16:9 mode (2026-10-21).** XGetVideoFlags (0x0042E5A9, XC_VIDEO
+  >> 16 & 0x5F) has three callers; they test 0x08 (480p: D3D progressive flag at 0x002A6DDB,
+  byte 0x007F9ED0) and 0x40 (PAL 60 Hz constant at 0x002A7B0F), never 0x01 (widescreen). Linux
+  frames of the title scene with `RECOMP_WIDESCREEN=1` and `=0` have the same projection. The
+  "16:9"/"4:3" strings in Menus text belong to the multiplayer setup; the single-player Options
+  page has only Vibration and Invert Aim. The toolkit's 16:9 default stretched the picture by
+  4/3; `main.c` now sets `RECOMP_WIDESCREEN=0` (4:3 with side bars; `=1` stretches). Also fixed
+  (generic): `ExQueryNonVolatileSetting` index 0xFF (XC_MAX_OS) / 0xFFFF (XC_MAX_ALL) answer the
+  EEPROM layout (`xbox_eeprom.h`, `test_eeprom_user.py`); other code (the Xbox Live library)
+  reads those, about once a frame.
+- **Camera up/down speed (2026-10-21).** 0x002F99A0 (ecx = camera, eax = input block) turns the
+  right stick into rates. Settings at [camera]: +0 pitch speed (50.29 in the first field;
+  x1.25 in the code), +4 yaw speed (120), +0x18/+0x1C pitch limits (-45/55). Pitch input is
+  stick / 63, yaw input stick x 1.25 / 63 clamped to 0.9: up/down at about half the left/right
+  speed (the title's tuning). Wrapper scales +0 for the call only: `CLX_CAM_PITCH` (Switch
+  default 2; 1 = original). Found: right-stick reads by gdb watchpoints (0x0004D470 copies
+  the pad to the block 0x00763260: right X at +0x14, right Y negated at +0x18), heap snapshots
+  while the stick was held (pitch at camera+0x8C ran to -45), a write watchpoint, the
+  disassembly. The x2 effect is from the code (the rate is linear in +0), not measured; the
+  camera object's heap address changes per run (find the settings by their values). Needs a
+  lift-only regen (new `_gen` name); recomp_funcs.h changes, so every chunk rebuilds.
+- **BACK opened the Xbox Live sign-up (2026-10-21).** The UI word 0x00776238 (built by
+  0x001FAB90) maps A 0x10, B 0x20 (cancel), X 0x1000, Y 0x2000, triggers 0x4000/0x8000,
+  white/black 0x10000/0x20000; START and BACK are not in it, and no read of the copied pressed
+  word tests BACK. Toolkit `RECOMP_PAD_MASK` (digital buttons the title never sees); `main.c`
+  sets 0x20 on Switch. `RECOMP_PAD_MASK=0` gives BACK back.
+- Pad script: `rsl rsr rsu rsd` hold the right stick (`usb_gamepad.c`).
 - **NRO version from git (2026-10-21).** `CMakeLists.txt` sets the NACP version to
   `0.<commit count>.<sha7>` (GL) and `0.<count>.<sha6>-vk` (Vulkan; nacptool keeps 15 bytes);
   the Vulkan NACP name ends in ", Vulkan". `switch_nx.c` logs `[switch] clx <version>, built
