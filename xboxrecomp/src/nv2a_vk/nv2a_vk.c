@@ -4598,6 +4598,115 @@ static VkPipeline pp_pipe(VkFormat fmt)
     return pipe;
 }
 
+/* RECOMP_FPS_OSD=1, as nv2a_gl.c's osd_fps: presented frames per second
+ * as seven-segment digits top-left (vkCmdClearAttachments rectangles inside
+ * the present pass, so FXAA must be on), "[fps1] N" in the log every second,
+ * and RECOMP_OSD_TAG's digits small in grey under them. */
+static void osd_rects(VkClearRect *r, uint32_t *n, uint32_t max, const char *str,
+                      int x0, int top, int u, int H)
+{
+    static const unsigned char seg[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66,
+                                           0x6D, 0x7D, 0x07, 0x7F, 0x6F };
+    int dw = 4 * u, dh = 7 * u, i = 0;
+    const char *c;
+    /* (x, y, w, h) with y up from the bottom, as the GL version */
+#define OSD_RECT(RX, RY, RW, RH) do { if (*n < max) { \
+        r[*n].rect.offset.x = (RX); r[*n].rect.offset.y = H - ((RY) + (RH)); \
+        r[*n].rect.extent.width = (uint32_t)(RW); r[*n].rect.extent.height = (uint32_t)(RH); \
+        r[*n].baseArrayLayer = 0; r[*n].layerCount = 1; (*n)++; } } while (0)
+    for (c = str; *c; c++) {
+        unsigned m;
+        int x;
+        if (*c < '0' || *c > '9')
+            continue;
+        m = seg[*c - '0'];
+        x = x0 + i++ * (dw + 2 * u);
+        if (m & 0x01) OSD_RECT(x, top - u, dw, u);                  /* a */
+        if (m & 0x02) OSD_RECT(x + dw - u, top - dh / 2, u, dh / 2); /* b */
+        if (m & 0x04) OSD_RECT(x + dw - u, top - dh, u, dh / 2 + 1); /* c */
+        if (m & 0x08) OSD_RECT(x, top - dh, dw, u);                  /* d */
+        if (m & 0x10) OSD_RECT(x, top - dh, u, dh / 2 + 1);          /* e */
+        if (m & 0x20) OSD_RECT(x, top - dh / 2, u, dh / 2);          /* f */
+        if (m & 0x40) OSD_RECT(x, top - dh / 2 - u / 2, dw, u);      /* g */
+    }
+#undef OSD_RECT
+}
+
+static void osd_clear(VkClearRect *r, uint32_t n, float cr, float cg, float cb)
+{
+    VkClearAttachment ca = { VK_IMAGE_ASPECT_COLOR_BIT, 0 };
+    if (!n)
+        return;
+    ca.clearValue.color.float32[0] = cr;
+    ca.clearValue.color.float32[1] = cg;
+    ca.clearValue.color.float32[2] = cb;
+    ca.clearValue.color.float32[3] = 1.0f;
+    vkCmdClearAttachments(s_cb, 1, &ca, n, r);
+}
+
+/* A digit block's black background: n digits of size u, top edge `top`. */
+static void osd_back(VkClearRect *r, int n, int x0, int top, int u, int H)
+{
+    int dh = 7 * u;
+    r->rect.offset.x = x0 - u;
+    r->rect.offset.y = H - top - u;
+    r->rect.extent.width = (uint32_t)(n * (4 * u + 2 * u) + u);
+    r->rect.extent.height = (uint32_t)(dh + 2 * u);
+    r->baseArrayLayer = 0;
+    r->layerCount = 1;
+}
+
+static int digits_in(const char *s)
+{
+    int n = 0;
+    for (; *s; s++)
+        n += *s >= '0' && *s <= '9';
+    return n;
+}
+
+static void osd_fps(VkExtent2D ext)
+{
+    static int on = -1;
+    static unsigned shown, frames;
+    static uint64_t t0;
+    static const char *tag;
+    VkClearRect back[2], fg[64], tg[96];
+    uint32_t nb = 0, nf = 0, nt = 0;
+    uint64_t now = hz_now();
+    int H = (int)ext.height, u, ut;
+    char buf[12];
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_FPS_OSD");
+        on = e && *e == '1';
+        tag = getenv("RECOMP_OSD_TAG");
+        if (tag && !digits_in(tag))
+            tag = NULL;
+        t0 = now;
+    }
+    if (!on)
+        return;
+    frames++;
+    if (now - t0 >= 1000000000ull) {
+        shown = (unsigned)(frames * 1e9 / (double)(now - t0) + 0.5);
+        fprintf(stderr, "[fps1] %u\n", shown);
+        frames = 0;
+        t0 = now;
+    }
+    u = H / 180 > 2 ? H / 180 : 2;
+    ut = u / 2 > 1 ? u / 2 : 1;
+    snprintf(buf, sizeof buf, "%u", shown);
+    osd_back(&back[nb++], digits_in(buf), 3 * u, H - 3 * u, u, H);
+    osd_rects(fg, &nf, 64, buf, 3 * u, H - 3 * u, u, H);
+    if (tag) {
+        osd_back(&back[nb++], digits_in(tag), 3 * u, H - 13 * u, ut, H);
+        osd_rects(tg, &nt, 96, tag, 3 * u, H - 13 * u, ut, H);
+    }
+    osd_clear(back, nb, 0, 0, 0);
+    osd_clear(fg, nf, 1, 1, 0);
+    osd_clear(tg, nt, 0.6f, 0.6f, 0.6f);
+}
+
 /* Surface s, FXAA'd and scaled into the rectangle (dx, dy, dw, dh) of dst
  * (cleared to black around it), left in layout `final`. Recorded outside
  * rendering; 0 = not recorded (use the blit). */
@@ -4655,6 +4764,8 @@ static int present_fxaa(VkSurf *s, VkImage dst, VkImageView dview, VkFormat fmt,
     pc[4] = 1.0f / (float)s->pw; pc[5] = 1.0f / (float)s->ph; pc[6] = pc[7] = 0.0f;
     vkCmdPushConstants(s_cb, s_pp_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, pc);
     vkCmdDraw(s_cb, 3, 1, 0, 0);
+    if (final == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
+        osd_fps(ext);                   /* the swapchain only, not dumps */
     p_end_rendering(s_cb);
     b.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     b.dstAccessMask = final == VK_IMAGE_LAYOUT_GENERAL ? VK_ACCESS_MEMORY_READ_BIT : 0;
@@ -5440,6 +5551,24 @@ static size_t q_write_state(uint8_t *rec, uint32_t type, uint32_t nprog, uint32_
     return at;
 }
 
+/* The converted attributes of b->attrs into a record, in the same [v][a][c]
+ * layout: only the rows vk_draw_raw reads (attr_present & ~attr_direct).
+ * Copying the whole array cost 256 bytes a vertex; on the Switch that was
+ * 46% of the executor in Conker's field (prof_vk.bin, 2026-10-21). */
+static void q_copy_conv(uint8_t *dst, const Nv2aRawBatch *b, uint16_t conv)
+{
+    float *o = (float *)dst;
+    uint32_t slot[NV2A_RAW_ATTRS], np = 0, a, v, i;
+    for (a = 0; a < NV2A_RAW_ATTRS; a++)
+        if (conv & (1u << a))
+            slot[np++] = a;
+    for (v = 0; v < b->vertex_count; v++)
+        for (i = 0; i < np; i++) {
+            size_t k = ((size_t)v * NV2A_RAW_ATTRS + slot[i]) * 4;
+            memcpy(o + k, b->attrs + k, 16);
+        }
+}
+
 static void q_draw(const Nv2aRawBatch *b)
 {
     VRun run[NV2A_RAW_ATTRS];
@@ -5503,7 +5632,7 @@ static void q_draw(const Nv2aRawBatch *b)
                 (runs_at[of_run[a]] + (size_t)(b->direct[a].ptr - run[of_run[a]].lo));
     }
     if (conv)
-        memcpy(rec + attrs_at, b->attrs, (size_t)b->vertex_count * NV2A_RAW_ATTRS * 16);
+        q_copy_conv(rec + attrs_at, b, conv);
     qb->attrs = (const float *)(uintptr_t)attrs_at;
     memcpy(rec + idx_at, b->indices, (size_t)b->index_count * 4);
     qb->indices = (const uint32_t *)(uintptr_t)idx_at;
@@ -5666,7 +5795,10 @@ static const Nv2aBackend s_backend_q = {
     NULL,
     q_flip,
     q_draw,
-    NV2A_BACKEND_RAW_DIRECT,
+    /* RAW_CMP as the direct back end: the recording thread runs the same
+     * vk_draw_raw, which unpacks CMP normals itself. Without it every
+     * batch with CMP normals was converted on the executor (fetch_attr). */
+    NV2A_BACKEND_RAW_DIRECT | NV2A_BACKEND_RAW_CMP,
 };
 
 static void vk_draw(const Nv2aSurface *s, const Nv2aBatch *b)

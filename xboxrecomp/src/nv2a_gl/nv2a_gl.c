@@ -2119,6 +2119,8 @@ static void gl_draw_raw(const Nv2aRawBatch *b)
                     fprintf(stderr, "\n");
                 }
             }
+            /* Queued batches carry only the converted rows (q_copy_conv):
+             * a row of an absent attribute prints garbage here. */
             if (b->attrs && !(b->attr_direct & 0x0209)) {
                 uint32_t v;
                 for (v = 0; v < b->vertex_count && v < 4; v++) {
@@ -2676,6 +2678,23 @@ static size_t q_write_state(uint8_t *rec, uint32_t type, uint32_t nreg,
     return at;
 }
 
+/* The converted attributes of b->attrs into a record, in the same [v][a][c]
+ * layout: only the rows upload_vertices reads (attr_present & ~attr_direct),
+ * not 256 bytes a vertex (as nv2a_vk.c). */
+static void q_copy_conv(uint8_t *dst, const Nv2aRawBatch *b, uint16_t conv)
+{
+    float *o = (float *)dst;
+    uint32_t slot[NV2A_RAW_ATTRS], np = 0, a, v, i;
+    for (a = 0; a < NV2A_RAW_ATTRS; a++)
+        if (conv & (1u << a))
+            slot[np++] = a;
+    for (v = 0; v < b->vertex_count; v++)
+        for (i = 0; i < np; i++) {
+            size_t k = ((size_t)v * NV2A_RAW_ATTRS + slot[i]) * 4;
+            memcpy(o + k, b->attrs + k, 16);
+        }
+}
+
 static void q_draw(const Nv2aRawBatch *b)
 {
     VRun run[NV2A_RAW_ATTRS];
@@ -2732,7 +2751,7 @@ static void q_draw(const Nv2aRawBatch *b)
             qb->direct[a].ptr = (const uint8_t *)(uintptr_t)
                 (runs_at[of_run[a]] + (size_t)(b->direct[a].ptr - run[of_run[a]].lo));
     if (conv)
-        memcpy(rec + attrs_at, b->attrs, (size_t)b->vertex_count * NV2A_RAW_ATTRS * 16);
+        q_copy_conv(rec + attrs_at, b, conv);
     qb->attrs = (const float *)(uintptr_t)attrs_at;
     memcpy(rec + idx_at, b->indices, (size_t)b->index_count * 4);
     qb->indices = (const uint32_t *)(uintptr_t)idx_at;
