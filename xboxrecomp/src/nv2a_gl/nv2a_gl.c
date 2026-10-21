@@ -97,23 +97,60 @@ static uint64_t hz_now(void)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
-/* RECOMP_FPS_OSD=1: presented frames per second, drawn top-left as
- * seven-segment digits (scissored clears: no font, no shader) and logged
- * once a second as "[fps1] N". */
-static void osd_fps(int ww, int wh)
+/* Seven-segment digits as scissored clears (no font, no shader), top edge
+ * at top, colour (r,g,b); characters other than digits are skipped. */
+static void osd_digits(const char *str, int x0, int top, int u, float r, float g, float b)
 {
     static const unsigned char seg[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66,
                                            0x6D, 0x7D, 0x07, 0x7F, 0x6F };
+    int dw = 4 * u, dh = 7 * u, n = 0, i;
+    const char *c;
+
+    for (c = str; *c; c++)
+        n += *c >= '0' && *c <= '9';
+    if (!n)
+        return;
+    glClearColor(0, 0, 0, 1);
+    glScissor(x0 - u, top - dh - u, n * (dw + 2 * u) + u, dh + 2 * u);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glClearColor(r, g, b, 1);
+#define OSD_RECT(x, y, w, h) (glScissor((x), (y), (w), (h)), glClear(GL_COLOR_BUFFER_BIT))
+    for (c = str, i = 0; *c; c++) {
+        unsigned m;
+        int x;
+        if (*c < '0' || *c > '9')
+            continue;
+        m = seg[*c - '0'];
+        x = x0 + i++ * (dw + 2 * u);
+        if (m & 0x01) OSD_RECT(x, top - u, dw, u);                  /* a */
+        if (m & 0x02) OSD_RECT(x + dw - u, top - dh / 2, u, dh / 2); /* b */
+        if (m & 0x04) OSD_RECT(x + dw - u, top - dh, u, dh / 2 + 1); /* c */
+        if (m & 0x08) OSD_RECT(x, top - dh, dw, u);                  /* d */
+        if (m & 0x10) OSD_RECT(x, top - dh, u, dh / 2 + 1);          /* e */
+        if (m & 0x20) OSD_RECT(x, top - dh / 2, u, dh / 2);          /* f */
+        if (m & 0x40) OSD_RECT(x, top - dh / 2 - u / 2, dw, u);      /* g */
+    }
+#undef OSD_RECT
+}
+
+/* RECOMP_FPS_OSD=1: presented frames per second, drawn top-left as
+ * seven-segment digits and logged once a second as "[fps1] N".
+ * RECOMP_OSD_TAG: its digits drawn small in grey under them (a port's build
+ * number, so a photo of the screen says which build ran). */
+static void osd_fps(int ww, int wh)
+{
     static int on = -1;
     static unsigned shown, frames;
     static uint64_t t0;
+    static const char *tag;
     uint64_t now = hz_now();
     char buf[12];
-    int u, dw, dh, x0, top, n, i;
+    int u;
 
     if (on < 0) {
         const char *e = getenv("RECOMP_FPS_OSD");
         on = e && *e == '1';
+        tag = getenv("RECOMP_OSD_TAG");
         t0 = now;
     }
     if (!on)
@@ -125,30 +162,13 @@ static void osd_fps(int ww, int wh)
         frames = 0;
         t0 = now;
     }
+    (void)ww;
     u = wh / 180 > 2 ? wh / 180 : 2;        /* segment thickness */
-    dw = 4 * u;
-    dh = 7 * u;
-    x0 = 3 * u;
-    top = wh - 3 * u;
-    n = snprintf(buf, sizeof buf, "%u", shown);
     glEnable(GL_SCISSOR_TEST);
-    glClearColor(0, 0, 0, 1);
-    glScissor(x0 - u, top - dh - u, n * (dw + 2 * u) + u, dh + 2 * u);
-    glClear(GL_COLOR_BUFFER_BIT);
-    glClearColor(1, 1, 0, 1);
-#define OSD_RECT(x, y, w, h) (glScissor((x), (y), (w), (h)), glClear(GL_COLOR_BUFFER_BIT))
-    for (i = 0; i < n; i++) {
-        unsigned m = seg[buf[i] - '0'];
-        int x = x0 + i * (dw + 2 * u);
-        if (m & 0x01) OSD_RECT(x, top - u, dw, u);                  /* a */
-        if (m & 0x02) OSD_RECT(x + dw - u, top - dh / 2, u, dh / 2); /* b */
-        if (m & 0x04) OSD_RECT(x + dw - u, top - dh, u, dh / 2 + 1); /* c */
-        if (m & 0x08) OSD_RECT(x, top - dh, dw, u);                  /* d */
-        if (m & 0x10) OSD_RECT(x, top - dh, u, dh / 2 + 1);          /* e */
-        if (m & 0x20) OSD_RECT(x, top - dh / 2, u, dh / 2);          /* f */
-        if (m & 0x40) OSD_RECT(x, top - dh / 2 - u / 2, dw, u);      /* g */
-    }
-#undef OSD_RECT
+    snprintf(buf, sizeof buf, "%u", shown);
+    osd_digits(buf, 3 * u, wh - 3 * u, u, 1, 1, 0);
+    if (tag)
+        osd_digits(tag, 3 * u, wh - 13 * u, u / 2 > 1 ? u / 2 : 1, 0.6f, 0.6f, 0.6f);
     glClearColor(0, 0, 0, 1);
     glDisable(GL_SCISSOR_TEST);
 }

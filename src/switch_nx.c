@@ -1342,6 +1342,11 @@ void switch_boot(void)
     s_nxlink = nxlinkStdio();
     if (s_nxlink < 0 && !log_open())
         fprintf(stderr, "[switch] log device unavailable\n");
+#ifdef CLX_VERSION
+    /* The NACP version (git: 0.<commit count>.<sha>), also under the FPS OSD. */
+    printf("[switch] clx " CLX_VERSION ", built " __DATE__ " " __TIME__ "\n");
+    setenv("RECOMP_OSD_TAG", CLX_BUILD_NO, 0);
+#endif
     load_env();
     s_log_sync = getenv("NFSU2_LOG_SYNC") && strcmp(getenv("NFSU2_LOG_SYNC"), "1") == 0;
     {
