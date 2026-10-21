@@ -11,12 +11,12 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-20; GL 82a7bcaa / Vulkan ea7fad67 with the shadow fix, clean exit, warm shader caches, native-panel scale (GL now honours it); a waiting job pushes them when the console's FTP is up):**
-> 1. Launch `clx-vulkan.nro` from hbmenu with title takeover (hold R on a game); it is the fast build (Vulkan, threaded).
+> **For the user, next console run (2026-10-21; hbmenu shows version `0.76.a99409-vk` for `clx-vulkan.nro` (sha1 e252c2ac) and `0.76.a994098` for `clx.nro` (4f533cf3); the executor no longer copies 256 bytes per vertex, FPS digits on Vulkan too):**
+> 1. Launch `clx-vulkan.nro` from hbmenu with title takeover (hold R on a game). Check the version in hbmenu.
 > 2. Title menu: A on Game 1, A on Play (cutscenes skip by themselves), walk outdoors with the left stick ~2 min, then HOME -> close.
-> 3. Then the same with `clx.nro` (OpenGL) for comparison.
-> 4. Report what you saw (picture right? fps on screen in GL) and say "runs done": logs `clx_log_vk.txt` / `clx_log.txt` and `prof_vk.bin` / `prof.bin` are fetched over FTP.
-> 5. If `clx-vulkan.nro` shows a black screen or closes, say so: `clx.nro` still works as before.
+> 3. Read the yellow FPS digits top-left (the small grey number under them is the build: 76).
+> 4. Then the same with `clx.nro` (OpenGL) for comparison.
+> 5. Say "runs done": logs `clx_log_vk.txt` / `clx_log.txt` and `prof_vk.bin` / `prof.bin` are fetched over FTP.
 
 - Base: a copy of `antoxa2584x/flatout2-sw` @ 375edee (newest toolkit and game
   layer). FO2's own notes: `docs/donor/flatout2-CLAUDE.md`, `docs/donor/flatout2-README.md`.
@@ -522,6 +522,41 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
   So the CPU-side numbers come from lavapipe (above); the console is the only real test.
 - Also ported: nfsu2-sw de0f62f's Vulkan pixel snap for render scale >= 2 (the Switch Vulkan
   build renders at 2x), validation clean at 2x on lavapipe.
+- **Console run 4: Vulkan NRO ea7fad67, handheld 150%, 66 s, 2026-10-21** (log
+  `E:\conker-data\hub-logs\clx_log_vk.txt`, NUL-stripped `vk.txt`; `prof_vk.bin`; report
+  `prof_vk_report.txt` from `tools/prof_report.py` with `/root/clx/elf/clx-vulkan-ea7fad67.elf`).
+  - Picture and shadows right; no FPS digits (the OSD was GL-only); ~15 fps by eye.
+  - Frames are whole vblanks: 50 ms (3) in the front end (~680 draws), 67 ms (4) in the field
+    (~750 draws), 83 ms (5) in frames that also upload a 1.3 MB texture (28 ms). Cause of the
+    period: the title flips with interval 2 and its flip waits for a vblank, so a frame takes
+    the executor's work rounded up to the next vblank (minimum 2). The work was >50 ms.
+  - Profile (whole run, % of each thread's samples): executor (`nv2a_ack_thread`) 51%
+    `memmove` -- 90% of it at `nv2a_vk.c` q_draw's `memcpy(rec + attrs_at, b->attrs, nv * 16
+    * 16)` and 9% at the vertex-run copies -- 12% `fetch_attr`, 17% waiting for the trap
+    round trip; recording thread (`q_vk_thread`) 48% idle (queue empty), 15% `vk_draw_raw`;
+    game main thread 62% in `KeWaitForSingleObject`, 3.5% `xbox_log` flushes, ~5% file I/O.
+  - Cause: the threaded back end `s_backend_q` (Switch default) lacked
+    `NV2A_BACKEND_RAW_CMP`, so batches with CMP normals were converted on the executor and the
+    whole 256-byte-per-vertex attribute array was copied into the queue. Fixed: RAW_CMP on
+    `s_backend_q` (the recording thread runs the same `vk_draw_raw`), and `q_copy_conv` copies
+    only converted rows (Vulkan and GL). Linux lavapipe: executor 20.4 ms/frame (field, old)
+    -> 5-6.6 ms/frame (title, new; host loaded by another job, the field not reached, so the
+    scenes differ). Console numbers still to measure.
+  - `[VK] rendering at 1 x 1` at 0.43 s is the start value; the boot mode's 1.5x applies at the
+    first flip (`rendering at 1.5 x 1.5` at 5.7 s). Not a bug.
+  - Heap 582 -> 658 MB while the field loads, then flat (659 MB at 60 s); "free in the arena"
+    is malloc's free list, not a limit. Texture pool 4 blocks of 32 MB (47 MB used).
+  - `vkpipecache.bin` (2.5 MB) is written after the prewarm and every 20 s when pipelines were
+    added (not at exit); the first boot had none, the next one loads it.
+  - FPS OSD on Vulkan now: `RECOMP_FPS_OSD=1` draws the digits with clear rectangles in the
+    FXAA present pass (so only with FXAA on) and logs `[fps1]`; `RECOMP_OSD_TAG` (the commit
+    count, set by `switch_nx.c`) is drawn small under them, on GL too.
+  - GL console run of the same day (`clx_log_gl_1021.txt`, 26 s): 20 s of prewarm (230
+    programs), then the front end at 18-20 fps.
+- **NRO version from git (2026-10-21).** `CMakeLists.txt` sets the NACP version to
+  `0.<commit count>.<sha7>` (GL) and `0.<count>.<sha6>-vk` (Vulkan; nacptool keeps 15 bytes);
+  the Vulkan NACP name ends in ", Vulkan". `switch_nx.c` logs `[switch] clx <version>, built
+  <date>` first. The define is on `switch_nx.c` only (on the target it rebuilds the lifted code).
 - **Console run 2 (icon build, 78 s, 2026-10-18):** shader cache precompiled 108 programs
   in 8.8 s at boot; the front-end bar scene still 12-15 fps for its first ~12 s: frames of
   66 ms with ~800 draws, 0 compiles; two threads at 83-87% of a core (GL thread idle 9-26%).
