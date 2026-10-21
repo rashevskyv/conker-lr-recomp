@@ -11,10 +11,10 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-21; hbmenu shows version `0.78.3df91a-vk` for `clx-vulkan.nro` (sha1 5e794988) and `0.78.3df91a2` for `clx.nro` (e7341856); the executor no longer copies 256 bytes per vertex, FPS digits on Vulkan too):**
+> **For the user, next console run (2026-10-21; hbmenu shows version `0.80.567b09-vk` for `clx-vulkan.nro` (sha1 367d5db3) and `0.80.567b090` for `clx.nro` (54633c2d); one frame less input lag, decals with polygon offset, cutscenes play):**
 > 1. Launch `clx-vulkan.nro` from hbmenu with title takeover (hold R on a game). Check the version in hbmenu.
-> 2. Title menu: A on Game 1, A on Play (cutscenes skip by themselves), walk outdoors with the left stick ~2 min, then HOME -> close.
-> 3. Read the yellow FPS digits top-left (the small grey number under them is the build: 78).
+> 2. The boot movie and cutscenes now play; + (or A / L) skips one. Title menu: A on Game 1, A on Play, walk in the first field ~2 min (the mud by the path: footprints), move the camera, then HOME -> close.
+> 3. Read the yellow FPS digits top-left (the small grey number under them is the build: 80).
 > 4. Then the same with `clx.nro` (OpenGL) for comparison.
 > 5. Say "runs done": logs `clx_log_vk.txt` / `clx_log.txt` and `prof_vk.bin` / `prof.bin` are fetched over FTP.
 
@@ -559,6 +559,34 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
     count, set by `switch_nx.c`) is drawn small under them, on GL too.
   - GL console run of the same day (`clx_log_gl_1021.txt`, 26 s): 20 s of prewarm (230
     programs), then the front end at 18-20 fps.
+- **Console run 5: Vulkan 0.78.3df91a-vk, 2026-10-21** (`clx_log_vk_078.txt`, `vk078.txt`,
+  `prof_vk_078.bin`). 25-30 fps by eye; `[perf]` 28.3 fps at 20 s, 29.5-30.1 from 40 s to
+  110 s (the title's cap); `rendering at 1.5 x 1.5` from the start. Threads in the field: game
+  41%, executor 26%, recording 30% of a core; held back 0%. Dips at 10 s and 30 s (7.6-7.8 fps)
+  are loads with shader compiles (208 -> 261 programs); rare 50 ms frames with 740-850 draws.
+  The console's Vulkan caches (vkprog 611 KB, vkspirv 11 MB, vkpipes 54 KB) are now the warm
+  cache in `/root/clx/warm-vk/cache` (old one in `cache-1020`).
+  User report: input lag, footprints flicker in the mud, cutscenes should play.
+- **Input lag (2026-10-21).** Present (0x0053D700) waits on `fence[(count - 1) & 1]` (+0x1974),
+  stored by 0x0053D6C0 (after `count++`) two Presents ago: two frames in flight between
+  reading the pad and the executor. The BlockOnTime wrapper hands Present (returns
+  0x0053D75E / 0x0053D7A0) `fence[count & 1]`, the last Present's (flatout2-sw 7c8478f's
+  change; `CLX_LOW_LATENCY=0` off). 0x0053BEA0 inserts a fence: time `[dev+0x2C]`, then +2.
+  `recomp_lat_game_seq` = `[dev+0x2C]`, so `RECOMP_LAT_TRACE=1` logs `[lat]` lines (in
+  `clx_env.txt` for the next console run). After the executor, nothing queues in steady state
+  (recording thread idle, held back 0%); present is FIFO with swap interval 1. Not measured
+  on the console yet; Linux lavapipe could not reach the field (host loaded).
+- **Footprints flicker: polygon offset was ignored (fixed 2026-10-21, GL and Vulkan).**
+  NV097 `SET_POLY_OFFSET_FILL_ENABLE` 0x338, `SET_POLYGON_OFFSET_SCALE_FACTOR` 0x384,
+  `SET_POLYGON_OFFSET_BIAS` 0x388 (floats, as glPolygonOffset; xemu does the same). Conker's
+  decals use factor -4, units -16 and -100 on Z24S8 surfaces (format 0x128); without the
+  offset they z-fought with the ground. Vulkan: `VK_DYNAMIC_STATE_DEPTH_BIAS`, pipelines with
+  `depthBiasEnable` (0, 0 when off); GL: `glPolygonOffset`. A Z16 surface's units x256 (our
+  depth is 24-bit). The first three offsets are logged (`[VK] polygon offset: ...`). Not yet
+  seen in the mud on screen (Linux runs stayed on the title).
+- **Cutscenes play by default (2026-10-21).** `clx_env.txt`: `CLX_SKIP_INTRO=0` (BootIntro.xmv
+  plays; A or START is the title's own skip), `CLX_SKIP_CUTSCENES=press` (+, A or L skips a
+  cutscene, also on the first viewing).
 - **NRO version from git (2026-10-21).** `CMakeLists.txt` sets the NACP version to
   `0.<commit count>.<sha7>` (GL) and `0.<count>.<sha6>-vk` (Vulkan; nacptool keeps 15 bytes);
   the Vulkan NACP name ends in ", Vulkan". `switch_nx.c` logs `[switch] clx <version>, built
