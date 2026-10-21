@@ -11,7 +11,7 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-21; hbmenu shows version `0.80.567b09-vk` for `clx-vulkan.nro` (sha1 367d5db3) and `0.80.567b090` for `clx.nro` (54633c2d); one frame less input lag, decals with polygon offset, cutscenes play):**
+> **For the user, next console run (2026-10-21; hbmenu shows version `0.80.567b09-vk` for `clx-vulkan.nro` (sha1 367d5db3) and `0.80.567b090` for `clx.nro` (54633c2d); both read back from the console and SHA-1 checked; one frame less input lag, decals with polygon offset, cutscenes play):**
 > 1. Launch `clx-vulkan.nro` from hbmenu with title takeover (hold R on a game). Check the version in hbmenu.
 > 2. The boot movie and cutscenes now play; + (or A / L) skips one. Title menu: A on Game 1, A on Play, walk in the first field ~2 min (the mud by the path: footprints), move the camera, then HOME -> close.
 > 3. Read the yellow FPS digits top-left (the small grey number under them is the build: 80).
@@ -656,6 +656,17 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 - Review every seed: a seed inside a function splits it.
 
 ## Findings
+
+- **2026-10-21 · Corrupt NROs on the console after a push.** Symptom: Kefir Hub did not list
+  Conker, hbl aborted on launch (Atmosphère report 01792595401_05c838df22834000, hbl+0x4688
+  User Break). Both NROs had the right size but no `NRO0` at 0x10 and differed from the
+  local builds in 46 M / 6.8 M bytes. Cause: the console's Wi-Fi dropped during an lftp
+  `put`, and lftp's retry resumed the upload with REST (default `ftp:rest-stor`) at a
+  wrong offset. Fix: `switch/push_verified.sh` (curl STOR of the whole file to `<name>.part`,
+  read back, SHA-1 compare, `NRO0` check for NROs, then DELE + RNFR/RNTO; FAILED lines and
+  exit 1 on any mismatch). Rule: push every artefact this way, never lftp `put`, and report
+  a version only after the read-back matched. How found: the main session downloaded the
+  files back and compared them.
 
 - **2026-10-16 · CMake configure without `gen/` stops by design.** Symptom: `No
   generated code in .../src/recomp/gen`. Cause: `CMakeLists.txt` requires
