@@ -11,10 +11,10 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-21; hbmenu shows version `0.76.a99409-vk` for `clx-vulkan.nro` (sha1 e252c2ac) and `0.76.a994098` for `clx.nro` (4f533cf3); the executor no longer copies 256 bytes per vertex, FPS digits on Vulkan too):**
+> **For the user, next console run (2026-10-21; hbmenu shows version `0.78.3df91a-vk` for `clx-vulkan.nro` (sha1 5e794988) and `0.78.3df91a2` for `clx.nro` (e7341856); the executor no longer copies 256 bytes per vertex, FPS digits on Vulkan too):**
 > 1. Launch `clx-vulkan.nro` from hbmenu with title takeover (hold R on a game). Check the version in hbmenu.
 > 2. Title menu: A on Game 1, A on Play (cutscenes skip by themselves), walk outdoors with the left stick ~2 min, then HOME -> close.
-> 3. Read the yellow FPS digits top-left (the small grey number under them is the build: 76).
+> 3. Read the yellow FPS digits top-left (the small grey number under them is the build: 78).
 > 4. Then the same with `clx.nro` (OpenGL) for comparison.
 > 5. Say "runs done": logs `clx_log_vk.txt` / `clx_log.txt` and `prof_vk.bin` / `prof.bin` are fetched over FTP.
 
