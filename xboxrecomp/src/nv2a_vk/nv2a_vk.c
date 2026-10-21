@@ -59,6 +59,7 @@
 #include <glslang/Include/glslang_c_interface.h>
 #include <glslang/Public/resource_limits_c.h>
 
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2364,6 +2365,7 @@ static VkPipeline pipe_get(const PipeKey *k)
         VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE,
         VK_DYNAMIC_STATE_DEPTH_COMPARE_OP, VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE,
         VK_DYNAMIC_STATE_STENCIL_OP, VK_DYNAMIC_STATE_VERTEX_INPUT_EXT,
+        VK_DYNAMIC_STATE_DEPTH_BIAS,
     };
     VkPipeline pipe = VK_NULL_HANDLE;
     VkProg *p = &s_prog[k->prog];
@@ -2400,6 +2402,7 @@ static VkPipeline pipe_get(const PipeKey *k)
     rs.polygonMode = VK_POLYGON_MODE_FILL;
     rs.lineWidth = 1.0f;
     rs.depthClampEnable = s_have_depth_clamp ? VK_TRUE : VK_FALSE;
+    rs.depthBiasEnable = VK_TRUE;       /* the values are dynamic: 0, 0 = off */
     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
     memset(&ba, 0, sizeof ba);
     ba.blendEnable = k->blend ? VK_TRUE : VK_FALSE;
@@ -3134,6 +3137,7 @@ typedef struct {
     uint32_t dtest, dwrite, dop;
     uint32_t stest, sfail, szfail, spass, sop, smask, swrite, sref;
     uint32_t bcolor;
+    float bias, slope;                  /* polygon offset (0 when off) */
 } DynState;
 static DynState s_dyn;
 
@@ -3155,6 +3159,28 @@ static void apply_dynamic(const uint32_t *r, int has_depth, VkPrimitiveTopology 
         d.sref = r[0x368 / 4] & 0xFF;
     }
     d.bcolor = r[0x34C / 4];
+    /* SET_POLY_OFFSET_FILL_ENABLE (0x338), SET_POLYGON_OFFSET_SCALE_FACTOR
+     * (0x384) and _BIAS (0x388), floats as glPolygonOffset takes them (xemu
+     * does the same). The title's decals -- footprints in mud, scorch
+     * marks -- are coplanar with the ground and rely on it; without it they
+     * z-fought (flickered). One unit is one step of the depth buffer: a Z16
+     * surface's step is 256 of our D24's. */
+    if (has_depth && r[0x338 / 4]) {
+        memcpy(&d.slope, &r[0x384 / 4], 4);
+        memcpy(&d.bias, &r[0x388 / 4], 4);
+        if (((r[0x208 / 4] >> 4) & 0xF) == 1)
+            d.bias *= 256.0f;
+        if (!isfinite(d.bias)) d.bias = 0.0f;
+        if (!isfinite(d.slope)) d.slope = 0.0f;
+        {
+            static int told;
+            if (told < 3 && (d.bias != s_dyn.bias || d.slope != s_dyn.slope)) {
+                told++;
+                LOGE("polygon offset: factor %g, units %g (surface format 0x%X)\n",
+                     d.slope, d.bias, r[0x208 / 4]);
+            }
+        }
+    }
     if (s_dyn_valid && !memcmp(&d, &s_dyn, sizeof d))
         return;
     if (!s_dyn_valid || d.cull != s_dyn.cull || d.cullmode != s_dyn.cullmode) {
@@ -3177,6 +3203,8 @@ static void apply_dynamic(const uint32_t *r, int has_depth, VkPrimitiveTopology 
     if (!s_dyn_valid || d.dwrite != s_dyn.dwrite) p_depth_write(s_cb, d.dwrite);
     if (!s_dyn_valid || d.dop != s_dyn.dop) p_depth_op(s_cb, cmp_op(d.dop, 0x203));
     if (!s_dyn_valid || d.stest != s_dyn.stest) p_stencil_test(s_cb, d.stest);
+    if (!s_dyn_valid || d.bias != s_dyn.bias || d.slope != s_dyn.slope)
+        vkCmdSetDepthBias(s_cb, d.bias, 0.0f, d.slope);
     if (!s_dyn_valid || memcmp(&d.sfail, &s_dyn.sfail, 7 * sizeof(uint32_t))) {
         p_stencil_op(s_cb, VK_STENCIL_FACE_FRONT_AND_BACK, stencil_op(d.sfail), stencil_op(d.spass),
                      stencil_op(d.szfail), cmp_op(d.sop, 0x207));

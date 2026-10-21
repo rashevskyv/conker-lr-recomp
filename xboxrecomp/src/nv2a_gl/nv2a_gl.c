@@ -1581,6 +1581,20 @@ static void apply_state(const uint32_t *r, int has_depth, const GlSurf *s)
         glDisable(GL_DEPTH_TEST);
     }
     glDepthMask(has_depth && r[0x35C / 4] ? 1 : 0);
+    /* Polygon offset (0x338 fill enable, 0x384 factor, 0x388 units; as
+     * nv2a_vk.c): the title's coplanar decals need it. A Z16 surface's
+     * step is 256 of our 24-bit depth's. */
+    if (has_depth && r[0x338 / 4]) {
+        float f, u;
+        memcpy(&f, &r[0x384 / 4], 4);
+        memcpy(&u, &r[0x388 / 4], 4);
+        if (((r[0x208 / 4] >> 4) & 0xF) == 1)
+            u *= 256.0f;
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(f == f ? f : 0.0f, u == u ? u : 0.0f);
+    } else {
+        glDisable(GL_POLYGON_OFFSET_FILL);
+    }
     if (has_depth && r[0x32C / 4]) {
         glEnable(GL_STENCIL_TEST);
         glStencilMask(r[0x360 / 4] & 0xFF);

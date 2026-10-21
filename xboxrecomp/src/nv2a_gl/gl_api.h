@@ -50,6 +50,7 @@ typedef ptrdiff_t     GLintptr;
 #define GL_CCW                            0x0901
 #define GL_CULL_FACE                      0x0B44
 #define GL_DEPTH_TEST                     0x0B71
+#define GL_POLYGON_OFFSET_FILL            0x8037
 #define GL_STENCIL_TEST                   0x0B90
 #define GL_BLEND                          0x0BE2
 #define GL_SCISSOR_TEST                   0x0C11
@@ -130,6 +131,7 @@ typedef ptrdiff_t     GLintptr;
     X(void, glBlendColor, (GLfloat, GLfloat, GLfloat, GLfloat)) \
     X(void, glDepthFunc, (GLenum)) \
     X(void, glDepthMask, (GLboolean)) \
+    X(void, glPolygonOffset, (GLfloat, GLfloat)) \
     X(void, glDepthRange, (GLdouble, GLdouble)) \
     X(void, glColorMask, (GLboolean, GLboolean, GLboolean, GLboolean)) \
     X(void, glStencilFunc, (GLenum, GLint, GLuint)) \
@@ -221,6 +223,7 @@ int nv2a_gl_load(void *(*getproc)(const char *name));
 #define glBlendColor             p_glBlendColor
 #define glDepthFunc              p_glDepthFunc
 #define glDepthMask              p_glDepthMask
+#define glPolygonOffset          p_glPolygonOffset
 #define glDepthRange             p_glDepthRange
 #define glColorMask              p_glColorMask
 #define glStencilFunc            p_glStencilFunc

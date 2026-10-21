@@ -42,12 +42,17 @@ NFSU2_MEM_MHZ=1600
 
 # Boot movie (MS Game Studios logo + multiplayer montage, BootIntro.xmv): 1 = skip
 # it (swapped for the blank black.xmv; deleting the file hangs the boot), 0 = play it.
-CLX_SKIP_INTRO=1
-# Cutscenes: 1 = every cutscene ends as soon as it starts (on while testing);
-# remove the line to skip on a press of L, + (START) or A; 0 = the title's rules.
-CLX_SKIP_CUTSCENES=1
+CLX_SKIP_INTRO=0
+# Cutscenes: press = they play, a press of + (START), A or L skips one (also the
+# first viewing); 1 = every cutscene ends as soon as it starts (for testing);
+# 0 = the title's own rules (L, only for cutscenes already watched).
+CLX_SKIP_CUTSCENES=press
 # FPS top-left on screen + "[fps1] N" in clx_log.txt every second.
 RECOMP_FPS_OSD=1
+# Input lag: one "[lat]" line per pad change in clx_log.txt (pad -> frame decoded
+# -> submitted -> GPU done, ms). Present waits on the last frame (CLX_LOW_LATENCY=0:
+# the title's two frames in flight).
+RECOMP_LAT_TRACE=1
 # Title menu: 1 = the cursor starts on Game 1 (single player; A -> New Game / Play),
 # 0 = the title's own start on Xbox Live & Co (multiplayer).
 CLX_START_SINGLE=1

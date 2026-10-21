@@ -117,21 +117,50 @@ void sub_0046E670(void) { crt_memmove(); }
 #define CLX_D3D_DEVICE_PTR 0x005499E8u
 extern void nv2a_pb_set_semaphore_target(uint32_t guest_va);
 extern void sub_0053C190_gen(void);
+extern uint32_t (*recomp_lat_game_seq)(void);
+
+/* RECOMP_LAT_TRACE: the fence the frame being built will carry. */
+static uint32_t clx_lat_seq(void)
+{
+    uint32_t dev = MEM32(CLX_D3D_DEVICE_PTR);
+    return dev ? MEM32(dev + 0x2C) : 0;
+}
 
 void sub_0053C190(void)
 {
-    static int exec = -1;
+    static int exec = -1, low = -1;
     uint32_t dev = MEM32(CLX_D3D_DEVICE_PTR);
     uint32_t sem = dev ? MEM32(dev + 0x30) : 0;
 
-    if (exec < 0)
+    if (exec < 0) {
         exec = getenv("RECOMP_PB_EXEC") != NULL;
+        recomp_lat_game_seq = clx_lat_seq;
+    }
     if (exec) {
         static uint32_t registered;
         if (sem && sem != registered) {
             nv2a_pb_set_semaphore_target(sem);
             fprintf(stderr, "[D3D] GPU semaphore at 0x%08X\n", sem);
             registered = sem;
+        }
+        /* Low latency (default; CLX_LOW_LATENCY=0 for the title's own):
+         * Present (0x0053D700) waits on fence[(count - 1) & 1] at +0x1974,
+         * which 0x0053D6C0 stored two Presents ago -- two frames in flight
+         * between reading the pad and the executor. Wait on fence[count & 1]
+         * instead (the last Present's): one frame less of input lag. Same
+         * change as flatout2-sw 7c8478f (MIT toolkit; idea, Conker's own
+         * addresses). Call sites: returns 0x0053D75E and 0x0053D7A0. */
+        if (low < 0) {
+            const char *e = getenv("CLX_LOW_LATENCY");
+            low = !(e && *e == '0');
+            fprintf(stderr, "[D3D] low latency %s\n", low
+                    ? "on: Present waits on the last frame (CLX_LOW_LATENCY=0 off)"
+                    : "off (the title's two frames in flight)");
+        }
+        if (low && dev && (MEM32(esp) == 0x0053D75Eu || MEM32(esp) == 0x0053D7A0u)) {
+            uint32_t last = MEM32(dev + 0x1974 + (MEM32(dev + 0x2478) & 1) * 4);
+            if (last && (int32_t)(last - MEM32(esp + 4)) > 0)
+                MEM32(esp + 4) = last;
         }
         sub_0053C190_gen();
         return;
@@ -618,7 +647,8 @@ void sub_00045730(void)
  * opening's throne room), and in scene 0x21 only START after 5 s. The
  * wrapper lifts all of them for the call: every cutscene skips with L, START
  * or A, as the N64 port's "Skip Cutscenes: All".
- *   CLX_SKIP_CUTSCENES unset: skip on a press (Switch default; off elsewhere)
+ *   CLX_SKIP_CUTSCENES unset or =press: skip on a press (Switch default;
+ *     unset is off elsewhere)
  *   CLX_SKIP_CUTSCENES=1: every cutscene ends as soon as it starts
  *   CLX_SKIP_CUTSCENES=0: the title's own rules */
 extern void sub_0004FF00_gen(void);
@@ -635,6 +665,8 @@ void sub_0004FF00(void)
             on = 2;
         else if (e && *e == '0')
             on = 0;
+        else if (e && strcmp(e, "press") == 0)
+            on = 1;
         else
 #if defined(__SWITCH__)
             on = 1;
