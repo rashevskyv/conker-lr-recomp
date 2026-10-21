@@ -2797,7 +2797,11 @@ static int ready(void)
     s_ubo_range = pp.limits.maxUniformBufferRange;
     {
         const char *e = getenv("RECOMP_GL_SCALE");
-        double k = e ? strtod(e, NULL) : 1.0;
+        /* Unset: the port's option (nv2a_vk_scale_pct, set before the
+         * renderer starts), so the first frames have it already -- this
+         * line said "1 x 1" and 1.5 came only at the first flip. */
+        double k = e ? strtod(e, NULL)
+                 : nv2a_vk_scale_pct >= 50 ? nv2a_vk_scale_pct / 100.0 : 1.0;
         uint32_t m = pp.limits.maxImageDimension2D;
         if (pp.limits.maxFramebufferWidth < m) m = pp.limits.maxFramebufferWidth;
         if (pp.limits.maxFramebufferHeight < m) m = pp.limits.maxFramebufferHeight;
@@ -2815,7 +2819,7 @@ static int ready(void)
             s_xratio = (k < 0.5 ? 0.5 : k > 4.0 * 4.0 / 3.0 ? 4.0 * 4.0 / 3.0 : k) / s_scale;
         s_scale_x = s_scale * s_xratio;
         if (s_scale != 1.0 || s_scale_x != 1.0 || s_square)
-            fprintf(stderr, "  [VK] rendering at %g x %g (RECOMP_GL_SCALE[_X])%s, surfaces up to %u\n",
+            fprintf(stderr, "  [VK] rendering at %g x %g (RECOMP_GL_SCALE[_X] or options)%s, surfaces up to %u\n",
                     s_scale_x, s_scale, s_square ? ", square pixels" : "", s_max_size);
     }
     if (s_ubo_align < 16) s_ubo_align = 16;

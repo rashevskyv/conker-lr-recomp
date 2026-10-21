@@ -542,8 +542,14 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
     only converted rows (Vulkan and GL). Linux lavapipe: executor 20.4 ms/frame (field, old)
     -> 5-6.6 ms/frame (title, new; host loaded by another job, the field not reached, so the
     scenes differ). Console numbers still to measure.
-  - `[VK] rendering at 1 x 1` at 0.43 s is the start value; the boot mode's 1.5x applies at the
-    first flip (`rendering at 1.5 x 1.5` at 5.7 s). Not a bug.
+  - Field only (samples from 30 s on): executor 52% `memmove`, 12% `fetch_attr`, 18% waiting
+    for the guest trap, 1% `q_reserve`, 0% `q_flip`; recording thread 59% idle (queue empty),
+    ~0% in acquire/present/fence waits. `[perf]` at 40-50 s: executor 85-86% of a core, "held
+    back 0%"; the 30-34% "held back" was at 10-20 s (front end and loading). So no present,
+    vblank or two-frames-queued wait set the 67 ms: the executor's work did.
+  - `[VK] rendering at 1 x 1` at 0.43 s was the start value; the boot mode's 1.5x applied at the
+    first flip (`rendering at 1.5 x 1.5` at 5.7 s). Now the start value is the option's scale
+    already (`nv2a_vk_scale_pct`, set by `mode_apply` before the renderer starts).
   - Heap 582 -> 658 MB while the field loads, then flat (659 MB at 60 s); "free in the arena"
     is malloc's free list, not a limit. Texture pool 4 blocks of 32 MB (47 MB used).
   - `vkpipecache.bin` (2.5 MB) is written after the prewarm and every 20 s when pipelines were
