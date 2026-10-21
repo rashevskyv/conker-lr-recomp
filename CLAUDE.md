@@ -11,11 +11,11 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-21; hbmenu shows `0.83.86f45d-vk` for `clx-vulkan.nro` (sha1 b918100a) and `0.83.86f45d0` for `clx.nro` (e3e99496); pushed with switch/push_verified.sh; 4:3 picture with side bars, camera up/down x2, BACK switched off):**
+> **For the user, next console run (2026-10-21; hbmenu shows `0.85.fc101a-vk` for `clx-vulkan.nro` (sha1 b6d9d8d2) and `0.85.fc101af` for `clx.nro` (c6f51ecb); pushed with push_verified.sh; new: a real 16:9 mode (Hor+), off by default):**
 > 1. Launch `clx-vulkan.nro` from hbmenu with title takeover (hold R on a game). Check the version in hbmenu.
-> 2. The picture is now 4:3 with black side bars (Conker has no 16:9 mode; the old full screen was a stretch). `RECOMP_WIDESCREEN=1` in clx_env.txt brings the stretch back.
-> 3. In the field: the right stick up/down turns the camera about as fast as left/right (`CLX_CAM_PITCH=1` = the game's own speed). The - (BACK) button does nothing now.
-> 4. Read the yellow FPS digits top-left (the small grey number under them is the build: 83).
+> 2. Default picture: 4:3 with side bars, as in 0.83.
+> 3. For the 16:9 mode add the line `aspect=16:9` to `sdmc:/switch/clx/clx_options.txt` (FTP or a file manager) and restart the game: the 3D view gets wider at the sides (not stretched); menu text and the HUD are still stretched. `aspect=4:3` (or no line) goes back.
+> 4. Read the yellow FPS digits top-left (the small grey number under them is the build: 85).
 > 5. Say "runs done": logs `clx_log_vk.txt` / `clx_log.txt` and `prof_vk.bin` / `prof.bin` are fetched over FTP.
 
 - Base: a copy of `antoxa2584x/flatout2-sw` @ 375edee (newest toolkit and game
@@ -622,6 +622,27 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
   word tests BACK. Toolkit `RECOMP_PAD_MASK` (digital buttons the title never sees); `main.c`
   sets 0x20 on Switch. `RECOMP_PAD_MASK=0` gives BACK back.
 - Pad script: `rsl rsr rsu rsd` hold the right stick (`usb_gamepad.c`).
+- **Hor+ 16:9 option (2026-10-21): `aspect=16:9` in clx_options.txt or `CLX_ASPECT=16:9`.**
+  Default stays 4:3 with side bars. Conker's camera context (pointer `[0x0084B868]` = the
+  current one; the first field's is on the heap): flags +8 (bit 0 off-centre, bit 1 ortho,
+  neither = perspective), viewport +0xD4..+0xE0 (x, y, w, h floats: 0, 0, 640, 480), view
+  +0x10, inverse view +0x50, projection +0x90, fov +0x104 (51.4 deg), aspect +0x108 (1.212 =
+  4/3 x 10/11), near +0x10C (10), far +0x110 (150000), frustum data from +0x114. 0x003FB030
+  rebuilds the projection every frame (perspective: 0x003E2A30) and the frustum planes from
+  the same parameters (0x003FAE90); 0x003FB250 -> 0x00539600 sends the projection to D3D.
+  Wrapper `sub_003FB030`: for a perspective 640x480 context, aspect x 4/3 for the call only,
+  so projection and culling widen together; main.c sets `RECOMP_WIDESCREEN=1` (16:9 present,
+  square-pixel surfaces). Linux lavapipe (`/root/clx/bench/a169`, `opt` session): title scene,
+  save-slot screen and the first field show more at the sides with correct proportions; the
+  bright shapes at the top edges in the field are sky through the cave openings (they move
+  with the world). Known: 2D (menu text, HUD, movies) is stretched (one projection per
+  context, not per draw; narrowing 2D contexts would also shrink full-screen fades); the
+  pause menu's 3D board ends before the right edge (black strip). Cutscenes use the same
+  context path (not watched in 16:9 yet). Found: RAM search for 4x4 matrices with m23 = -1,
+  m33 = 0 and m00/m11 = 0.75, gdb access watchpoints, the disassembly.
+- Switch builds without staging into Eden's sdmc: `scratchpad/build_nostage.sh` (re-runs
+  cmake on the existing build dirs for the git version, then ninja); push from
+  `/root/clx/build-switch{,-vk}/clx_recomp.nro` with `waitpush5.sh` (push_verified).
 - **NRO version from git (2026-10-21).** `CMakeLists.txt` sets the NACP version to
   `0.<commit count>.<sha7>` (GL) and `0.<count>.<sha6>-vk` (Vulkan; nacptool keeps 15 bytes);
   the Vulkan NACP name ends in ", Vulkan". `switch_nx.c` logs `[switch] clx <version>, built
