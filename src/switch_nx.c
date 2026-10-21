@@ -1075,6 +1075,9 @@ static void clk_hook(AppletHookType hook, void *param)
  *   scale_handheld=150   (x1.5 = 960x720, the 720-line handheld panel)
  *   aniso=16             anisotropic filtering 1/2/4/8/16
  *   fxaa=1               FXAA on the presented frame
+ *   aspect=4:3           4:3 with side bars; aspect=16:9 = Hor+ 16:9 (wider view,
+ *                        the game's projection widened; HUD stretched). CLX_ASPECT
+ *                        in clx_env.txt wins.
  * RECOMP_GL_SCALE in clx_env.txt, when set, overrides both scales. */
 #define CLX_OPTIONS_FILE "sdmc:/switch/clx/clx_options.txt"
 static int s_dock_only;                    /* clocks set while docked only */
@@ -1094,6 +1097,8 @@ static void options_load(void)
             else if (!strncmp(line, "scale_handheld=", 15)) s_scale_handheld = atoi(line + 15);
             else if (!strncmp(line, "aniso=", 6)) aniso = atoi(line + 6);
             else if (!strncmp(line, "fxaa=", 5)) fxaa = atoi(line + 5) != 0;
+            else if (!strncmp(line, "aspect=16:9", 11)) setenv("CLX_ASPECT", "16:9", 0);
+            else if (!strncmp(line, "aspect=4:3", 10)) setenv("CLX_ASPECT", "4:3", 0);
         }
         fclose(f);
     }

@@ -340,8 +340,14 @@ static int game_main(void)
      * 0x002A7B0F), never 0x01 (widescreen); the title scene's projection is
      * the same with the flag on or off (Linux frames, 2026-10-21). The
      * toolkit's default 16:9 stretched the 4:3 picture by 4/3. 4:3 with side
-     * bars is right; RECOMP_WIDESCREEN=1 in clx_env.txt stretches again. */
-    setenv("RECOMP_WIDESCREEN", "0", 0);
+     * bars is right; RECOMP_WIDESCREEN=1 in clx_env.txt stretches again.
+     * CLX_ASPECT=16:9 (aspect=16:9 in clx_options.txt) is a real 16:9: the
+     * game's projection is widened (Hor+, recomp_manual.c sub_003FB030) and
+     * presented at 16:9 with square pixels. */
+    {
+        const char *asp = getenv("CLX_ASPECT");
+        setenv("RECOMP_WIDESCREEN", asp && strcmp(asp, "16:9") == 0 ? "1" : "0", 0);
+    }
     /* CLX_SKIP_INTRO=1 (Switch default): the boot movie, the Microsoft Game
      * Studios logo and the multiplayer montage in BootIntro.xmv, is swapped
      * for the disc's blank black.xmv. Deleting the file instead hangs the

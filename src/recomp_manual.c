@@ -925,3 +925,46 @@ void sub_002F99A0(void)
     sub_002F99A0_gen();
     MEMF(cfg) = saved;
 }
+
+/* ── Hor+ 16:9 (CLX_ASPECT=16:9, aspect=16:9 in clx_options.txt) ──
+ *
+ * Conker renders 4:3 only (see main.c). 0x003FB030 (ecx = a camera context;
+ * [0x0084B868] is the current one) rebuilds the context's projection every
+ * frame from its parameters: flags at +8 (bit 0 off-centre, bit 1 ortho,
+ * neither = perspective), viewport +0xD4..+0xE0 (x, y, w, h floats),
+ * perspective fov +0x104 (degrees), aspect +0x108 (1.212 in the first field,
+ * 4/3 x 10/11), near +0x10C, far +0x110. The projection goes to +0x90 and
+ * the frustum planes (0x003FAE90, the culling) come from the same
+ * parameters. For a full-screen 640x480 perspective context the wrapper
+ * multiplies the aspect by 4/3 for the call only: the projection and the
+ * culling both widen (Hor+: same vertical view, more to the sides), and the
+ * game's own logic keeps reading the 4:3 aspect. The renderer presents the
+ * 640x480 surfaces at 16:9 with square pixels (RECOMP_WIDESCREEN=1, set by
+ * main.c with CLX_ASPECT=16:9). 2D (HUD, menus, movies) stays full width,
+ * so it is stretched. Same idea as antoxa2584x's NFSU1 0.2 "Hor+ 16:9"
+ * (their game layer: ideas only); Conker's addresses found with a RAM search
+ * for projection matrices, gdb access watchpoints and the disassembly. */
+extern void sub_003FB030_gen(void);
+
+void sub_003FB030(void)
+{
+    static int horplus = -1;
+    uint32_t c = ecx;
+    float a;
+
+    if (horplus < 0) {
+        const char *e = getenv("CLX_ASPECT");
+        horplus = e && strcmp(e, "16:9") == 0;
+        fprintf(stderr, "[aspect] %s\n", horplus ? "16:9 Hor+ (CLX_ASPECT=16:9)"
+                                                 : "4:3 (CLX_ASPECT=16:9 for Hor+ 16:9)");
+    }
+    if (!horplus || !c || (MEM8(c + 8) & 3)
+            || MEMF(c + 0xDC) != 640.0f || MEMF(c + 0xE0) != 480.0f) {
+        sub_003FB030_gen();
+        return;
+    }
+    a = MEMF(c + 0x108);
+    MEMF(c + 0x108) = a * (4.0f / 3.0f);
+    sub_003FB030_gen();
+    MEMF(c + 0x108) = a;
+}
