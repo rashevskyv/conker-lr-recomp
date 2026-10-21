@@ -47,6 +47,14 @@ CLX_SKIP_INTRO=0
 # first viewing); 1 = every cutscene ends as soon as it starts (for testing);
 # 0 = the title's own rules (L, only for cutscenes already watched).
 CLX_SKIP_CUTSCENES=press
+# Picture: Conker renders 4:3 only (no 16:9 mode in the game), shown with side
+# bars. RECOMP_WIDESCREEN=1 stretches it to the full 16:9 screen instead.
+#RECOMP_WIDESCREEN=1
+# Camera: up/down turn speed on the right stick, x the game's own (2 = about the
+# left/right speed; 1 = original).
+#CLX_CAM_PITCH=2
+# BACK (-) opens the Xbox Live sign-up, so it is switched off; 0 gives it back.
+#RECOMP_PAD_MASK=0
 # FPS top-left on screen + "[fps1] N" in clx_log.txt every second.
 RECOMP_FPS_OSD=1
 # Input lag: one "[lat]" line per pad change in clx_log.txt (pad -> frame decoded

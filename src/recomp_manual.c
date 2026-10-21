@@ -882,3 +882,46 @@ void recomp_unimpl(const char *text, uint32_t va)
     }
     if (stop) abort();
 }
+
+/* ── Camera pitch speed (CLX_CAM_PITCH) ───────────────────────
+ *
+ * 0x002F99A0 (ecx = camera, eax = the player's input block 0x00763260+..)
+ * turns the right stick into camera rates. Its settings are at [camera]:
+ * +0 pitch speed (50.3 in the first field, x1.25 in the code), +4 yaw speed
+ * (120), +0x18/+0x1C pitch limits (-45/55). Pitch input is stick/63, yaw
+ * input stick*1.25/63 clamped to 0.9, so up/down turned at about half the
+ * left/right speed -- the title's tuning, slow on the Switch's short stick.
+ * The wrapper scales +0 for the call only (the settings are shared and the
+ * title may read them elsewhere). CLX_CAM_PITCH=<factor>: Switch default 2
+ * (about the yaw speed), 1 = the title's own. Found: memory snapshots while
+ * the right stick was held (pitch at camera+0x8C ran to the -45 limit),
+ * a gdb write watchpoint on it, then the disassembly. */
+extern void sub_002F99A0_gen(void);
+
+void sub_002F99A0(void)
+{
+    static float k = -1.0f;
+    uint32_t cam = ecx, cfg;
+    float saved;
+
+    if (k < 0.0f) {
+        const char *e = getenv("CLX_CAM_PITCH");
+#if defined(__SWITCH__)
+        k = e ? (float)atof(e) : 2.0f;
+#else
+        k = e ? (float)atof(e) : 1.0f;
+#endif
+        if (!(k > 0.0f && k <= 8.0f))
+            k = 1.0f;
+        fprintf(stderr, "[cam] pitch speed x%g (CLX_CAM_PITCH)\n", (double)k);
+    }
+    cfg = cam ? MEM32(cam) : 0;
+    if (k == 1.0f || cfg < 0x00010000u || cfg >= 0x04000000u) {
+        sub_002F99A0_gen();
+        return;
+    }
+    saved = MEMF(cfg);
+    MEMF(cfg) = saved * k;
+    sub_002F99A0_gen();
+    MEMF(cfg) = saved;
+}

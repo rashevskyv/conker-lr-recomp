@@ -328,7 +328,20 @@ static int game_main(void)
     /* Every periodic log line flushes to the SD card; keep the log to what
      * matters on a console. RECOMP_QUIET=0 in clx_env.txt brings it back. */
     setenv("RECOMP_QUIET", "1", 0);
+    /* BACK (XINPUT 0x20) opens the Xbox Live sign-up, which cannot work here.
+     * The title's menus use B for cancel (UI word 0x00776238 bit 0x20 is B,
+     * built by 0x001FAB90; START and BACK are not in it) and no game code was
+     * found testing BACK, so the Switch build masks it. RECOMP_PAD_MASK=0 in
+     * clx_env.txt gives it back. */
+    setenv("RECOMP_PAD_MASK", "0x20", 0);
 #endif
+    /* Conker has no 16:9 mode: of XGetVideoFlags (0x0042E5A9) it tests only
+     * 0x08 (480p: D3D's progressive flag, 0x002A6DDB) and 0x40 (PAL 60 Hz,
+     * 0x002A7B0F), never 0x01 (widescreen); the title scene's projection is
+     * the same with the flag on or off (Linux frames, 2026-10-21). The
+     * toolkit's default 16:9 stretched the 4:3 picture by 4/3. 4:3 with side
+     * bars is right; RECOMP_WIDESCREEN=1 in clx_env.txt stretches again. */
+    setenv("RECOMP_WIDESCREEN", "0", 0);
     /* CLX_SKIP_INTRO=1 (Switch default): the boot movie, the Microsoft Game
      * Studios logo and the multiplayer montage in BootIntro.xmv, is swapped
      * for the disc's blank black.xmv. Deleting the file instead hangs the
