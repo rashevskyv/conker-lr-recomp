@@ -713,6 +713,13 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-10-22 · main = squash of this branch, without game-derived files.** `src/logo.h` and `assets/icon.jpg`
+  are made from the XBE's `$$XTIMAGE` (a1b9670), so main never gets this branch's history: main 69277f7 is one
+  squash commit of switch-local-build up to 5ccc268 minus those two files (`.gitignore` on main lists them),
+  then the l10n toolkit cherry-picked (ff56b76..795c178, tools/l10n + docs/translation.md). `switch/build.sh`
+  runs `tools/make_logo.py <game>/default.xbe` when they are missing; CMake stops if `logo.h` is missing (GL) and
+  falls back to libnx's icon. Next time: squash or cherry-pick into main again, never merge (the history
+  carries the logo blob). Check: `git rev-list --objects origin/main..HEAD | git cat-file --batch-check`.
 - **2026-10-22 · Wide subtitle box is the default (0.105).** `bubble=wide` (default: wrap 40, 6 lines, height 240),
   `bubble=classic` (20 / 4 / 160); `bubble_wrap/_lines/_height` still override (`CLX_BUBBLE*`). Linux, overlay
   `/root/clx/game_ov` with TrainingLevel string 29 at 120 characters: the field intro shows it in 4 lines of
