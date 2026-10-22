@@ -46,6 +46,7 @@
 #include "../nv2a_gl/gl_psh.h"
 #include "../nv2a_gl/gl_vsh.h"
 #include "../kernel/nv2a_backend.h"
+#include "../platform/frame_stats.h"
 
 #if defined(__SWITCH__)
 #include <switch.h>
@@ -251,12 +252,48 @@ static void lat_poll(void)
     }
 }
 
+/* RECOMP_FRAME_STATS: GPU time per frame, from timestamps at the start of
+ * the frame's first command buffer and the end of its last (a span: idle
+ * gaps between early submits count too). Two queries per frame slot. */
+static VkQueryPool s_tsq;
+static double s_ts_ns;               /* ns per timestamp tick */
+static uint8_t s_ts_began[VK_FRAMES], s_ts_done[VK_FRAMES];
+
+static int ts_ready(void)
+{
+    static int tried;
+    if (!tried && fs_on()) {
+        VkPhysicalDeviceProperties pp;
+        VkQueryPoolCreateInfo qi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+        tried = 1;
+        vkGetPhysicalDeviceProperties(s_pd, &pp);
+        qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        qi.queryCount = 2 * VK_FRAMES;
+        s_ts_ns = pp.limits.timestampPeriod;
+        if (!pp.limits.timestampComputeAndGraphics
+                || vkCreateQueryPool(s_dev, &qi, NULL, &s_tsq) != VK_SUCCESS)
+            s_tsq = VK_NULL_HANDLE;
+        fprintf(stderr, "  [VK] GPU timestamps %s (%.1f ns per tick)\n",
+                s_tsq ? "on" : "unavailable", s_ts_ns);
+    }
+    return s_tsq != VK_NULL_HANDLE;
+}
+
 static void frame_begin(void)
 {
     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     s_f = &s_fr[s_fi];
     if (s_f->submitted) {
+        uint64_t t0 = hz_now();
         vkWaitForFences(s_dev, 1, &s_f->fence, VK_TRUE, UINT64_MAX);
+        fs_add(FS_SLOT_WAIT, hz_now() - t0);
+        if (s_ts_done[s_fi]) {
+            uint64_t ts[2];
+            if (vkGetQueryPoolResults(s_dev, s_tsq, 2 * s_fi, 2, sizeof ts, ts, sizeof ts[0],
+                                      VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && ts[1] > ts[0])
+                fs_add(FS_GPU, (uint64_t)((double)(ts[1] - ts[0]) * s_ts_ns));
+            s_ts_done[s_fi] = 0;
+        }
         if (s_lat_slot == (int)s_fi) {
             recomp_lat_gpu_done();
             s_lat_slot = -1;
@@ -272,6 +309,11 @@ static void frame_begin(void)
     s_f->ncb = 0;
     s_cb = s_f->cbs[0];
     vkBeginCommandBuffer(s_cb, &bi);
+    s_ts_began[s_fi] = ts_ready();
+    if (s_ts_began[s_fi]) {
+        vkCmdResetQueryPool(s_cb, s_tsq, 2 * s_fi, 2);
+        vkCmdWriteTimestamp(s_cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, s_tsq, 2 * s_fi);
+    }
     s_cb_gen++;
     s_dyn_valid = 0;
     s_kick_draws = 0;
@@ -4865,6 +4907,7 @@ static struct {
 static void *present_thread(void *arg)
 {
     (void)arg;
+    fs_thread(FS_T_PRES);
     pthread_mutex_lock(&s_pres.m);
     for (;;) {
         VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
@@ -5043,6 +5086,7 @@ static void vk_flip(void)
                         s_hz_tex_bytes / 1048576.0, s_hz_tex_ns / 1e6, s_hz_draws);
         }
         last_ns = now;
+        fs_frame(s_hz_draws, s_hz_progs, s_hz_texs);
         s_hz_progs = s_hz_texs = s_hz_draws = 0;
         s_hz_prog_ns = s_hz_tex_ns = s_hz_tex_bytes = 0;
     }
@@ -5150,10 +5194,16 @@ static void vk_flip(void)
     barrier_all();
 
     VT("flip %u: surface %08X drew %d, acquiring\n", s_frame, s ? s->va : 0, s_drew_any);
-    present_drain();
+    {
+        uint64_t t0 = hz_now();
+        present_drain();
+        fs_add(FS_ACQUIRE, hz_now() - t0);
+    }
     if (!s_headless) {
+        uint64_t t0 = hz_now();
         VkResult rr = vkAcquireNextImageKHR(s_dev, s_swapchain, UINT64_MAX, s_f->acquired,
                                             VK_NULL_HANDLE, &idx);
+        fs_add(FS_ACQUIRE, hz_now() - t0);
         if (rr == VK_ERROR_OUT_OF_DATE_KHR) {
             vkDeviceWaitIdle(s_dev);
             create_swapchain();
@@ -5223,6 +5273,11 @@ static void vk_flip(void)
         }
     }
     VT("flip %u: submit (image %d)\n", s_frame, have_image);
+    if (s_ts_began[s_fi]) {
+        vkCmdWriteTimestamp(s_cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s_tsq, 2 * s_fi + 1);
+        s_ts_began[s_fi] = 0;
+        s_ts_done[s_fi] = 1;
+    }
     vkEndCommandBuffer(s_cb);
     si.commandBufferCount = 1;
     si.pCommandBuffers = &s_cb;
@@ -5724,6 +5779,7 @@ static void *q_vk_thread(void *arg)
     (void)arg;
     xbox_nx_pin_renderer();
     xbox_nx_track_thread((void *)q_vk_thread);
+    fs_thread(FS_T_REC);
     for (;;) {
         size_t avail = __atomic_load_n(&s_q_head, __ATOMIC_SEQ_CST) - s_q_tail;
         uint8_t *rec;

@@ -241,6 +241,7 @@ static void fatal(const char *msg)
 #endif
 }
 
+#include "platform/frame_stats.h"
 static int game_main(void);
 void xbox_guest_pin(int interrupt);   /* win32_compat.c: the Xbox's one CPU */
 void xbox_gil_enter(void);             /* kernel_bridge.c: the guest lock */
@@ -294,6 +295,7 @@ int main(int argc, char **argv)
 static int game_main(void)
 {
     xbox_guest_pin(0);     /* the boot thread becomes the title's first thread */
+    fs_thread(FS_T_GAME);  /* RECOMP_FRAME_STATS: "game" in the [ft] line */
     char xbe_path[512];
     const char *game_dir;
     void *xbe_data;

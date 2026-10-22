@@ -30,6 +30,7 @@
  * XBOX_PTR/MEM32 accessors; the register names below are its macros. */
 #define RECOMP_GENERATED_CODE
 #include "recomp_funcs.h"
+#include "platform/frame_stats.h"
 
 /* ── ICALL trace ring buffer ───────────────────────────────── */
 
@@ -177,7 +178,14 @@ void sub_0053C190(void)
                 fprintf(stderr, "[dt] step %.4f s, ticks %u, frame %u\n",
                         (double)MEMF(0x007FA218u), MEM32(0x007FA20Cu), MEM32(0x007F9F60u));
         }
-        sub_0053C190_gen();
+        {   /* RECOMP_FRAME_STATS: the game thread's wait for GPU progress */
+            struct timespec t0, t1;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            sub_0053C190_gen();
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            fs_add(FS_GAME_WAIT, (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000000ull
+                                 + (uint64_t)t1.tv_nsec - (uint64_t)t0.tv_nsec);
+        }
         return;
     }
     if (sem)

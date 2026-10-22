@@ -14,6 +14,7 @@
 
 #include "xbox_memory_layout.h"
 #include "kernel.h"
+#include "../platform/frame_stats.h"
 #include <stdio.h>
 #if !defined(_WIN32)
 #include <sched.h>
@@ -1319,6 +1320,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
     extern void xbox_nx_pin_executor(void);   /* win32_compat.c: core 1 (Switch) */
     volatile uint32_t *regs = (volatile uint32_t *)param;
     xbox_nx_pin_executor();
+    fs_thread(FS_T_EXEC);
     while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
         nv2a_ack_flags(regs);
         recomp_hw_progress();

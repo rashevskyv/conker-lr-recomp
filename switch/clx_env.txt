@@ -28,6 +28,10 @@ RECOMP_CULL=0
 # sdmc:/switch/clx/prof.bin -- bring it back with clx_log.txt.
 # Comment out when just playing.
 RECOMP_NX_PROFILE=1
+# Frame cost: one "[ft]" line per second in clx_log.txt (fps, frame ms, CPU ms
+# per frame of the game/executor/recording/present threads, the game's wait for
+# the GPU, GPU ms from timestamps (Vulkan), draws and compiles).
+RECOMP_FRAME_STATS=1
 
 # Clocks: the docked rates, in both modes (more heat and battery handheld).
 # The log shows "[clock] ...". Comment out for the system's (CPU 1020 MHz);

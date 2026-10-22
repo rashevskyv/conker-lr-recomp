@@ -33,6 +33,7 @@
  *   RECOMP_GL_SHARED_Z=0             depth buffer per colour surface instead of
  *                                    per zeta address (the old behaviour)
  */
+#include "../platform/frame_stats.h"
 #include "nv2a_gl.h"
 #include "gl_api.h"
 #include "gl_psh.h"
@@ -2376,6 +2377,7 @@ static void gl_flip(void)
                         s_hz_tex_bytes / 1048576.0, s_hz_tex_ns / 1e6, s_hz_draws);
         }
         last_ns = now;
+        fs_frame(s_hz_draws, s_hz_progs, s_hz_texs);
         s_hz_progs = s_hz_texs = s_hz_draws = 0;
         s_hz_prog_ns = s_hz_tex_ns = s_hz_tex_bytes = 0;
     }
@@ -2823,6 +2825,7 @@ static void *q_gl_thread(void *arg)
     (void)arg;
     xbox_nx_pin_renderer();
     xbox_nx_track_thread((void *)q_gl_thread);
+    fs_thread(FS_T_REC);
     for (;;) {
         size_t avail = __atomic_load_n(&s_q_head, __ATOMIC_SEQ_CST) - s_q_tail;
         uint8_t *rec;
