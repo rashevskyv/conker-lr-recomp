@@ -713,6 +713,19 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-10-22 · Text banks (CAFF default.bin): growing strings corrupts the heap.** For the
+  Picoripi translation (full notes: side-session notes `conker-text-limits-picoripi.md`; tool
+  `tools/caff_text.py`). Loader 0x004065B0 -> header check 0x004072F0 ("CAFF", version
+  "28.01.05.0031", checksum at +0x14 = ELF hash over the 0x180-byte header with +0x14 zeroed,
+  signed bytes) -> sections 0x00406020. The bank buffer is sized from the header (+0x34 data
+  size, section entry +0x10/+0x24), so a file grown without header updates overflows into the
+  next heap block. Linux test (overlay game tree `/root/clx/game_ov`, MPFortress strings 0-1
+  +520 chars): bytes only -> crash at boot in 0x001F1360 (file-request list [0x00775F48]
+  overwritten with text); with sizes, LSBL index/terminator/size and checksum fixed -> boots.
+  Text pass 0x001F2BC0 (nodes from [0x00849794], text inline at node+0x28, 0x1000 bytes);
+  font table 0x006BAEC8 (ConkerFont 0.81), current font [0x006BAF28]; wrap-and-fit
+  0x002AC1F0 (>3 lines: scale -0.05). The 4-line speech bubble not found yet.
+
 - **2026-10-21 · Corrupt NROs on the console after a push.** Symptom: Kefir Hub did not list
   Conker, hbl aborted on launch (Atmosphère report 01792595401_05c838df22834000, hbl+0x4688
   User Break). Both NROs had the right size but no `NRO0` at 0x10 and differed from the
