@@ -11,12 +11,11 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-22; `0.105.c095ab-vk` for `clx-vulkan.nro` (sha1 e418fff8) and `0.105.c095ab6` for `clx.nro` (ab4f27cc); read back and SHA-1 checked; clx_env.txt and clx_options.txt not touched):**
-> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.105 in hbmenu and the grey 105 under the FPS digits.
-> 2. Cutscenes and dialogues: the speaker sharp, only the background soft (since 0.103).
-> 3. Subtitles: the wide box is the default now (40 characters, up to 6 lines); `bubble=classic` in clx_options.txt gives the game's own. The `bubble_wrap/lines/height` lines can go.
-> 4. Camera: the game's vertical axis by default; `camera_invert_y=1` flips it.
-> 5. In the field, stop ~10 s where the FPS digits drop under 60; HOME -> close; say "runs done" (`[ft]` lines in the logs).
+> **For the user, next console run (2026-10-22, release gate 2: NROs built FROM main 96e7c27: `0.35.96e7c2-vk` for `clx-vulkan.nro` (sha1 9f23917e) and `0.35.96e7c27` for `clx.nro` (0c470d9e); read back and SHA-1 checked; the grey number under the FPS digits is 35 (main's commit count), not 105):**
+> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.35.96e7c2-vk in hbmenu and the grey 35.
+> 2. The loading screen and the hbmenu icon show Conker's art (made from the XBE at build time).
+> 3. Game 1 -> Play: the "Oh no!" intro and Birdy's dialogue sharp on the speaker; subtitles in the wide box.
+> 4. Walk the field ~2 min; HOME -> close; say "runs done" (logs with `[ft]` lines are fetched).
 
 - Base: a copy of `antoxa2584x/flatout2-sw` @ 375edee (newest toolkit and game
   layer). FO2's own notes: `docs/donor/flatout2-CLAUDE.md`, `docs/donor/flatout2-README.md`.
@@ -713,6 +712,11 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-10-22 · NROs from main (release gate 2).** Built from a fresh clone of main (WSL git refuses the
+  Windows-owned repo as "dubious ownership" even with `-c safe.directory`: clone from a `git bundle` made on
+  Windows), `/root/clx/build-main-{vk,gl}`, same cmake args as `switch/build.sh`. The clean clone showed
+  `make_logo.py` failing on main (no `assets/` dir): fixed (96e7c27, also on this branch). Eden GL of
+  `0.35.96e7c27`: "Oh no!" sharp, `bubble=wide`, no crash. ELFs `/root/clx/elf/clx-main-*`.
 - **2026-10-22 · main = squash of this branch, without game-derived files.** `src/logo.h` and `assets/icon.jpg`
   are made from the XBE's `$$XTIMAGE` (a1b9670), so main never gets this branch's history: main 69277f7 is one
   squash commit of switch-local-build up to 5ccc268 minus those two files (`.gitignore` on main lists them),
