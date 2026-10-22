@@ -36,6 +36,7 @@ def title_image(xbe):
 
 
 im = title_image(sys.argv[1]).resize((SIZE, SIZE), Image.LANCZOS)
+os.makedirs(os.path.join(ROOT, "assets"), exist_ok=True)   # not in git: a fresh clone has none
 im.convert("RGB").save(os.path.join(ROOT, "assets", "icon.jpg"), quality=92)
 
 bg = Image.new("RGBA", im.size, BG + (255,))
