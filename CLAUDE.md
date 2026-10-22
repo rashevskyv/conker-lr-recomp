@@ -11,12 +11,12 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-22; `0.103.2e90c3-vk` for `clx-vulkan.nro` (sha1 a8999ef2) and `0.103.2e90c3b` for `clx.nro` (9263f8d2); clx_env.txt and clx_options.txt not touched):**
-> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.103 in hbmenu and the grey 103 under the FPS digits.
-> 2. Cutscenes and dialogues ("Oh no!", Birdy at the context pad): the speaker is sharp now, only the background is soft.
-> 3. Camera: the vertical axis is the game's own by default, also with `camera=free`. `camera_invert_y=1` in clx_options.txt flips it.
-> 4. In the field, stop ~10 s where the FPS digits drop under 60; HOME -> close.
-> 5. Say "runs done": `clx_log_vk.txt` / `clx_log.txt` (`[ft]` lines) and `prof_vk.bin` / `prof.bin` are fetched over FTP.
+> **For the user, next console run (2026-10-22; `0.105.c095ab-vk` for `clx-vulkan.nro` (sha1 e418fff8) and `0.105.c095ab6` for `clx.nro` (ab4f27cc); read back and SHA-1 checked; clx_env.txt and clx_options.txt not touched):**
+> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.105 in hbmenu and the grey 105 under the FPS digits.
+> 2. Cutscenes and dialogues: the speaker sharp, only the background soft (since 0.103).
+> 3. Subtitles: the wide box is the default now (40 characters, up to 6 lines); `bubble=classic` in clx_options.txt gives the game's own. The `bubble_wrap/lines/height` lines can go.
+> 4. Camera: the game's vertical axis by default; `camera_invert_y=1` flips it.
+> 5. In the field, stop ~10 s where the FPS digits drop under 60; HOME -> close; say "runs done" (`[ft]` lines in the logs).
 
 - Base: a copy of `antoxa2584x/flatout2-sw` @ 375edee (newest toolkit and game
   layer). FO2's own notes: `docs/donor/flatout2-CLAUDE.md`, `docs/donor/flatout2-README.md`.
@@ -713,6 +713,10 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-10-22 · Wide subtitle box is the default (0.105).** `bubble=wide` (default: wrap 40, 6 lines, height 240),
+  `bubble=classic` (20 / 4 / 160); `bubble_wrap/_lines/_height` still override (`CLX_BUBBLE*`). Linux, overlay
+  `/root/clx/game_ov` with TrainingLevel string 29 at 120 characters: the field intro shows it in 4 lines of
+  <= 40 characters, the box on screen in 4:3 and 16:9 (`E:\conker-data\field_bub43.png`, `field_bub169.png`).
 - **2026-10-22 · Cutscenes blurred all over, GL and Vulkan (fixed in 0.103).** 0.100 still blurred "Oh no!" in
   Eden GL (at 30 and 60 Hz). Frame trace of that shot (Linux, `CLX_SKIP_CUTSCENES=0`, `RECOMP_FRAME_TRACE`):
   main 80A90000 -> 256x256 80CEC180 -> 128x128 80D4C280 -> composite on the main surface (blend ONE /
