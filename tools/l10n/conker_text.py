@@ -40,6 +40,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..'))
+sys.path.insert(0, HERE)
 from caff_text import caff_hash  # noqa: E402
 
 # tag expander 0x001F3110: names at 0x006B9D98, one code word each at 0x006B9E28
@@ -145,7 +146,7 @@ class Bank:
 
 # ---------------------------------------------------------------- layout
 
-TAG_RE = re.compile(r'\{([A-Z_]+)\}')
+TAG_RE = re.compile(r'\{([^{}]*)\}')   # 0x001F3110 takes any {...}; an unknown name gives a wrong code
 
 
 def units(text):
