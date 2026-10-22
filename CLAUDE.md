@@ -724,7 +724,11 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
   overwritten with text); with sizes, LSBL index/terminator/size and checksum fixed -> boots.
   Text pass 0x001F2BC0 (nodes from [0x00849794], text inline at node+0x28, 0x1000 bytes);
   font table 0x006BAEC8 (ConkerFont 0.81), current font [0x006BAF28]; wrap-and-fit
-  0x002AC1F0 (>3 lines: scale -0.05). The 4-line speech bubble not found yet.
+  0x002AC1F0 (>3 lines: scale -0.05). Speech bubble (full report: docs/conker-text-limits-picoripi.md):
+  line 0x00055810 (key lookup, tag expander 0x001F3110: {PARAGRAPH}=0x00BD, {PMARKER}=0x00FE) ->
+  0x000569A0 copies to bubble+0x2060 -> layout 0x000E0850 -> wrap 0x000DFD90 at 20 chars (W=0x14 at
+  0x000DFDF3/0x000DFE23; longer speech: length/(0.6 t)) -> more than 4 lines: height fixed 160
+  (0x00649428, cmp at 0x000E0B9C) and the text scrolls. Verified on Linux with a 120-char line.
 
 - **2026-10-21 · Corrupt NROs on the console after a push.** Symptom: Kefir Hub did not list
   Conker, hbl aborted on launch (Atmosphère report 01792595401_05c838df22834000, hbl+0x4688
