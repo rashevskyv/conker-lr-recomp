@@ -1099,28 +1099,34 @@ void sub_003FB030(void)
  * The lifted layout code reads those three numbers through the getters
  * below: tools/bubble_patch.py rewrites its literals in gen/recomp_0012.c
  * (sub_000DFD90 wrap, sub_000E0850 / sub_000E0CD0 / sub_000E0E00 layouts)
- * after every regen. With no variable set each getter returns the original
- * value, so the game is unchanged. Limits: wrap 1..255 characters, lines
- * 1..127 (a signed 8-bit compare), height > 0 pixels. clx_options.txt keys
- * on Switch: bubble_wrap=, bubble_lines=, bubble_height=. */
+ * after every regen. Default (the user's choice for the release): the wide
+ * box, 40 characters, 6 lines, height 240. CLX_BUBBLE=classic (clx_options
+ * bubble=classic) gives the title's 20 / 4 / 160. CLX_BUBBLE_WRAP / _LINES /
+ * _HEIGHT (bubble_wrap=, bubble_lines=, bubble_height=) override either.
+ * Limits: wrap 1..255 characters, lines 1..127 (a signed 8-bit compare),
+ * height > 0 pixels. */
 static int s_bubble_ready;
-static int32_t s_bubble_wrap = 20, s_bubble_lines = 4;
-static float s_bubble_height;
+static int32_t s_bubble_wrap = 40, s_bubble_lines = 6;
+static float s_bubble_height = 240.0f;
 
 static void bubble_load(void)
 {
     const char *w = getenv("CLX_BUBBLE_WRAP"), *l = getenv("CLX_BUBBLE_LINES"),
-               *h = getenv("CLX_BUBBLE_HEIGHT");
+               *h = getenv("CLX_BUBBLE_HEIGHT"), *m = getenv("CLX_BUBBLE");
     int wv = w ? atoi(w) : 0, lv = l ? atoi(l) : 0;
     float hv = h ? (float)atof(h) : 0.0f;
 
-    s_bubble_height = MEMF(0x00649428u);      /* 160.0, the title's own */
+    if (m && !strncmp(m, "classic", 7)) {
+        s_bubble_wrap = 20;
+        s_bubble_lines = 4;
+        s_bubble_height = MEMF(0x00649428u);  /* 160.0, the title's own */
+    }
     if (wv >= 1 && wv <= 255) s_bubble_wrap = wv;
     if (lv >= 1 && lv <= 127) s_bubble_lines = lv;
     if (hv > 0.0f && hv <= 2000.0f) s_bubble_height = hv;
-    if (w || l || h)
-        fprintf(stderr, "[bubble] subtitle box: wrap %d, lines %d, height %g\n",
-                (int)s_bubble_wrap, (int)s_bubble_lines, (double)s_bubble_height);
+    fprintf(stderr, "[bubble] subtitle box: wrap %d, lines %d, height %g (bubble=%s)\n",
+            (int)s_bubble_wrap, (int)s_bubble_lines, (double)s_bubble_height,
+            m && !strncmp(m, "classic", 7) ? "classic" : "wide");
     s_bubble_ready = 1;
 }
 

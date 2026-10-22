@@ -1082,6 +1082,8 @@ static void clk_hook(AppletHookType hook, void *param)
  *   camera=free          no automatic swing of the camera behind Conker
  *   camera_invert_y=1    flip the right stick's vertical axis, free and normal camera
  *                        (off: the game's own, stick down raises the view; camera_invert=1 too)
+ *   bubble=wide          subtitle box 40 characters x 6 lines, height 240 (default);
+ *                        bubble=classic: the game's 20 x 4, height 160 (CLX_BUBBLE)
  *   bubble_wrap=20       subtitle box: characters per line (CLX_BUBBLE_WRAP)
  *   bubble_lines=4       subtitle box: lines before the fixed height (CLX_BUBBLE_LINES)
  *   bubble_height=160    subtitle box: fixed height above that many lines (CLX_BUBBLE_HEIGHT)
@@ -1110,6 +1112,7 @@ static void options_load(void)
             else if (!strncmp(line, "camera=free", 11)) setenv("CLX_CAM_FREE", "1", 0);
             else if (!strncmp(line, "camera_invert_y=1", 17)
                      || !strncmp(line, "camera_invert=1", 15)) setenv("CLX_CAM_INVERT_Y", "1", 0);
+            else if (!strncmp(line, "bubble=", 7)) setenv("CLX_BUBBLE", line + 7, 0);
             else if (!strncmp(line, "bubble_wrap=", 12)) setenv("CLX_BUBBLE_WRAP", line + 12, 0);
             else if (!strncmp(line, "bubble_lines=", 13)) setenv("CLX_BUBBLE_LINES", line + 13, 0);
             else if (!strncmp(line, "bubble_height=", 14)) setenv("CLX_BUBBLE_HEIGHT", line + 14, 0);
