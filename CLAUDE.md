@@ -713,6 +713,33 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-10-22 · 60 fps and a free camera (research; options default off).**
+  - What holds 30 Hz: 0x002A78D0 (interval in dl) stores the D3D presentation interval at
+    byte 0x006C0268 (initial 2) and creates/resets the device with it; callers pass 2
+    (0x001F6B27, 0x001FA1FD, 0x002A6996, 0x002A9DD9 = 3 when [0x0084A144] != 0, 0x001F6AEC =
+    variable). D3D's Present then waits 2 vblanks; rewriting only the flip trap does nothing.
+  - The game step is time-based: 0x002A7B60 measures the frame time (rdtsc) into
+    [0x007FA21C]; the step [0x007FA218] = vblank ticks x 1/60 when [0x007819D5] is set,
+    otherwise measured, capped at 1 s; ticks [0x007FA20C] = interval + the vblank callback's
+    count (0x002A8020, registered at device+0x1DB4); totals [0x007F9F48]/[0x007F9F4C], frame
+    counter [0x007F9F60]; refresh [0x007F9F5C] = 60 (50 PAL; set at 0x002A7AE0).
+  - `fps=60` / `CLX_FPS=60`: wrapper turns interval 2 into 1. **Eden (GL, 120 s, field):**
+    36-52 fps (30 before), step alternates 0.017/0.033 s with ticks 1/2, game time stays real
+    time (41 frames x ~0.024 s per second), no new errors. `CLX_DT_LOG=1` logs the step.
+    Not verified: logic tied to the frame counter [0x007F9F60] (102 readers), physics and
+    animation speed, cutscene sync; uneven frame pacing (1-2 vblanks) on a 60 Hz screen.
+  - Console headroom (0.80 log, 30 fps, field): game thread 10-14 ms, executor 5-8 ms,
+    recording 7-10 ms, GPU submit->done ~11 ms per frame: each under 16.7 ms.
+  - Camera: 0x002F99A0 is a shared stick-to-rates routine (11 callers: player camera
+    0x0003CB17, vehicles 0x00385845/0x003AF141/0x003B1181/0x003B25E4, aiming 0x002BBB4F,
+    0x003A09E8, ...). Yaw angle [cam+4] -= rate [cam+8]; with the right stick idle the rate
+    gets [cam+0xC0] x [cam+0xBC] (auto-follow); pitch (pointer argument) is clamped to
+    settings +0x18/+0x1C; springs 12/16 smooth both. `camera=free` / `CLX_CAM_FREE=1` zeroes
+    +0xBC for the call. Linux: with it the view stays still when idle; without it the camera
+    drifts back (frames `E:\conker-data\cam_free.png`, `cam_follow.png`). The pitch's return
+    to its default is not in this routine (not found yet); both camera options act on all
+    11 users of the routine.
+
 - **2026-10-22 · Text banks (CAFF default.bin): growing strings corrupts the heap.** For the
   Picoripi translation (full notes: side-session notes `conker-text-limits-picoripi.md`; tool
   `tools/caff_text.py`). Loader 0x004065B0 -> header check 0x004072F0 ("CAFF", version

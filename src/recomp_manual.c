@@ -162,6 +162,21 @@ void sub_0053C190(void)
             if (last && (int32_t)(last - MEM32(esp + 4)) > 0)
                 MEM32(esp + 4) = last;
         }
+        {
+            /* CLX_DT_LOG=1: once a second, the game's frame step (0x002A7B60:
+             * [0x007FA218] seconds, [0x007FA20C] vblank ticks, frame counter
+             * [0x007F9F60]). At 60 Hz (CLX_FPS=60) the step should halve. */
+            static int dtlog = -1;
+            static uint32_t frames;
+            if (dtlog < 0) {
+                const char *e = getenv("CLX_DT_LOG");
+                dtlog = e && *e == '1';
+            }
+            if (dtlog && (MEM32(esp) == 0x0053D75Eu || MEM32(esp) == 0x0053D7A0u)
+                    && ++frames % 30 == 0)
+                fprintf(stderr, "[dt] step %.4f s, ticks %u, frame %u\n",
+                        (double)MEMF(0x007FA218u), MEM32(0x007FA20Cu), MEM32(0x007F9F60u));
+        }
         sub_0053C190_gen();
         return;
     }
