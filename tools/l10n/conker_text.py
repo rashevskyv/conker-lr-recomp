@@ -294,12 +294,16 @@ def export(text_dir, lang, bubble, font_path=None):
            'font_path': os.path.abspath(font_path) if font else None,
            'note': 'Edit "text" only. Keep {TAGS}. Run "check" after edits; "import" writes the banks.',
            'strings': []}
+    voice = _voices(os.path.join(text_dir, '..', '..', 'Audio'))
     for bank in sorted(os.listdir(os.path.join(text_dir, lang))):
         p = os.path.join(text_dir, lang, bank, 'default.bin')
         if not os.path.exists(p):
             continue
         b = Bank(open(p, 'rb').read())
         snd = b.sounds()
+        for lst in snd.values():
+            for s in lst:
+                s.update(voice.get(s['file'].lower().rsplit('.', 1)[0], {}))
         for sid in b.order:
             key = b.keys.get(sid)
             e = {'bank': bank, 'id': sid, 'key': key, 'source': b.texts[sid], 'text': b.texts[sid]}
@@ -312,6 +316,23 @@ def export(text_dir, lang, bubble, font_path=None):
                 e['kind'] = 'ui'
             out['strings'].append(e)
     annotate(out, font)
+    return out
+
+
+def _voices(audio_dir):
+    """{cue name: {xwb, wave, wav, seconds}} for cutscene speech (conker_audio.speech_cues)."""
+    if not os.path.exists(os.path.join(audio_dir, 'conker_sb.bin')):
+        return {}
+    from conker_audio import WaveBank, speech_cues, wav_name
+    out, banks = {}, {}
+    for name, c in speech_cues(audio_dir).items():
+        if not c['xwb']:
+            continue
+        if c['xwb'] not in banks:
+            banks[c['xwb']] = WaveBank(os.path.join(audio_dir, c['xwb'] + '.xwb'))
+        e = banks[c['xwb']].entries[c['wave']]
+        out[name] = {'xwb': c['xwb'], 'wave': c['wave'], 'seconds': e['duration'],
+                     'wav': '%s/%s' % (c['xwb'], wav_name(e, name))}
     return out
 
 
