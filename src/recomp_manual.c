@@ -933,7 +933,9 @@ void sub_002F99A0(void)
         e = getenv("CLX_CAM_FREE");
         free_cam = e && *e == '1';
         e = getenv("CLX_CAM_INVERT_Y");
-        invert_y = e && *e == '1';
+        /* camera=free is a modern orbit camera: stick up looks up unless
+         * CLX_CAM_INVERT_Y=0 says otherwise. */
+        invert_y = e ? *e == '1' : free_cam;
         if (invert_y)
             fprintf(stderr, "[cam] vertical axis inverted (CLX_CAM_INVERT_Y)\n");
         fprintf(stderr, "[cam] pitch speed x%g (CLX_CAM_PITCH), auto-follow %s (CLX_CAM_FREE)\n",
@@ -959,10 +961,28 @@ void sub_002F99A0(void)
         ry = (int32_t)MEM32(inp + 0x18);
         MEM32(inp + 0x18) = (uint32_t)(-ry);
     }
-    saved = MEMF(cfg);
-    MEMF(cfg) = saved * k;
-    sub_002F99A0_gen();
-    MEMF(cfg) = saved;
+    /* camera=free: no ramp-up (settings +0x0C/+0x10 lerp the rate from 1 to
+     * 2 over +0x14 seconds of holding: both 1.5, a constant speed) and a
+     * wider pitch range (+0x18/+0x1C, -45/55 in the first field: -55/65).
+     * Restored after the call (the settings are shared). */
+    {
+        float r0 = 0.0f, r1 = 0.0f, lo = 0.0f, hi = 0.0f;
+        if (free_cam) {
+            r0 = MEMF(cfg + 0x0C); r1 = MEMF(cfg + 0x10);
+            lo = MEMF(cfg + 0x18); hi = MEMF(cfg + 0x1C);
+            MEMF(cfg + 0x0C) = 1.5f; MEMF(cfg + 0x10) = 1.5f;
+            if (lo < 0.0f && lo > -60.0f) MEMF(cfg + 0x18) = lo - 10.0f;
+            if (hi > 0.0f && hi < 70.0f) MEMF(cfg + 0x1C) = hi + 10.0f;
+        }
+        saved = MEMF(cfg);
+        MEMF(cfg) = saved * k;
+        sub_002F99A0_gen();
+        MEMF(cfg) = saved;
+        if (free_cam) {
+            MEMF(cfg + 0x0C) = r0; MEMF(cfg + 0x10) = r1;
+            MEMF(cfg + 0x18) = lo; MEMF(cfg + 0x1C) = hi;
+        }
+    }
     if (invert_y && inp >= 0x00010000u && inp < 0x04000000u)
         MEM32(inp + 0x18) = (uint32_t)ry;
     if (free_cam)

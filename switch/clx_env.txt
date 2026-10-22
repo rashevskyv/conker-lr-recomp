@@ -60,7 +60,7 @@ RECOMP_FPS_OSD=1
 # Input lag: one "[lat]" line per pad change in clx_log.txt (pad -> frame decoded
 # -> submitted -> GPU done, ms). Present waits on the last frame (CLX_LOW_LATENCY=0:
 # the title's two frames in flight).
-RECOMP_LAT_TRACE=1
+#RECOMP_LAT_TRACE=1
 # Title menu: 1 = the cursor starts on Game 1 (single player; A -> New Game / Play),
 # 0 = the title's own start on Xbox Live & Co (multiplayer).
 CLX_START_SINGLE=1
