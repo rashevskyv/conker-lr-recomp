@@ -76,6 +76,11 @@ fail() { echo "error: $*" >&2; exit 1; }
 [ -f "$DEVKITPRO/portlibs/switch/include/SDL2/SDL.h" ] || fail "switch-sdl2 missing"
 [ -f "$GEN/recomp_funcs.h" ] || fail "no generated code in $GEN (run tools/regen.sh)"
 [ -f "$GAME/default.xbe" ] || fail "no extracted disc in $GAME"
+# The icon and the GL loader's logo come from the XBE's own title image; they
+# are made here from the user's default.xbe, never kept in git.
+if [ ! -f "$REPO/src/logo.h" ] || [ ! -f "$REPO/assets/icon.jpg" ]; then
+    python3 "$REPO/tools/make_logo.py" "$GAME/default.xbe" || fail "tools/make_logo.py failed (needs Pillow)"
+fi
 
 if [ -z "${JOBS:-}" ]; then
     mem_mb=$(( $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) / 1024 ))

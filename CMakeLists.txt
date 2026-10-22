@@ -161,6 +161,14 @@ if(NINTENDO_SWITCH)
     endif()
     set(NFSU2_SWITCH_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.jpg" CACHE FILEPATH
         "256x256 JPEG icon (libnx default when empty)")
+    # Icon and logo come from the user's XBE (switch/build.sh runs make_logo.py).
+    if(NOT NFSU2_VULKAN AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/logo.h")
+        message(FATAL_ERROR "src/logo.h missing: python3 tools/make_logo.py <game>/default.xbe")
+    endif()
+    if(NOT EXISTS "${NFSU2_SWITCH_ICON}")
+        message(WARNING "${NFSU2_SWITCH_ICON} missing (tools/make_logo.py makes it): libnx's default icon")
+        set(NFSU2_SWITCH_ICON "")
+    endif()
 
     if(NFSU2_VULKAN)
         # No GL: SDL is only the audio output; NVK comes with nv2a_vk.
