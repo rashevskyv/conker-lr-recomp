@@ -11,11 +11,12 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-22; hbmenu shows `0.96.e2a3fe-vk` for `clx-vulkan.nro` (sha1 caf687ca) and `0.96.e2a3fe7` for `clx.nro` (d69567ec); read back and SHA-1 checked; `clx_env.txt` pushed with `RECOMP_FRAME_STATS=1`; clx_options.txt not touched):**
-> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.96 in hbmenu and the grey 96 under the FPS digits.
-> 2. Game 1 -> Play. In the field, walk ~2 min; stop for ~10 s at each place where the FPS digits drop under 60 and note the place.
-> 3. HOME -> close. Then the same 1-2 min with `clx.nro` (GL) for comparison.
-> 4. Say "runs done": `clx_log_vk.txt` / `clx_log.txt` (one `[ft]` frame-cost line per second) and `prof_vk.bin` / `prof.bin` are fetched over FTP.
+> **For the user, next console run (2026-10-22; `0.100.543575-vk` for `clx-vulkan.nro` (sha1 47eb29ac) and `0.100.543575a` for `clx.nro` (379ce7a5); pushed by a waiting job when the console's FTP is up, read back and SHA-1 checked; clx_env.txt and clx_options.txt not touched):**
+> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.100 in hbmenu and the grey 100 under the FPS digits.
+> 2. Walk to Birdy's context pad (the dialogue from the blurred screenshots): the picture stays sharp now.
+> 3. Subtitle box: with `bubble_wrap=40`, `bubble_lines=6`, `bubble_height=240` in clx_options.txt (already there), lines are ~40 characters wide.
+> 4. In the field, stop ~10 s where the FPS digits drop under 60; HOME -> close; the same 1-2 min with `clx.nro`.
+> 5. Say "runs done": `clx_log_vk.txt` / `clx_log.txt` (`[ft]` lines) and `prof_vk.bin` / `prof.bin` are fetched over FTP.
 
 - Base: a copy of `antoxa2584x/flatout2-sw` @ 375edee (newest toolkit and game
   layer). FO2's own notes: `docs/donor/flatout2-CLAUDE.md`, `docs/donor/flatout2-README.md`.
@@ -712,6 +713,23 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-10-22 · Whole picture blurred at context-pad dialogues (Vulkan; fixed in 0.100).** User screenshots
+  (`E:\conker-data\screenshots\2026102218561200-*.jpg`, `...18562800-*.jpg`, 0.96 Vulkan): the Birdy dialogue
+  blurred all over. Cause: the depth-of-field pass samples the Z buffer (0x80BC0000) as a LIN_R8G8B8A8
+  texture; GL got `depth_as_color` on 2026-10-18, Vulkan read stale guest memory. Fix (`nv2a_vk.c`):
+  `depth_as_color` packs the depth image into Z24S8 bytes (R = z >> 16, G = z >> 8, B = z, A = 0) in a
+  small pass; depth images get SAMPLED usage only for addresses the title samples (`s_zs_va`, the
+  first such frame reads nothing), so other depth images keep the ZCULL-friendly usage. Log:
+  `[VK] Z buffer 0x80BC0000 sampled as a texture`. Linux lavapipe does not reproduce the bug: the
+  new-game opening looks the same before and after (`E:\conker-data\open_open_before2.png` /
+  `open_open_bubble.png`; there the stale guest bytes happen to give a sane mask). The fix is the GL
+  mechanism proven on 2026-10-18; the console run of 0.100 is the check.
+- **2026-10-22 · Subtitle box patch applied (Picoripi, `C:\RomHacking_scratch\conker_lr\bubble_patch\HANDOVER.md`).**
+  `git am -3` of the v2-24b72f1 patches (034cc22, 543575a; one conflict in `switch_nx.c`, both sides kept).
+  `tools/bubble_patch.py /root/clx/gen` rewrote the 11 sites in `recomp_0012.c` (backup
+  `/root/clx/recomp_0012.c.prebubble`); `tools/regen.sh` runs it after every regen. Options `bubble_wrap`,
+  `bubble_lines`, `bubble_height` (env `CLX_BUBBLE_*`). Linux: Berri's phone message wraps at ~40 characters
+  with 40/6/240; Eden GL logs `[bubble] subtitle box: wrap 40, lines 6, height 240`.
 - **2026-10-22 · Frame cost line `[ft]` (`RECOMP_FRAME_STATS=1`, in `switch/clx_env.txt`).** Once a second: fps,
   frame ms avg/max, CPU ms per frame of the game / executor / recording / present threads (Horizon
   thread ticks, Linux CLOCK_THREAD_CPUTIME), the game's wait in BlockOnTime 0x0053C190 (avg/max),
