@@ -11,11 +11,11 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-22; hbmenu shows `0.92.c7bd48-vk` for `clx-vulkan.nro` (sha1 62dbbfa5) and `0.92.c7bd485` for `clx.nro` (39928037); read back and SHA-1 checked; the console's clx_options.txt has aspect=16:9, fps=60, camera=free):**
-> 1. Launch `clx-vulkan.nro` (hold R on a game). Check the version in hbmenu.
-> 2. 16:9: the rocks at the left and right edges should have no holes now.
-> 3. 60 fps is on (`fps=60`): read the FPS digits (grey 92 under them); check game speed and one cutscene's sync.
-> 4. Camera: `camera=free` (no swing back). To try the inverted vertical axis (stick up looks up), add `camera_invert=1`.
+> **For the user, next console run (2026-10-22; hbmenu shows `0.94.99ac5c-vk` for `clx-vulkan.nro` (sha1 3e7c6140) and `0.94.99ac5ce` for `clx.nro` (563a8e56); read back and SHA-1 checked; `clx_env.txt` pushed (latency trace off); the console's clx_options.txt (aspect=16:9, fps=60, camera=free, bubble_*) not touched):**
+> 1. Launch `clx-vulkan.nro` (hold R on a game). Check the version 0.94 in hbmenu and the grey 94 under the FPS digits.
+> 2. 16:9: the rocks at the left and right edges have no holes (fixed since 0.92).
+> 3. 60 fps (`fps=60`): Eden field 57-61, some views a steady 30 (a frame over 16.7 ms waits for the next vblank). For a steadier 60 try `scale_handheld=125` or `fxaa=0` in clx_options.txt.
+> 4. Camera `camera=free`: right stick orbits, stick up looks up (no `camera_invert` needed; `CLX_CAM_INVERT_Y=0` in clx_env.txt gives the game's axis back), no swing back, wider pitch limits.
 > 5. Say "runs done": logs `clx_log_vk.txt` / `clx_log.txt` and `prof_vk.bin` / `prof.bin` are fetched over FTP.
 
 - Base: a copy of `antoxa2584x/flatout2-sw` @ 375edee (newest toolkit and game
