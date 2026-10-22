@@ -11,12 +11,11 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-22; hbmenu shows `0.94.99ac5c-vk` for `clx-vulkan.nro` (sha1 3e7c6140) and `0.94.99ac5ce` for `clx.nro` (563a8e56); read back and SHA-1 checked; `clx_env.txt` pushed (latency trace off); the console's clx_options.txt (aspect=16:9, fps=60, camera=free, bubble_*) not touched):**
-> 1. Launch `clx-vulkan.nro` (hold R on a game). Check the version 0.94 in hbmenu and the grey 94 under the FPS digits.
-> 2. 16:9: the rocks at the left and right edges have no holes (fixed since 0.92).
-> 3. 60 fps (`fps=60`): Eden field 57-61, some views a steady 30 (a frame over 16.7 ms waits for the next vblank). For a steadier 60 try `scale_handheld=125` or `fxaa=0` in clx_options.txt.
-> 4. Camera `camera=free`: right stick orbits, stick up looks up (no `camera_invert` needed; `CLX_CAM_INVERT_Y=0` in clx_env.txt gives the game's axis back), no swing back, wider pitch limits.
-> 5. Say "runs done": logs `clx_log_vk.txt` / `clx_log.txt` and `prof_vk.bin` / `prof.bin` are fetched over FTP.
+> **For the user, next console run (2026-10-22; hbmenu shows `0.96.e2a3fe-vk` for `clx-vulkan.nro` (sha1 caf687ca) and `0.96.e2a3fe7` for `clx.nro` (d69567ec); read back and SHA-1 checked; `clx_env.txt` pushed with `RECOMP_FRAME_STATS=1`; clx_options.txt not touched):**
+> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.96 in hbmenu and the grey 96 under the FPS digits.
+> 2. Game 1 -> Play. In the field, walk ~2 min; stop for ~10 s at each place where the FPS digits drop under 60 and note the place.
+> 3. HOME -> close. Then the same 1-2 min with `clx.nro` (GL) for comparison.
+> 4. Say "runs done": `clx_log_vk.txt` / `clx_log.txt` (one `[ft]` frame-cost line per second) and `prof_vk.bin` / `prof.bin` are fetched over FTP.
 
 - Base: a copy of `antoxa2584x/flatout2-sw` @ 375edee (newest toolkit and game
   layer). FO2's own notes: `docs/donor/flatout2-CLAUDE.md`, `docs/donor/flatout2-README.md`.
@@ -713,6 +712,16 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-10-22 · Frame cost line `[ft]` (`RECOMP_FRAME_STATS=1`, in `switch/clx_env.txt`).** Once a second: fps,
+  frame ms avg/max, CPU ms per frame of the game / executor / recording / present threads (Horizon
+  thread ticks, Linux CLOCK_THREAD_CPUTIME), the game's wait in BlockOnTime 0x0053C190 (avg/max),
+  GPU ms (Vulkan timestamps at the start of the frame's first command buffer and the end of its
+  last: a span, idle gaps between early submits count), the recording thread's frame-slot fence
+  wait and present/acquire wait, draws, programs compiled, textures uploaded. Code:
+  `xboxrecomp/src/platform/frame_stats.c`. Linux lavapipe field (16:9, fps=60): 19-21 fps, game 7-8,
+  exec 3, rec 5 ms CPU, game fence wait 42-44 ms, GPU 45-49 ms (lavapipe is the limit there). Eden
+  reports thread ticks only for the calling thread (game/exec read 0; the console's `[perf]` per-thread
+  line shows it reports all threads). Eden GL field: 60 fps at ~285 draws, 30 fps at ~811 draws.
 - **2026-10-22 · 60 fps and a free camera (research; options default off).**
   - What holds 30 Hz: 0x002A78D0 (interval in dl) stores the D3D presentation interval at
     byte 0x006C0268 (initial 2) and creates/resets the device with it; callers pass 2
