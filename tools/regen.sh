@@ -42,3 +42,5 @@ python3 -m tools.recomp "$XBE" --game-name "Conker: Live & Reloaded" --all --spl
     --gen-dir "$GEN" --exclude-manual "$HERE/src/recomp_manual.c" \
     --mmio-sections DSOUND,XPP,D3D,D3DX,XGRPH,XMV \
     ${TRACE_FUNCS:+--trace-functions "$TRACE_FUNCS"}
+# Subtitle box getters (src/recomp_manual.c): the lifter writes the literals.
+python3 "$HERE/tools/bubble_patch.py" "$GEN"

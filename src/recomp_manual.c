@@ -1091,3 +1091,53 @@ void sub_003FB030(void)
     sub_003FB030_gen();
     MEMF(c + 0x108) = a;
 }
+
+/* ── Subtitle box size (CLX_BUBBLE_WRAP / _LINES / _HEIGHT) ──────
+ *
+ * The speech bubble wraps at 20 characters, shows up to 4 lines, and above
+ * 4 lines has a fixed height of 160.0 (docs/conker-text-limits-picoripi.md).
+ * The lifted layout code reads those three numbers through the getters
+ * below: tools/bubble_patch.py rewrites its literals in gen/recomp_0012.c
+ * (sub_000DFD90 wrap, sub_000E0850 / sub_000E0CD0 / sub_000E0E00 layouts)
+ * after every regen. With no variable set each getter returns the original
+ * value, so the game is unchanged. Limits: wrap 1..255 characters, lines
+ * 1..127 (a signed 8-bit compare), height > 0 pixels. clx_options.txt keys
+ * on Switch: bubble_wrap=, bubble_lines=, bubble_height=. */
+static int s_bubble_ready;
+static int32_t s_bubble_wrap = 20, s_bubble_lines = 4;
+static float s_bubble_height;
+
+static void bubble_load(void)
+{
+    const char *w = getenv("CLX_BUBBLE_WRAP"), *l = getenv("CLX_BUBBLE_LINES"),
+               *h = getenv("CLX_BUBBLE_HEIGHT");
+    int wv = w ? atoi(w) : 0, lv = l ? atoi(l) : 0;
+    float hv = h ? (float)atof(h) : 0.0f;
+
+    s_bubble_height = MEMF(0x00649428u);      /* 160.0, the title's own */
+    if (wv >= 1 && wv <= 255) s_bubble_wrap = wv;
+    if (lv >= 1 && lv <= 127) s_bubble_lines = lv;
+    if (hv > 0.0f && hv <= 2000.0f) s_bubble_height = hv;
+    if (w || l || h)
+        fprintf(stderr, "[bubble] subtitle box: wrap %d, lines %d, height %g\n",
+                (int)s_bubble_wrap, (int)s_bubble_lines, (double)s_bubble_height);
+    s_bubble_ready = 1;
+}
+
+int32_t clx_bubble_wrap(void)
+{
+    if (!s_bubble_ready) bubble_load();
+    return s_bubble_wrap;
+}
+
+int32_t clx_bubble_line_limit(void)
+{
+    if (!s_bubble_ready) bubble_load();
+    return s_bubble_lines;
+}
+
+float clx_bubble_height(void)
+{
+    if (!s_bubble_ready) bubble_load();
+    return s_bubble_height;
+}
