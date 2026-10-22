@@ -1080,7 +1080,8 @@ static void clk_hook(AppletHookType hook, void *param)
  *                        in clx_env.txt wins.
  *   fps=60               ask the game for 60 Hz (default 30; experimental)
  *   camera=free          no automatic swing of the camera behind Conker
- *   camera_invert=1      right stick up looks up (the game: stick down raises the view)
+ *   camera_invert_y=1    flip the right stick's vertical axis, free and normal camera
+ *                        (off: the game's own, stick down raises the view; camera_invert=1 too)
  *   bubble_wrap=20       subtitle box: characters per line (CLX_BUBBLE_WRAP)
  *   bubble_lines=4       subtitle box: lines before the fixed height (CLX_BUBBLE_LINES)
  *   bubble_height=160    subtitle box: fixed height above that many lines (CLX_BUBBLE_HEIGHT)
@@ -1107,7 +1108,8 @@ static void options_load(void)
             else if (!strncmp(line, "aspect=4:3", 10)) setenv("CLX_ASPECT", "4:3", 0);
             else if (!strncmp(line, "fps=60", 6)) setenv("CLX_FPS", "60", 0);
             else if (!strncmp(line, "camera=free", 11)) setenv("CLX_CAM_FREE", "1", 0);
-            else if (!strncmp(line, "camera_invert=1", 15)) setenv("CLX_CAM_INVERT_Y", "1", 0);
+            else if (!strncmp(line, "camera_invert_y=1", 17)
+                     || !strncmp(line, "camera_invert=1", 15)) setenv("CLX_CAM_INVERT_Y", "1", 0);
             else if (!strncmp(line, "bubble_wrap=", 12)) setenv("CLX_BUBBLE_WRAP", line + 12, 0);
             else if (!strncmp(line, "bubble_lines=", 13)) setenv("CLX_BUBBLE_LINES", line + 13, 0);
             else if (!strncmp(line, "bubble_height=", 14)) setenv("CLX_BUBBLE_HEIGHT", line + 14, 0);

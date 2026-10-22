@@ -941,9 +941,9 @@ void sub_002F99A0(void)
         e = getenv("CLX_CAM_FREE");
         free_cam = e && *e == '1';
         e = getenv("CLX_CAM_INVERT_Y");
-        /* camera=free is a modern orbit camera: stick up looks up unless
-         * CLX_CAM_INVERT_Y=0 says otherwise. */
-        invert_y = e ? *e == '1' : free_cam;
+        /* Off by default, with camera=free too (the user's choice,
+         * 2026-10-22): camera_invert_y=1 in clx_options.txt turns it on. */
+        invert_y = e && *e == '1';
         if (invert_y)
             fprintf(stderr, "[cam] vertical axis inverted (CLX_CAM_INVERT_Y)\n");
         fprintf(stderr, "[cam] pitch speed x%g (CLX_CAM_PITCH), auto-follow %s (CLX_CAM_FREE)\n",
