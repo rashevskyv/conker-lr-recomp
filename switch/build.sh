@@ -52,6 +52,10 @@ else
     VK_ARGS=(-DNFSU2_VULKAN=OFF)
 fi
 
+# NFSU2_SWITCH_VERSION_OVERRIDE: NRO version text instead of the git one (max 15 bytes).
+VER_ARGS=()
+[ -n "${NFSU2_SWITCH_VERSION_OVERRIDE:-}" ] && VER_ARGS=(-DNFSU2_SWITCH_VERSION_OVERRIDE="$NFSU2_SWITCH_VERSION_OVERRIDE")
+
 LTO_ARGS=(-DNFSU2_LTO=OFF)
 if [ "${LTO:-0}" = "1" ]; then
     [ -z "${BUILD_DIR:-}" ] && BUILD="$BUILD-lto"
@@ -84,7 +88,7 @@ cmake -S "$REPO" -B "$BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DXBOXRECOMP_DIR="$TK" -DNFSU2_GEN_DIR="$GEN" \
     -DNFSU2_SWITCH_ICON="$REPO/assets/icon.jpg" "${VK_ARGS[@]}" "${FF_ARGS[@]}" \
-    "${LTO_ARGS[@]}" >/dev/null
+    "${LTO_ARGS[@]}" "${VER_ARGS[@]}" >/dev/null
 ninja -C "$BUILD" -j"$JOBS"
 
 DEST="$SD/switch/clx"
