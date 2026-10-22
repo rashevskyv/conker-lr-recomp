@@ -916,8 +916,9 @@ extern void sub_002F99A0_gen(void);
 void sub_002F99A0(void)
 {
     static float k = -1.0f;
-    static int free_cam = -1;
-    uint32_t cam = ecx, cfg;
+    static int free_cam = -1, invert_y = 0;
+    uint32_t cam = ecx, cfg, inp = eax;
+    int32_t ry = 0;
     float saved = 0.0f, follow = 0.0f;
 
     if (k < 0.0f) {
@@ -931,11 +932,15 @@ void sub_002F99A0(void)
             k = 1.0f;
         e = getenv("CLX_CAM_FREE");
         free_cam = e && *e == '1';
+        e = getenv("CLX_CAM_INVERT_Y");
+        invert_y = e && *e == '1';
+        if (invert_y)
+            fprintf(stderr, "[cam] vertical axis inverted (CLX_CAM_INVERT_Y)\n");
         fprintf(stderr, "[cam] pitch speed x%g (CLX_CAM_PITCH), auto-follow %s (CLX_CAM_FREE)\n",
                 (double)k, free_cam ? "off" : "on");
     }
     cfg = cam ? MEM32(cam) : 0;
-    if (cfg < 0x00010000u || cfg >= 0x04000000u || (k == 1.0f && !free_cam)) {
+    if (cfg < 0x00010000u || cfg >= 0x04000000u || (k == 1.0f && !free_cam && !invert_y)) {
         sub_002F99A0_gen();
         return;
     }
@@ -947,10 +952,19 @@ void sub_002F99A0(void)
         follow = MEMF(cam + 0xBC);
         MEMF(cam + 0xBC) = 0.0f;
     }
+    /* CLX_CAM_INVERT_Y=1: the input block (eax) holds the right stick's
+     * vertical axis negated at +0x18 (0x0004D470); stick down raised the
+     * view. Flipped for the call: stick up looks up, as most modern games. */
+    if (invert_y && inp >= 0x00010000u && inp < 0x04000000u) {
+        ry = (int32_t)MEM32(inp + 0x18);
+        MEM32(inp + 0x18) = (uint32_t)(-ry);
+    }
     saved = MEMF(cfg);
     MEMF(cfg) = saved * k;
     sub_002F99A0_gen();
     MEMF(cfg) = saved;
+    if (invert_y && inp >= 0x00010000u && inp < 0x04000000u)
+        MEM32(inp + 0x18) = (uint32_t)ry;
     if (free_cam)
         MEMF(cam + 0xBC) = follow;
 }
@@ -1005,18 +1019,42 @@ extern void sub_003FB030_gen(void);
 
 void sub_003FB030(void)
 {
-    static int horplus = -1;
+    static int horplus = -1, persist = 1;
     uint32_t c = ecx;
     float a;
 
     if (horplus < 0) {
         const char *e = getenv("CLX_ASPECT");
         horplus = e && strcmp(e, "16:9") == 0;
+        e = getenv("CLX_HORPLUS_PERSIST");
+        persist = !(e && *e == '0');
         fprintf(stderr, "[aspect] %s\n", horplus ? "16:9 Hor+ (CLX_ASPECT=16:9)"
                                                  : "4:3 (CLX_ASPECT=16:9 for Hor+ 16:9)");
     }
     if (!horplus || !c || (MEM8(c + 8) & 3)
             || MEMF(c + 0xDC) != 640.0f || MEMF(c + 0xE0) != 480.0f) {
+        sub_003FB030_gen();
+        return;
+    }
+    if (persist) {
+        /* Keep the widened aspect in the context, so code that reads it
+         * outside this call (culling) sees 16:9 too. A small table of the
+         * values we wrote: widen only an aspect the game set itself. */
+        static struct { uint32_t ctx; float mine; } tab[16];
+        int i, slot = -1;
+        a = MEMF(c + 0x108);
+        for (i = 0; i < 16; i++)
+            if (tab[i].ctx == c) { slot = i; break; }
+        if (slot < 0) {
+            for (i = 0; i < 16 && tab[i].ctx; i++) { }
+            slot = i < 16 ? i : 0;
+            tab[slot].ctx = c;
+            tab[slot].mine = 0.0f;
+        }
+        if (a != tab[slot].mine) {
+            tab[slot].mine = a * (4.0f / 3.0f);
+            MEMF(c + 0x108) = tab[slot].mine;
+        }
         sub_003FB030_gen();
         return;
     }
