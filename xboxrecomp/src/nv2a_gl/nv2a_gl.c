@@ -859,12 +859,15 @@ static GLuint surf_snapshot(const GlSurf *rt)
  * with A and R swapped the frame washed out white); in GL the depth lives in a
  * texture the guest's memory never sees, and the pass read stale bytes: the
  * whole cutscene frame came out blurred. A pass packs the GL depth into
- * those bytes (stencil left 0). */
+ * those bytes (stencil left 0), in the byte order of the format sampled
+ * (nv2a_depth_texel_order): the composite after the blur reads the same
+ * buffer as LIN_A8B8G8R8 (0x3F, alpha = the top depth byte); packed in the
+ * 0x41 order its alpha was the stencil and every cutscene stayed blurred. */
 static GLuint compile(GLenum type, const char *const *src, int n);
 static GLuint s_zc_tex, s_zc_fbo, s_zc_prog, s_zc_vao;
 static GLsizei s_zc_w, s_zc_h;
 
-static GLuint depth_as_color(const GlDepth *d)
+static GLuint depth_as_color(const GlDepth *d, uint32_t fmt)
 {
     GLint fbo = 0, prog = 0, vp[4], sc = 0;
 
@@ -880,11 +883,13 @@ static GLuint depth_as_color(const GlDepth *d)
         static const char *fs[1] = {
             "#version 330 core\n"
             "uniform sampler2D z;\n"
+            "uniform int order;\n"
             "in vec2 uv;\n"
             "out vec4 o;\n"
             "void main() {\n"
             "    uint v = uint(texture(z, uv).r * 16777215.0 + 0.5);\n"
-            "    o = vec4(float(v >> 16), float((v >> 8) & 255u), float(v & 255u), 0.0) / 255.0;\n"
+            "    uvec4 sh = ((uvec4(uint(order)) >> uvec4(0u, 2u, 4u, 6u)) & 3u) * 8u;\n"
+            "    o = vec4((uvec4(v << 8) >> sh) & 255u) / 255.0;\n"
             "}\n" };
         GLuint v = compile(GL_VERTEX_SHADER, vs, 1), f = compile(GL_FRAGMENT_SHADER, fs, 1);
         GLint ok = 0;
@@ -934,6 +939,7 @@ static GLuint depth_as_color(const GlDepth *d)
     glColorMask(1, 1, 1, 1);
     glUseProgram(s_zc_prog);
     glUniform1i(glGetUniformLocation(s_zc_prog, "z"), (GLint)(s_active_unit));
+    glUniform1i(glGetUniformLocation(s_zc_prog, "order"), (GLint)nv2a_depth_texel_order(fmt));
     glBindTexture(GL_TEXTURE_2D, d->rb);
     glBindVertexArray(s_zc_vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -995,7 +1001,7 @@ static void bind_stage(const uint32_t *regs, int i, float scale[2])
             if (s_depth[k].rb && s_depth[k].va == va && s_depth[k].w
                 && (!d || s_depth[k].used > d->used))
                 d = &s_depth[k];
-        tex = d ? depth_as_color(d) : 0;
+        tex = d ? depth_as_color(d, color) : 0;
         if (tex)
             rt_scale(w, h, d->w, d->h, d->aa_sx, d->aa_sy, scale);
         else

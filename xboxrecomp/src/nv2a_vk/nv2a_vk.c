@@ -1722,7 +1722,8 @@ volatile int nv2a_vk_cube_maps = 1;
  * the same bytes. Our depth lives in an image the guest's memory never
  * sees, so the pass read stale bytes and the whole frame came out blurred.
  * A pass packs the depth into those bytes, as the NV2A's Z24S8 dword
- * (z << 8) | s: R = z >> 16, G = z >> 8, B = z, A = stencil (0).
+ * (z << 8) | s (stencil 0), in the byte order of the format sampled
+ * (nv2a_depth_texel_order: the blur mask reads 0x41, the composite 0x3F).
  * The first time an address is sampled its depth image is remade with
  * SAMPLED usage (zs_wanted), so that one frame reads nothing. */
 static VkShaderModule compile(glslang_stage_t stage, const char *src);
@@ -1733,7 +1734,7 @@ static VkPipeline s_zc_pipe;
 static int s_zc_failed;
 static VkSurf s_zc;                     /* the packed copy (image, view, pw, ph) */
 static VkImage s_zc_from;               /* the depth image and generation it holds */
-static uint32_t s_zc_gen;
+static uint32_t s_zc_gen, s_zc_order;
 
 static int zc_pipe(void)
 {
@@ -1746,10 +1747,12 @@ static int zc_pipe(void)
     static const char fsrc[] =
         "#version 450\n"
         "layout(set = 0, binding = 0) uniform sampler2D z;\n"
+        "layout(push_constant) uniform P { uint order; } pc;\n"
         "layout(location = 0) out vec4 o;\n"
         "void main() {\n"
         "    uint v = uint(texelFetch(z, ivec2(gl_FragCoord.xy), 0).r * 16777215.0 + 0.5);\n"
-        "    o = vec4(float(v >> 16), float((v >> 8) & 255u), float(v & 255u), 0.0) / 255.0;\n"
+        "    uvec4 sh = ((uvec4(pc.order) >> uvec4(0u, 2u, 4u, 6u)) & 3u) * 8u;\n"
+        "    o = vec4((uvec4(v << 8) >> sh) & 255u) / 255.0;\n"
         "}\n";
     VkGraphicsPipelineCreateInfo ci = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
     VkPipelineShaderStageCreateInfo st[2];
@@ -1774,6 +1777,7 @@ static int zc_pipe(void)
                                            VK_SHADER_STAGE_FRAGMENT_BIT, NULL };
         VkDescriptorSetLayoutCreateInfo lci = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
         VkPipelineLayoutCreateInfo pli = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+        VkPushConstantRange pr = { VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4 };
         lci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
         lci.bindingCount = 1;
         lci.pBindings = &b;
@@ -1781,6 +1785,8 @@ static int zc_pipe(void)
             return 0;
         pli.setLayoutCount = 1;
         pli.pSetLayouts = &s_zc_dsl;
+        pli.pushConstantRangeCount = 1;
+        pli.pPushConstantRanges = &pr;
         if (vkCreatePipelineLayout(s_dev, &pli, NULL, &s_zc_layout) != VK_SUCCESS)
             return 0;
     }
@@ -1830,10 +1836,12 @@ static int zc_pipe(void)
     return s_zc_pipe != VK_NULL_HANDLE;
 }
 
-/* The packed view of d, or VK_NULL_HANDLE (d not sampleable yet: it is
+/* The packed view of d for texture format fmt (byte order:
+ * nv2a_depth_texel_order), or VK_NULL_HANDLE (d not sampleable yet: it is
  * dropped and remade with SAMPLED usage at its next use). */
-static VkImageView depth_as_color(VkDepthBuf *d)
+static VkImageView depth_as_color(VkDepthBuf *d, uint32_t fmt)
 {
+    uint32_t order = nv2a_depth_texel_order(fmt);
     VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
     VkRenderingAttachmentInfo ca = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
     VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
@@ -1857,7 +1865,7 @@ static VkImageView depth_as_color(VkDepthBuf *d)
         memset(d, 0, sizeof *d);
         return VK_NULL_HANDLE;
     }
-    if (s_zc_from == d->image && s_zc_gen == d->wgen && s_zc.view)
+    if (s_zc_from == d->image && s_zc_gen == d->wgen && s_zc_order == order && s_zc.view)
         return s_zc.view;
     if (!zc_pipe())
         return VK_NULL_HANDLE;
@@ -1912,6 +1920,7 @@ static VkImageView depth_as_color(VkDepthBuf *d)
     wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     wr.pImageInfo = &ii;
     p_push_desc(s_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_zc_layout, 0, 1, &wr);
+    vkCmdPushConstants(s_cb, s_zc_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4, &order);
     vkCmdDraw(s_cb, 3, 1, 0, 0);
     p_end_rendering(s_cb);
     /* The copy -> the draw that samples it; depth reads -> later depth writes. */
@@ -1926,6 +1935,7 @@ static VkImageView depth_as_color(VkDepthBuf *d)
     s_dyn_valid = 0;
     s_zc_from = d->image;
     s_zc_gen = d->wgen;
+    s_zc_order = order;
     return s_zc.view;
 }
 
@@ -2010,7 +2020,7 @@ static void bind_stage(const uint32_t *regs, int i, float scale[2], VkDescriptor
         *sampled = rt;
         rt_scale(w, h, rt->w, rt->h, rt->aa_sx, rt->aa_sy, scale);
     } else if ((zd = depth_at(va)) != NULL) {
-        VkImageView v = depth_as_color(zd);
+        VkImageView v = depth_as_color(zd, color);
         int k;
         if (v) {
             out->imageView = v;

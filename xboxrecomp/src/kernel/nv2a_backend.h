@@ -213,4 +213,20 @@ void recomp_lat_sem(uint32_t value);
 int  recomp_lat_flip(void);           /* 1: this flip carries the frame */
 void recomp_lat_gpu_done(void);
 
+/* A Z buffer sampled as a colour texture of format fmt: which byte of the
+ * NV2A's Z24S8 dword (z << 8) | stencil (0 = the low byte) each of R, G, B, A
+ * reads, 2 bits per channel, R in bits 0-1. The channel order of the
+ * decoder (sample_texture). Conker's depth of field reads one Z buffer as
+ * LIN_R8G8B8A8 (0x41) for its blur mask and as LIN_A8B8G8R8 (0x3F, alpha =
+ * the top depth byte) for the composite; any other format as A8R8G8B8. */
+static inline unsigned nv2a_depth_texel_order(uint32_t fmt)
+{
+    switch (fmt) {
+    case 0x41: return 3u | 2u << 2 | 1u << 4 | 0u << 6;   /* R8G8B8A8 */
+    case 0x3F: return 0u | 1u << 2 | 2u << 4 | 3u << 6;   /* A8B8G8R8 */
+    case 0x40: return 1u | 2u << 2 | 3u << 4 | 0u << 6;   /* B8G8R8A8 */
+    default:              return 2u | 1u << 2 | 0u << 4 | 3u << 6;   /* A8R8G8B8 */
+    }
+}
+
 #endif /* NV2A_BACKEND_H */
