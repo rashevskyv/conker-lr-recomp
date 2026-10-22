@@ -11,11 +11,11 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-22; hbmenu shows `0.90.cb769d-vk` for `clx-vulkan.nro` (sha1 fdb7a9bf) and `0.90.cb769d5` for `clx.nro` (6446636a); pushed with push_verified.sh; new: experimental 60 fps, off by default):**
+> **For the user, next console run (2026-10-22; hbmenu shows `0.92.c7bd48-vk` for `clx-vulkan.nro` (sha1 62dbbfa5) and `0.92.c7bd485` for `clx.nro` (39928037); read back and SHA-1 checked; the console's clx_options.txt has aspect=16:9, fps=60, camera=free):**
 > 1. Launch `clx-vulkan.nro` (hold R on a game). Check the version in hbmenu.
-> 2. First as is (30 fps), then add the line `fps=60` to `sdmc:/switch/clx/clx_options.txt` and restart the game.
-> 3. In the field: read the yellow FPS digits (grey 90 under them), walk, turn the camera, watch one cutscene: does the game run at normal speed, and do lips/speech stay in sync?
-> 4. Remove the `fps=60` line to go back to 30. Optional: `camera=free` stops the camera swinging back behind Conker.
+> 2. 16:9: the rocks at the left and right edges should have no holes now.
+> 3. 60 fps is on (`fps=60`): read the FPS digits (grey 92 under them); check game speed and one cutscene's sync.
+> 4. Camera: `camera=free` (no swing back). To try the inverted vertical axis (stick up looks up), add `camera_invert=1`.
 > 5. Say "runs done": logs `clx_log_vk.txt` / `clx_log.txt` and `prof_vk.bin` / `prof.bin` are fetched over FTP.
 
 - Base: a copy of `antoxa2584x/flatout2-sw` @ 375edee (newest toolkit and game
@@ -739,6 +739,17 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
     drifts back (frames `E:\conker-data\cam_free.png`, `cam_follow.png`). The pitch's return
     to its default is not in this routine (not found yet); both camera options act on all
     11 users of the routine.
+  - **Holes in rocks in 16:9 (fixed 2026-10-22):** the first Hor+ wrapper restored the 4:3 aspect
+    after 0x003FB030; other code reads the context's aspect for culling, so geometry in the new
+    side areas lost parts (the "bright shapes" at the top edges were holes, not sky). The widened
+    aspect now stays (per-context table). Linux frames `E:\conker-data\holes_old.png` / `holes_new.png`.
+  - **Vertical camera axis:** the game raises the view on stick down (Linux frames `camv_camv.png`);
+    `camera_invert=1` flips it (`camv_camvinv.png`). Modern third-person cameras also have no
+    acceleration (here settings +0x0C/+0x10/+0x14 ramp the rate 1 -> 2 over ~1 s), little smoothing
+    (springs 12/16 here), a wider pitch range (-45/55 here) and no auto-follow (`camera=free`).
+  - **Push from Windows when WSL cannot reach the console:** on 2026-10-22 curl in WSL got
+    "Couldn't connect" while Windows reached the FTP; `switch/push_verified.sh` runs in Git Bash
+    too (copy the NROs out of WSL first, `E:\conker-data\nro-092`).
 
 - **2026-10-22 · Text banks (CAFF default.bin): growing strings corrupts the heap.** For the
   Picoripi translation (full notes: side-session notes `conker-text-limits-picoripi.md`; tool
