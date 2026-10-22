@@ -11,11 +11,11 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-22; `0.100.543575-vk` for `clx-vulkan.nro` (sha1 47eb29ac) and `0.100.543575a` for `clx.nro` (379ce7a5); pushed by a waiting job when the console's FTP is up, read back and SHA-1 checked; clx_env.txt and clx_options.txt not touched):**
-> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.100 in hbmenu and the grey 100 under the FPS digits.
-> 2. Walk to Birdy's context pad (the dialogue from the blurred screenshots): the picture stays sharp now.
-> 3. Subtitle box: with `bubble_wrap=40`, `bubble_lines=6`, `bubble_height=240` in clx_options.txt (already there), lines are ~40 characters wide.
-> 4. In the field, stop ~10 s where the FPS digits drop under 60; HOME -> close; the same 1-2 min with `clx.nro`.
+> **For the user, next console run (2026-10-22; `0.103.2e90c3-vk` for `clx-vulkan.nro` (sha1 a8999ef2) and `0.103.2e90c3b` for `clx.nro` (9263f8d2); clx_env.txt and clx_options.txt not touched):**
+> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.103 in hbmenu and the grey 103 under the FPS digits.
+> 2. Cutscenes and dialogues ("Oh no!", Birdy at the context pad): the speaker is sharp now, only the background is soft.
+> 3. Camera: the vertical axis is the game's own by default, also with `camera=free`. `camera_invert_y=1` in clx_options.txt flips it.
+> 4. In the field, stop ~10 s where the FPS digits drop under 60; HOME -> close.
 > 5. Say "runs done": `clx_log_vk.txt` / `clx_log.txt` (`[ft]` lines) and `prof_vk.bin` / `prof.bin` are fetched over FTP.
 
 - Base: a copy of `antoxa2584x/flatout2-sw` @ 375edee (newest toolkit and game
@@ -713,6 +713,19 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-10-22 · Cutscenes blurred all over, GL and Vulkan (fixed in 0.103).** 0.100 still blurred "Oh no!" in
+  Eden GL (at 30 and 60 Hz). Frame trace of that shot (Linux, `CLX_SKIP_CUTSCENES=0`, `RECOMP_FRAME_TRACE`):
+  main 80A90000 -> 256x256 80CEC180 -> 128x128 80D4C280 -> composite on the main surface (blend ONE /
+  ONE_MINUS_SRC_ALPHA, shader 0x21) whose stage 0 is the Z buffer 0x80BC0000 read as **LIN_A8B8G8R8 (0x3F)**:
+  alpha = the top depth byte = how much blur covers the pixel; the blur-mask pass reads the same buffer as
+  LIN_R8G8B8A8 (0x41). `depth_as_color` packed every read in the 0x41 order, so the composite got the
+  stencil byte as alpha. Fix: `nv2a_depth_texel_order(fmt)` (nv2a_backend.h; `test_depth_texel_order.py`
+  checks it against `sample_texture`), used by the GL and Vulkan pack passes. Before/after:
+  `E:\conker-data\dof_before_after.png`; Linux GL `field_trgl.png`, Vulkan `field_tr2.png`.
+- **2026-10-22 · Camera vertical axis:** off by default again (also with `camera=free`); `camera_invert_y=1`
+  (or `camera_invert=1`) in clx_options.txt flips it for every user of 0x002F99A0.
+- **2026-10-22 · Eden folders are shared:** `E:\conker-data\release\eden-test\eden.exe` (another session) uses
+  `E:\Switch\Eden\user\sdmc\switch\clx` too. Check for any eden.exe, not only ours, before staging files there.
 - **2026-10-22 · Whole picture blurred at context-pad dialogues (Vulkan; fixed in 0.100).** User screenshots
   (`E:\conker-data\screenshots\2026102218561200-*.jpg`, `...18562800-*.jpg`, 0.96 Vulkan): the Birdy dialogue
   blurred all over. Cause: the depth-of-field pass samples the Z buffer (0x80BC0000) as a LIN_R8G8B8A8
