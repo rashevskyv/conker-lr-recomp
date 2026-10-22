@@ -11,11 +11,11 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-21; hbmenu shows `0.85.fc101a-vk` for `clx-vulkan.nro` (sha1 b6d9d8d2) and `0.85.fc101af` for `clx.nro` (c6f51ecb); pushed with push_verified.sh; new: a real 16:9 mode (Hor+), off by default):**
-> 1. Launch `clx-vulkan.nro` from hbmenu with title takeover (hold R on a game). Check the version in hbmenu.
-> 2. Default picture: 4:3 with side bars, as in 0.83.
-> 3. For the 16:9 mode add the line `aspect=16:9` to `sdmc:/switch/clx/clx_options.txt` (FTP or a file manager) and restart the game: the 3D view gets wider at the sides (not stretched); menu text and the HUD are still stretched. `aspect=4:3` (or no line) goes back.
-> 4. Read the yellow FPS digits top-left (the small grey number under them is the build: 85).
+> **For the user, next console run (2026-10-22; hbmenu shows `0.90.cb769d-vk` for `clx-vulkan.nro` (sha1 fdb7a9bf) and `0.90.cb769d5` for `clx.nro` (6446636a); pushed with push_verified.sh; new: experimental 60 fps, off by default):**
+> 1. Launch `clx-vulkan.nro` (hold R on a game). Check the version in hbmenu.
+> 2. First as is (30 fps), then add the line `fps=60` to `sdmc:/switch/clx/clx_options.txt` and restart the game.
+> 3. In the field: read the yellow FPS digits (grey 90 under them), walk, turn the camera, watch one cutscene: does the game run at normal speed, and do lips/speech stay in sync?
+> 4. Remove the `fps=60` line to go back to 30. Optional: `camera=free` stops the camera swinging back behind Conker.
 > 5. Say "runs done": logs `clx_log_vk.txt` / `clx_log.txt` and `prof_vk.bin` / `prof.bin` are fetched over FTP.
 
 - Base: a copy of `antoxa2584x/flatout2-sw` @ 375edee (newest toolkit and game
