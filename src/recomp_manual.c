@@ -901,8 +901,9 @@ extern void sub_002F99A0_gen(void);
 void sub_002F99A0(void)
 {
     static float k = -1.0f;
+    static int free_cam = -1;
     uint32_t cam = ecx, cfg;
-    float saved;
+    float saved = 0.0f, follow = 0.0f;
 
     if (k < 0.0f) {
         const char *e = getenv("CLX_CAM_PITCH");
@@ -913,17 +914,58 @@ void sub_002F99A0(void)
 #endif
         if (!(k > 0.0f && k <= 8.0f))
             k = 1.0f;
-        fprintf(stderr, "[cam] pitch speed x%g (CLX_CAM_PITCH)\n", (double)k);
+        e = getenv("CLX_CAM_FREE");
+        free_cam = e && *e == '1';
+        fprintf(stderr, "[cam] pitch speed x%g (CLX_CAM_PITCH), auto-follow %s (CLX_CAM_FREE)\n",
+                (double)k, free_cam ? "off" : "on");
     }
     cfg = cam ? MEM32(cam) : 0;
-    if (k == 1.0f || cfg < 0x00010000u || cfg >= 0x04000000u) {
+    if (cfg < 0x00010000u || cfg >= 0x04000000u || (k == 1.0f && !free_cam)) {
         sub_002F99A0_gen();
         return;
+    }
+    /* CLX_CAM_FREE=1: with the right stick idle the function adds
+     * [cam+0xC0] * [cam+0xBC] to the yaw rate (0x002F9CC2): the camera
+     * swinging back behind Conker. 0 at +0xBC for the call: the camera
+     * stays where the player left it. */
+    if (free_cam) {
+        follow = MEMF(cam + 0xBC);
+        MEMF(cam + 0xBC) = 0.0f;
     }
     saved = MEMF(cfg);
     MEMF(cfg) = saved * k;
     sub_002F99A0_gen();
     MEMF(cfg) = saved;
+    if (free_cam)
+        MEMF(cam + 0xBC) = follow;
+}
+
+/* -- 60 fps (CLX_FPS=60, fps=60 in clx_options.txt; default 30) --
+ *
+ * 0x002A78D0 (dl = presentation interval) stores it in byte 0x006C0268 and
+ * creates/resets the D3D device with it; the callers pass 2 (30 Hz) and 3
+ * in one mode (0x002A9DD9, [0x0084A144] != 0). D3D's Present then waits two
+ * vblanks, which is why rewriting only the flip trap's interval changed
+ * nothing. The game step is time-based: 0x002A7B60 measures the frame time
+ * (rdtsc) into [0x007FA218] (or vblank ticks x 1/60 when [0x007819D5] is
+ * set; ticks = [0x006C0268] + the vblank callback's count, 0x002A8020), so
+ * interval 1 should halve the step, not double the game speed. Untested on
+ * the console. */
+extern void sub_002A78D0_gen(void);
+
+void sub_002A78D0(void)
+{
+    static int fps60 = -1;
+    if (fps60 < 0) {
+        const char *e = getenv("CLX_FPS");
+        fps60 = e && atoi(e) == 60;
+        fprintf(stderr, "[fps] %s\n", fps60 ? "60 Hz requested (CLX_FPS=60)" : "the title's 30 Hz");
+    }
+    if (fps60 && (edx & 0xFF) == 2) {
+        fprintf(stderr, "[fps] presentation interval 2 -> 1\n");
+        edx = (edx & ~0xFFu) | 1u;
+    }
+    sub_002A78D0_gen();
 }
 
 /* ── Hor+ 16:9 (CLX_ASPECT=16:9, aspect=16:9 in clx_options.txt) ──

@@ -1078,6 +1078,8 @@ static void clk_hook(AppletHookType hook, void *param)
  *   aspect=4:3           4:3 with side bars; aspect=16:9 = Hor+ 16:9 (wider view,
  *                        the game's projection widened; HUD stretched). CLX_ASPECT
  *                        in clx_env.txt wins.
+ *   fps=60               ask the game for 60 Hz (default 30; experimental)
+ *   camera=free          no automatic swing of the camera behind Conker
  * RECOMP_GL_SCALE in clx_env.txt, when set, overrides both scales. */
 #define CLX_OPTIONS_FILE "sdmc:/switch/clx/clx_options.txt"
 static int s_dock_only;                    /* clocks set while docked only */
@@ -1099,6 +1101,8 @@ static void options_load(void)
             else if (!strncmp(line, "fxaa=", 5)) fxaa = atoi(line + 5) != 0;
             else if (!strncmp(line, "aspect=16:9", 11)) setenv("CLX_ASPECT", "16:9", 0);
             else if (!strncmp(line, "aspect=4:3", 10)) setenv("CLX_ASPECT", "4:3", 0);
+            else if (!strncmp(line, "fps=60", 6)) setenv("CLX_FPS", "60", 0);
+            else if (!strncmp(line, "camera=free", 11)) setenv("CLX_CAM_FREE", "1", 0);
         }
         fclose(f);
     }
