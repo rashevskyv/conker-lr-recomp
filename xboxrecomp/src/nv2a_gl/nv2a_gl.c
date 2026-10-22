@@ -33,6 +33,7 @@
  *   RECOMP_GL_SHARED_Z=0             depth buffer per colour surface instead of
  *                                    per zeta address (the old behaviour)
  */
+#include "../platform/frame_stats.h"
 #include "nv2a_gl.h"
 #include "gl_api.h"
 #include "gl_psh.h"
@@ -97,10 +98,86 @@ static uint64_t hz_now(void)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
+/* Seven-segment digits as scissored clears (no font, no shader), top edge
+ * at top, colour (r,g,b); characters other than digits are skipped. */
+static void osd_digits(const char *str, int x0, int top, int u, float r, float g, float b)
+{
+    static const unsigned char seg[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66,
+                                           0x6D, 0x7D, 0x07, 0x7F, 0x6F };
+    int dw = 4 * u, dh = 7 * u, n = 0, i;
+    const char *c;
+
+    for (c = str; *c; c++)
+        n += *c >= '0' && *c <= '9';
+    if (!n)
+        return;
+    glClearColor(0, 0, 0, 1);
+    glScissor(x0 - u, top - dh - u, n * (dw + 2 * u) + u, dh + 2 * u);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glClearColor(r, g, b, 1);
+#define OSD_RECT(x, y, w, h) (glScissor((x), (y), (w), (h)), glClear(GL_COLOR_BUFFER_BIT))
+    for (c = str, i = 0; *c; c++) {
+        unsigned m;
+        int x;
+        if (*c < '0' || *c > '9')
+            continue;
+        m = seg[*c - '0'];
+        x = x0 + i++ * (dw + 2 * u);
+        if (m & 0x01) OSD_RECT(x, top - u, dw, u);                  /* a */
+        if (m & 0x02) OSD_RECT(x + dw - u, top - dh / 2, u, dh / 2); /* b */
+        if (m & 0x04) OSD_RECT(x + dw - u, top - dh, u, dh / 2 + 1); /* c */
+        if (m & 0x08) OSD_RECT(x, top - dh, dw, u);                  /* d */
+        if (m & 0x10) OSD_RECT(x, top - dh, u, dh / 2 + 1);          /* e */
+        if (m & 0x20) OSD_RECT(x, top - dh / 2, u, dh / 2);          /* f */
+        if (m & 0x40) OSD_RECT(x, top - dh / 2 - u / 2, dw, u);      /* g */
+    }
+#undef OSD_RECT
+}
+
+/* RECOMP_FPS_OSD=1: presented frames per second, drawn top-left as
+ * seven-segment digits and logged once a second as "[fps1] N".
+ * RECOMP_OSD_TAG: its digits drawn small in grey under them (a port's build
+ * number, so a photo of the screen says which build ran). */
+static void osd_fps(int ww, int wh)
+{
+    static int on = -1;
+    static unsigned shown, frames;
+    static uint64_t t0;
+    static const char *tag;
+    uint64_t now = hz_now();
+    char buf[12];
+    int u;
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_FPS_OSD");
+        on = e && *e == '1';
+        tag = getenv("RECOMP_OSD_TAG");
+        t0 = now;
+    }
+    if (!on)
+        return;
+    frames++;
+    if (now - t0 >= 1000000000ull) {
+        shown = (unsigned)(frames * 1e9 / (double)(now - t0) + 0.5);
+        fprintf(stderr, "[fps1] %u\n", shown);
+        frames = 0;
+        t0 = now;
+    }
+    (void)ww;
+    u = wh / 180 > 2 ? wh / 180 : 2;        /* segment thickness */
+    glEnable(GL_SCISSOR_TEST);
+    snprintf(buf, sizeof buf, "%u", shown);
+    osd_digits(buf, 3 * u, wh - 3 * u, u, 1, 1, 0);
+    if (tag)
+        osd_digits(tag, 3 * u, wh - 13 * u, u / 2 > 1 ? u / 2 : 1, 0.6f, 0.6f, 0.6f);
+    glClearColor(0, 0, 0, 1);
+    glDisable(GL_SCISSOR_TEST);
+}
+
 static GLuint        s_cur_prog;         /* what glUseProgram last got */
 static void state_dirty(void);
 /* Last sampler state set on a GL texture (bind_stage). */
-typedef struct { GLuint id; uint32_t key; } TexParam;
+typedef struct { GLuint id; uint32_t key, border; } TexParam;
 #define TEX_PARAM_SLOTS 4096
 static TexParam s_tex_param[TEX_PARAM_SLOTS];
 static void tex_param_forget(GLuint id)
@@ -157,8 +234,9 @@ typedef struct {
  * with a colour surface of another size gets a buffer of its own. */
 typedef struct {
     uint32_t va, pw, ph;
-    GLuint   rb;
+    GLuint   rb;                        /* a depth_tex_new texture */
     uint32_t used;
+    uint32_t w, h, aa_sx, aa_sy;        /* the colour surface's, for sampling */
 } GlDepth;
 
 #define GL_MAX_DEPTH 16
@@ -195,6 +273,22 @@ static GlSurf *surf_find(uint32_t va)
     return NULL;
 }
 
+/* Depth and stencil are textures, not renderbuffers: a title may sample its
+ * Z buffer (Conker's depth of field reads it as A8R8G8B8, see depth_as_color). */
+static GLuint depth_tex_new(uint32_t pw, uint32_t ph)
+{
+    GLuint t;
+    glGenTextures(1, &t);
+    tex_param_forget(t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, (GLsizei)pw, (GLsizei)ph, 0,
+                 GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    tex_bind_forget();
+    return t;
+}
+
 static GlSurf *surf_get(uint32_t va, uint32_t w, uint32_t h,
                         uint32_t aa_sx, uint32_t aa_sy)
 {
@@ -222,8 +316,8 @@ static GlSurf *surf_get(uint32_t va, uint32_t w, uint32_t h,
     if (s->fbo) {
         glDeleteFramebuffers(1, &s->fbo);
         glDeleteTextures(1, &s->tex);
+        glDeleteTextures(1, &s->ds);
         tex_bind_forget();
-        glDeleteRenderbuffers(1, &s->ds);
     }
     memset(s, 0, sizeof *s);
     s_new_obj = 1;
@@ -244,14 +338,12 @@ static GlSurf *surf_get(uint32_t va, uint32_t w, uint32_t h,
                  GL_BGRA, GL_UNSIGNED_BYTE, NULL);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glGenRenderbuffers(1, &s->ds);
-    glBindRenderbuffer(GL_RENDERBUFFER, s->ds);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, (GLsizei)s->pw, (GLsizei)s->ph);
+    s->ds = depth_tex_new(s->pw, s->ph);
     glGenFramebuffers(1, &s->fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s->tex, 0);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
-                              GL_RENDERBUFFER, s->ds);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D,
+                           s->ds, 0);
     s->ds_on = s->ds;
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
         fprintf(stderr, "  [GL] surface 0x%08X %ux%u incomplete\n", va, s->pw, s->ph);
@@ -291,14 +383,12 @@ static GLuint depth_get(uint32_t va, uint32_t pw, uint32_t ph, int *fresh)
         for (i = 0; i < GL_MAX_SURF; i++)
             if (s_surf[i].ds_on == d->rb)
                 s_surf[i].ds_on = 0;
-        glDeleteRenderbuffers(1, &d->rb);
+        glDeleteTextures(1, &d->rb);
     }
     s_new_obj = 1;
     *fresh = 1;
     d->va = va; d->pw = pw; d->ph = ph; d->used = s_frame;
-    glGenRenderbuffers(1, &d->rb);
-    glBindRenderbuffer(GL_RENDERBUFFER, d->rb);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, (GLsizei)pw, (GLsizei)ph);
+    d->rb = depth_tex_new(pw, ph);
     if (s_trace)
         fprintf(stderr, "  [GL] depth 0x%08X %ux%u\n", va, pw, ph);
     return d->rb;
@@ -325,9 +415,17 @@ static GlSurf *surf_bind(const Nv2aSurface *sf, uint32_t zeta_va)
     }
     ds = zeta_va && s_shared_z ? depth_get(zeta_va, s->pw, s->ph, &fresh) : s->ds;
     if (s->ds_on != ds) {
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
-                                  GL_RENDERBUFFER, ds);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D,
+                               ds, 0);
         s->ds_on = ds;
+    }
+    if (zeta_va && s_shared_z) {
+        int i;
+        for (i = 0; i < GL_MAX_DEPTH; i++)
+            if (s_depth[i].rb == ds) {
+                s_depth[i].w = s->w; s_depth[i].h = s->h;
+                s_depth[i].aa_sx = s->aa_sx; s_depth[i].aa_sy = s->aa_sy;
+            }
     }
     if (fresh) {                        /* new storage is undefined */
         glDisable(GL_SCISSOR_TEST);
@@ -712,6 +810,150 @@ static void rt_scale(uint32_t w, uint32_t h, uint32_t sw, uint32_t sh,
 }
 
 /* Bind stage `i` from the method shadow; returns the texcoord scale. */
+/* A draw that samples the surface it renders into. On the NV2A that reads
+ * the surface as it was (Conker blurs its 128x128 shadow maps in place: four
+ * taps of the map, drawn into the map); in GL it is a feedback loop, and the
+ * shadows flickered. Sample a copy taken just before the draw instead. */
+static GLuint s_snap_tex, s_snap_fbo;
+static GLsizei s_snap_w, s_snap_h;
+
+static GLuint surf_snapshot(const GlSurf *rt)
+{
+    GLint sc = 0;
+
+    glGetIntegerv(GL_SCISSOR_TEST, &sc);
+
+    if (!s_snap_fbo)
+        glGenFramebuffers(1, &s_snap_fbo);
+    if (!s_snap_tex || s_snap_w != (GLsizei)rt->pw || s_snap_h != (GLsizei)rt->ph) {
+        if (s_snap_tex)
+            glDeleteTextures(1, &s_snap_tex);
+        glGenTextures(1, &s_snap_tex);
+        tex_param_forget(s_snap_tex);
+        glBindTexture(GL_TEXTURE_2D, s_snap_tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)rt->pw, (GLsizei)rt->ph, 0,
+                     GL_BGRA, GL_UNSIGNED_BYTE, NULL);
+        tex_bind_forget();
+        glBindFramebuffer(GL_FRAMEBUFFER, s_snap_fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                               s_snap_tex, 0);
+        s_snap_w = (GLsizei)rt->pw;
+        s_snap_h = (GLsizei)rt->ph;
+    }
+    if (sc)
+        glDisable(GL_SCISSOR_TEST);             /* blits obey the scissor */
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, rt->fbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s_snap_fbo);
+    glBlitFramebuffer(0, 0, (GLint)rt->pw, (GLint)rt->ph, 0, 0, (GLint)rt->pw,
+                      (GLint)rt->ph, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, rt->fbo);
+    if (sc)
+        glEnable(GL_SCISSOR_TEST);
+    return s_snap_tex;
+}
+
+/* A Z buffer sampled as a colour texture. The NV2A keeps Z24S8 as
+ * (z << 8) | stencil per pixel, so read as LIN_R8G8B8A8 (0x41, the decoder's
+ * A = low byte) a texel is R = z >> 16, G = z >> 8, B = z, A = stencil.
+ * Conker's depth of field reads its scene Z buffer that way (shader 0x21;
+ * with A and R swapped the frame washed out white); in GL the depth lives in a
+ * texture the guest's memory never sees, and the pass read stale bytes: the
+ * whole cutscene frame came out blurred. A pass packs the GL depth into
+ * those bytes (stencil left 0), in the byte order of the format sampled
+ * (nv2a_depth_texel_order): the composite after the blur reads the same
+ * buffer as LIN_A8B8G8R8 (0x3F, alpha = the top depth byte); packed in the
+ * 0x41 order its alpha was the stencil and every cutscene stayed blurred. */
+static GLuint compile(GLenum type, const char *const *src, int n);
+static GLuint s_zc_tex, s_zc_fbo, s_zc_prog, s_zc_vao;
+static GLsizei s_zc_w, s_zc_h;
+
+static GLuint depth_as_color(const GlDepth *d, uint32_t fmt)
+{
+    GLint fbo = 0, prog = 0, vp[4], sc = 0;
+
+    if (!s_zc_prog) {
+        static const char *vs[1] = {
+            "#version 330 core\n"
+            "out vec2 uv;\n"
+            "void main() {\n"
+            "    vec2 p = vec2(float((gl_VertexID & 1) << 2), float((gl_VertexID & 2) << 1));\n"
+            "    uv = p * 0.5;\n"
+            "    gl_Position = vec4(p - 1.0, 0.0, 1.0);\n"
+            "}\n" };
+        static const char *fs[1] = {
+            "#version 330 core\n"
+            "uniform sampler2D z;\n"
+            "uniform int order;\n"
+            "in vec2 uv;\n"
+            "out vec4 o;\n"
+            "void main() {\n"
+            "    uint v = uint(texture(z, uv).r * 16777215.0 + 0.5);\n"
+            "    uvec4 sh = ((uvec4(uint(order)) >> uvec4(0u, 2u, 4u, 6u)) & 3u) * 8u;\n"
+            "    o = vec4((uvec4(v << 8) >> sh) & 255u) / 255.0;\n"
+            "}\n" };
+        GLuint v = compile(GL_VERTEX_SHADER, vs, 1), f = compile(GL_FRAGMENT_SHADER, fs, 1);
+        GLint ok = 0;
+        if (!v || !f)
+            return 0;
+        s_zc_prog = glCreateProgram();
+        glAttachShader(s_zc_prog, v);
+        glAttachShader(s_zc_prog, f);
+        glLinkProgram(s_zc_prog);
+        glDeleteShader(v);
+        glDeleteShader(f);
+        glGetProgramiv(s_zc_prog, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            fprintf(stderr, "  [GL] depth-as-colour program did not link\n");
+            glDeleteProgram(s_zc_prog);
+            s_zc_prog = 0;
+            return 0;
+        }
+        glGenVertexArrays(1, &s_zc_vao);
+        glGenFramebuffers(1, &s_zc_fbo);
+    }
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fbo);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
+    glGetIntegerv(GL_VIEWPORT, vp);
+    glGetIntegerv(GL_SCISSOR_TEST, &sc);
+    if (!s_zc_tex || s_zc_w != (GLsizei)d->pw || s_zc_h != (GLsizei)d->ph) {
+        if (s_zc_tex)
+            glDeleteTextures(1, &s_zc_tex);
+        glGenTextures(1, &s_zc_tex);
+        tex_param_forget(s_zc_tex);
+        glBindTexture(GL_TEXTURE_2D, s_zc_tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)d->pw, (GLsizei)d->ph, 0,
+                     GL_BGRA, GL_UNSIGNED_BYTE, NULL);
+        glBindFramebuffer(GL_FRAMEBUFFER, s_zc_fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                               s_zc_tex, 0);
+        s_zc_w = (GLsizei)d->pw;
+        s_zc_h = (GLsizei)d->ph;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, s_zc_fbo);
+    glViewport(0, 0, s_zc_w, s_zc_h);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_CULL_FACE);
+    glColorMask(1, 1, 1, 1);
+    glUseProgram(s_zc_prog);
+    glUniform1i(glGetUniformLocation(s_zc_prog, "z"), (GLint)(s_active_unit));
+    glUniform1i(glGetUniformLocation(s_zc_prog, "order"), (GLint)nv2a_depth_texel_order(fmt));
+    glBindTexture(GL_TEXTURE_2D, d->rb);
+    glBindVertexArray(s_zc_vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(s_vao);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)fbo);
+    glUseProgram((GLuint)prog);
+    glViewport(vp[0], vp[1], vp[2], vp[3]);
+    if (sc)
+        glEnable(GL_SCISSOR_TEST);
+    tex_bind_forget();
+    state_dirty();
+    return s_zc_tex;
+}
+
 static void bind_stage(const uint32_t *regs, int i, float scale[2])
 {
     uint32_t base = (0x1B00u + (uint32_t)i * 0x40u) / 4;
@@ -748,12 +990,22 @@ static void bind_stage(const uint32_t *regs, int i, float scale[2])
     s_palette_va = s_batch->pal_va[i];
     rt = surf_find(va);
     if (rt) {
-        tex = rt->tex;
+        tex = rt == s_last ? surf_snapshot(rt) : rt->tex;
         /* The image the title samples is the logical one; the FBO holds it
          * at the anti-aliased size. Normalised coordinates cover both. */
         rt_scale(w, h, rt->w, rt->h, rt->aa_sx, rt->aa_sy, scale);
     } else {
-        tex = tex_get(va, color, w, h, pitch);
+        const GlDepth *d = NULL;
+        int k;
+        for (k = 0; k < GL_MAX_DEPTH; k++)
+            if (s_depth[k].rb && s_depth[k].va == va && s_depth[k].w
+                && (!d || s_depth[k].used > d->used))
+                d = &s_depth[k];
+        tex = d ? depth_as_color(d, color) : 0;
+        if (tex)
+            rt_scale(w, h, d->w, d->h, d->aa_sx, d->aa_sy, scale);
+        else
+            tex = tex_get(va, color, w, h, pitch);
     }
     bind_tex(tex);
     {
@@ -767,10 +1019,20 @@ static void bind_stage(const uint32_t *regs, int i, float scale[2])
         GLint min = ((filter >> 16) & 0xFF) == 1 ? GL_NEAREST : GL_LINEAR;
         uint32_t key = (addr & 0xF0F) | ((uint32_t)(mag == GL_NEAREST) << 16)
                      | ((uint32_t)(min == GL_NEAREST) << 17) | 0x80000000u;
+        /* CLAMP_TO_BORDER samples SET_TEXTURE_BORDER_COLOR (A8R8G8B8), not
+         * GL's black: Conker projects each shadow map with a white border,
+         * and with black every receiver was dark outside the map. */
+        uint32_t border = ((addr & 0xF) == 4 || ((addr >> 8) & 0xF) == 4) ? regs[base + 9] : 0;
         TexParam *tp = &s_tex_param[tex % TEX_PARAM_SLOTS];
-        if (tp->id != tex || tp->key != key) {
+        if (tp->id != tex || tp->key != key || tp->border != border) {
             tp->id = tex;
             tp->key = key;
+            tp->border = border;
+            {
+                GLfloat bc[4] = { ((border >> 16) & 0xFF) / 255.0f, ((border >> 8) & 0xFF) / 255.0f,
+                                  (border & 0xFF) / 255.0f, (border >> 24) / 255.0f };
+                glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, bc);
+            }
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap_mode(addr & 0xF));
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap_mode((addr >> 8) & 0xF));
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag);
@@ -872,7 +1134,8 @@ static uint64_t prog_hash(const Nv2aRawBatch *b)
  * takes: transform mode, program slots, combiner key), and at start-up the
  * renderer compiles everything in it before the title draws, so a later run
  * finds them ready. RECOMP_PROG_CACHE=<path> moves the file, =0 disables. */
-#define PROG_REC_MAGIC 0x4350564Eu          /* "NVPC" */
+/* "NVPD": records from before NV2A_PSH_NO_ALPHA_TEST ("NVPC") are dropped. */
+#define PROG_REC_MAGIC 0x4450564Eu
 typedef struct {
     uint32_t   magic, xform, vp_start, slots;
     Nv2aPshKey pk;
@@ -887,6 +1150,14 @@ static const char *prog_cache_path(void)
         return NULL;
     if (e && *e)
         return e;
+    /* RECOMP_CACHE_DIR (with its trailing separator): the port's own folder,
+     * shared with the Vulkan back end's caches. */
+    e = getenv("RECOMP_CACHE_DIR");
+    if (e && *e) {
+        static char path[512];
+        snprintf(path, sizeof(path), "%sprogcache.bin", e);
+        return path;
+    }
 #if defined(__SWITCH__)
     return "sdmc:/switch/fo2x/progcache.bin";
 #else
@@ -924,10 +1195,14 @@ static void prog_cache_prewarm(void)
     const char *path = prog_cache_path();
     struct timespec t0, t1;
     ProgRec rec;
-    unsigned n = 0, bad = 0;
+    unsigned n = 0, bad = 0, whole = 0;
+    long size;
     FILE *f;
     if (!path || !(f = fopen(path, "rb")))
         return;
+    fseek(f, 0, SEEK_END);
+    size = ftell(f);
+    fseek(f, 0, SEEK_SET);
     clock_gettime(CLOCK_MONOTONIC, &t0);
     s_prewarming = 1;
     while (fread(&rec, sizeof rec, 1, f) == 1) {
@@ -936,6 +1211,7 @@ static void prog_cache_prewarm(void)
             bad++;
             break;
         }
+        whole++;
         memset(&bb, 0, sizeof bb);
         bb.xform = rec.xform;
         bb.vp_program = (const uint32_t (*)[4])rec.prog;
@@ -947,6 +1223,25 @@ static void prog_cache_prewarm(void)
     }
     s_prewarming = 0;
     fclose(f);
+    if (!whole && size > 0) {           /* an older format: start the file over */
+        remove(path);
+    } else if (size != (long)(whole * sizeof rec)) {
+        /* A record cut short (the process ended mid-write) or garbage after
+         * the good ones: every later append would land out of step and be
+         * lost. Keep the whole records only. */
+        size_t keep = (size_t)whole * sizeof rec;
+        char *buf = (char *)malloc(keep ? keep : 1);
+        if (buf && (f = fopen(path, "rb"))) {
+            size_t got = fread(buf, 1, keep, f);
+            fclose(f);
+            if (got == keep && (f = fopen(path, "wb"))) {
+                fwrite(buf, 1, keep, f);
+                fclose(f);
+                fprintf(stderr, "  [GL] %s cut back to its %u whole records\n", path, whole);
+            }
+        }
+        free(buf);
+    }
     clock_gettime(CLOCK_MONOTONIC, &t1);
     fprintf(stderr, "  [GL] %u shader programs precompiled from %s in %.0f ms%s\n", n, path,
             (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6,
@@ -1293,6 +1588,20 @@ static void apply_state(const uint32_t *r, int has_depth, const GlSurf *s)
         glDisable(GL_DEPTH_TEST);
     }
     glDepthMask(has_depth && r[0x35C / 4] ? 1 : 0);
+    /* Polygon offset (0x338 fill enable, 0x384 factor, 0x388 units; as
+     * nv2a_vk.c): the title's coplanar decals need it. A Z16 surface's
+     * step is 256 of our 24-bit depth's. */
+    if (has_depth && r[0x338 / 4]) {
+        float f, u;
+        memcpy(&f, &r[0x384 / 4], 4);
+        memcpy(&u, &r[0x388 / 4], 4);
+        if (((r[0x208 / 4] >> 4) & 0xF) == 1)
+            u *= 256.0f;
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(f == f ? f : 0.0f, u == u ? u : 0.0f);
+    } else {
+        glDisable(GL_POLYGON_OFFSET_FILL);
+    }
     if (has_depth && r[0x32C / 4]) {
         glEnable(GL_STENCIL_TEST);
         glStencilMask(r[0x360 / 4] & 0xFF);
@@ -1620,6 +1929,8 @@ static void gl_draw_raw(const Nv2aRawBatch *b)
         return;
     s_drew_any = 1;
     psh_key(r, &pk);
+    if (!r[0x300 / 4] || r[0x33C / 4] == 0x207)
+        pk.other_input |= NV2A_PSH_NO_ALPHA_TEST;
     if (s_trace) {
         /* Texture modes not yet done in gl_psh.c: bump, dot product, cube. */
         static uint32_t seen[32];
@@ -1829,6 +2140,8 @@ static void gl_draw_raw(const Nv2aRawBatch *b)
                     fprintf(stderr, "\n");
                 }
             }
+            /* Queued batches carry only the converted rows (q_copy_conv):
+             * a row of an absent attribute prints garbage here. */
             if (b->attrs && !(b->attr_direct & 0x0209)) {
                 uint32_t v;
                 for (v = 0; v < b->vertex_count && v < 4; v++) {
@@ -1966,6 +2279,20 @@ static void gl_clear(const Nv2aSurface *sf, const Nv2aRenderState *rs,
         }
     }
     if (flags & 0xF0) {
+        /* A 16-bit surface takes the clear value as a packed pixel of its
+         * own format, not as ARGB: Conker clears its R5G6B5 shadow maps with
+         * 0x0000FFFF, white (no shadow). Read as ARGB it was cyan, and every
+         * receiver of the empty map turned into a dark green rectangle. */
+        uint32_t cf = s_regs ? (s_regs[0x208 / 4] & 0xF) : 0;
+        if (cf == 3) {                                      /* R5G6B5 */
+            uint32_t p = argb & 0xFFFF;
+            argb = 0xFF000000u | (((p >> 11) & 0x1F) * 255 / 31) << 16
+                 | (((p >> 5) & 0x3F) * 255 / 63) << 8 | ((p & 0x1F) * 255 / 31);
+        } else if (cf == 1 || cf == 2) {                    /* X1R5G5B5 */
+            uint32_t p = argb & 0xFFFF;
+            argb = 0xFF000000u | (((p >> 10) & 0x1F) * 255 / 31) << 16
+                 | (((p >> 5) & 0x1F) * 255 / 31) << 8 | ((p & 0x1F) * 255 / 31);
+        }
         argb_vec4(argb, c);
         glColorMask((flags & 0x10) != 0, (flags & 0x20) != 0,
                     (flags & 0x40) != 0, (flags & 0x80) != 0);
@@ -2056,6 +2383,7 @@ static void gl_flip(void)
                         s_hz_tex_bytes / 1048576.0, s_hz_tex_ns / 1e6, s_hz_draws);
         }
         last_ns = now;
+        fs_frame(s_hz_draws, s_hz_progs, s_hz_texs);
         s_hz_progs = s_hz_texs = s_hz_draws = 0;
         s_hz_prog_ns = s_hz_tex_ns = s_hz_tex_bytes = 0;
     }
@@ -2166,6 +2494,7 @@ static void gl_flip(void)
                           dx, dy + dh, dx + dw, dy, GL_COLOR_BUFFER_BIT, GL_LINEAR);
         glDisable(GL_SCISSOR_TEST);
     }
+    osd_fps(ww, wh);
 swap:
     gl_step_done("present");
     SDL_GL_SwapWindow(s_win);
@@ -2371,6 +2700,23 @@ static size_t q_write_state(uint8_t *rec, uint32_t type, uint32_t nreg,
     return at;
 }
 
+/* The converted attributes of b->attrs into a record, in the same [v][a][c]
+ * layout: only the rows upload_vertices reads (attr_present & ~attr_direct),
+ * not 256 bytes a vertex (as nv2a_vk.c). */
+static void q_copy_conv(uint8_t *dst, const Nv2aRawBatch *b, uint16_t conv)
+{
+    float *o = (float *)dst;
+    uint32_t slot[NV2A_RAW_ATTRS], np = 0, a, v, i;
+    for (a = 0; a < NV2A_RAW_ATTRS; a++)
+        if (conv & (1u << a))
+            slot[np++] = a;
+    for (v = 0; v < b->vertex_count; v++)
+        for (i = 0; i < np; i++) {
+            size_t k = ((size_t)v * NV2A_RAW_ATTRS + slot[i]) * 4;
+            memcpy(o + k, b->attrs + k, 16);
+        }
+}
+
 static void q_draw(const Nv2aRawBatch *b)
 {
     VRun run[NV2A_RAW_ATTRS];
@@ -2427,7 +2773,7 @@ static void q_draw(const Nv2aRawBatch *b)
             qb->direct[a].ptr = (const uint8_t *)(uintptr_t)
                 (runs_at[of_run[a]] + (size_t)(b->direct[a].ptr - run[of_run[a]].lo));
     if (conv)
-        memcpy(rec + attrs_at, b->attrs, (size_t)b->vertex_count * NV2A_RAW_ATTRS * 16);
+        q_copy_conv(rec + attrs_at, b, conv);
     qb->attrs = (const float *)(uintptr_t)attrs_at;
     memcpy(rec + idx_at, b->indices, (size_t)b->index_count * 4);
     qb->indices = (const uint32_t *)(uintptr_t)idx_at;
@@ -2480,11 +2826,12 @@ static void q_flip(void)
 
 static void *q_gl_thread(void *arg)
 {
-    extern void xbox_nx_spread_thread(void);
+    extern void xbox_nx_pin_renderer(void);   /* win32_compat.c: core 2 (Switch) */
     extern void xbox_nx_track_thread(void *entry);
     (void)arg;
-    xbox_nx_spread_thread();
+    xbox_nx_pin_renderer();
     xbox_nx_track_thread((void *)q_gl_thread);
+    fs_thread(FS_T_REC);
     for (;;) {
         size_t avail = __atomic_load_n(&s_q_head, __ATOMIC_SEQ_CST) - s_q_tail;
         uint8_t *rec;

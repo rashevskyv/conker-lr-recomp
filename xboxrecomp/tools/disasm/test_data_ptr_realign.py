@@ -72,3 +72,27 @@ def test_pointer_after_a_jump_table_becomes_an_entry():
     det.engine.instructions.pop(target, None)
     det._pass_data_ptr_targets([text])
     assert target in det._alias_entries or target in det.functions
+
+
+# f0: mov eax, [esp+4]; jmp f0  |  f1 right after: 100 x `mov eax, 1`, ret.
+LONG = bytes.fromhex('b801000000') * 100 + bytes.fromhex('c3')
+
+
+def test_long_body_after_a_jmp_becomes_an_entry():
+    # Conker 0x0014FE60 / 0x000CF610: a vtable method right after a jmp,
+    # more than 64 instructions before its first ret or jump.
+    code = bytes.fromhex('8b442404') + bytes.fromhex('e9f7ffffff') + LONG
+    det, text, target = _detector(code, 9)
+    assert target in det.engine.instructions
+    det._pass_data_ptr_targets([text])
+    assert target in det._alias_entries or target in det.functions
+
+
+def test_long_body_after_plain_code_is_still_refused():
+    # Same body after a `mov`: something may fall into it, so the 64
+    # instruction guard still applies.
+    code = bytes.fromhex('8b442404') + bytes.fromhex('b801000000') + LONG
+    det, text, target = _detector(code, 9)
+    assert target in det.engine.instructions
+    det._pass_data_ptr_targets([text])
+    assert target not in det._alias_entries

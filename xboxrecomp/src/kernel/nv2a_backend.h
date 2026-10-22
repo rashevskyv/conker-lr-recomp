@@ -172,6 +172,10 @@ typedef struct {
 /* draw_raw takes attributes in their stored format (Nv2aRawBatch.attr_direct).
  * RECOMP_GL_DIRECT=0 turns it off at run time. */
 #define NV2A_BACKEND_RAW_DIRECT 0x1u
+/* ...including CMP (type 6, size 1: a normal packed 11:11:10 in one dword),
+ * which the back end unpacks itself. Without it CMP goes through the
+ * converter, every draw, and such draws cannot be merged. */
+#define NV2A_BACKEND_RAW_CMP    0x2u
 
 /* Optional, set by the game project: sees every raw batch just before the
  * back end gets it and may change it. attrs is rb->attrs, writable; an
@@ -196,5 +200,33 @@ int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out);
  * ponytail: the title supplies the address instead of the executor resolving
  * the semaphore context DMA object through RAMIN. */
 void nv2a_pb_set_semaphore_target(uint32_t guest_va);
+
+/* RECOMP_LAT_TRACE=1: input-to-screen latency, one line per pad change.
+ * The title tells which fence its frame in progress will carry
+ * (recomp_lat_game_seq: the D3D device's write sequence); the pad marks a
+ * change, the executor the semaphore release of the first frames built
+ * after it, the renderer their submit and GPU completion. */
+extern uint32_t (*recomp_lat_game_seq)(void);
+int  recomp_lat_on(void);
+void recomp_lat_input(void);
+void recomp_lat_sem(uint32_t value);
+int  recomp_lat_flip(void);           /* 1: this flip carries the frame */
+void recomp_lat_gpu_done(void);
+
+/* A Z buffer sampled as a colour texture of format fmt: which byte of the
+ * NV2A's Z24S8 dword (z << 8) | stencil (0 = the low byte) each of R, G, B, A
+ * reads, 2 bits per channel, R in bits 0-1. The channel order of the
+ * decoder (sample_texture). Conker's depth of field reads one Z buffer as
+ * LIN_R8G8B8A8 (0x41) for its blur mask and as LIN_A8B8G8R8 (0x3F, alpha =
+ * the top depth byte) for the composite; any other format as A8R8G8B8. */
+static inline unsigned nv2a_depth_texel_order(uint32_t fmt)
+{
+    switch (fmt) {
+    case 0x41: return 3u | 2u << 2 | 1u << 4 | 0u << 6;   /* R8G8B8A8 */
+    case 0x3F: return 0u | 1u << 2 | 2u << 4 | 3u << 6;   /* A8B8G8R8 */
+    case 0x40: return 1u | 2u << 2 | 3u << 4 | 0u << 6;   /* B8G8R8A8 */
+    default:              return 2u | 1u << 2 | 0u << 4 | 3u << 6;   /* A8R8G8B8 */
+    }
+}
 
 #endif /* NV2A_BACKEND_H */

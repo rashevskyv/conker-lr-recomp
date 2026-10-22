@@ -50,6 +50,7 @@ typedef ptrdiff_t     GLintptr;
 #define GL_CCW                            0x0901
 #define GL_CULL_FACE                      0x0B44
 #define GL_DEPTH_TEST                     0x0B71
+#define GL_POLYGON_OFFSET_FILL            0x8037
 #define GL_STENCIL_TEST                   0x0B90
 #define GL_BLEND                          0x0BE2
 #define GL_SCISSOR_TEST                   0x0C11
@@ -86,6 +87,9 @@ typedef ptrdiff_t     GLintptr;
 #define GL_MIRRORED_REPEAT                0x8370
 #define GL_TEXTURE0                       0x84C0
 #define GL_DEPTH_STENCIL                  0x84F9
+#define GL_UNSIGNED_INT_24_8              0x84FA
+#define GL_CURRENT_PROGRAM                0x8B8D
+#define GL_DRAW_FRAMEBUFFER_BINDING       0x8CA6
 #define GL_UNSIGNED_INT_8_8_8_8_REV       0x8367
 #define GL_ARRAY_BUFFER                   0x8892
 #define GL_ELEMENT_ARRAY_BUFFER           0x8893
@@ -127,6 +131,7 @@ typedef ptrdiff_t     GLintptr;
     X(void, glBlendColor, (GLfloat, GLfloat, GLfloat, GLfloat)) \
     X(void, glDepthFunc, (GLenum)) \
     X(void, glDepthMask, (GLboolean)) \
+    X(void, glPolygonOffset, (GLfloat, GLfloat)) \
     X(void, glDepthRange, (GLdouble, GLdouble)) \
     X(void, glColorMask, (GLboolean, GLboolean, GLboolean, GLboolean)) \
     X(void, glStencilFunc, (GLenum, GLint, GLuint)) \
@@ -145,6 +150,7 @@ typedef ptrdiff_t     GLintptr;
     X(void, glTexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *)) \
     X(void, glCompressedTexImage2D, (GLenum, GLint, GLenum, GLsizei, GLsizei, GLint, GLsizei, const void *)) \
     X(void, glTexParameteri, (GLenum, GLenum, GLint)) \
+    X(void, glTexParameterfv, (GLenum, GLenum, const GLfloat *)) \
     X(void, glGenFramebuffers, (GLsizei, GLuint *)) \
     X(void, glDeleteFramebuffers, (GLsizei, const GLuint *)) \
     X(void, glBindFramebuffer, (GLenum, GLuint)) \
@@ -217,6 +223,7 @@ int nv2a_gl_load(void *(*getproc)(const char *name));
 #define glBlendColor             p_glBlendColor
 #define glDepthFunc              p_glDepthFunc
 #define glDepthMask              p_glDepthMask
+#define glPolygonOffset          p_glPolygonOffset
 #define glDepthRange             p_glDepthRange
 #define glColorMask              p_glColorMask
 #define glStencilFunc            p_glStencilFunc
@@ -238,6 +245,8 @@ int nv2a_gl_load(void *(*getproc)(const char *name));
 #define GL_COMPRESSED_RGBA_S3TC_DXT5_EXT 0x83F3
 #define glTexSubImage2D          p_glTexSubImage2D
 #define glTexParameteri          p_glTexParameteri
+#define glTexParameterfv         p_glTexParameterfv
+#define GL_TEXTURE_BORDER_COLOR  0x1004
 #define glGenFramebuffers        p_glGenFramebuffers
 #define glDeleteFramebuffers     p_glDeleteFramebuffers
 #define glBindFramebuffer        p_glBindFramebuffer

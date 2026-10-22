@@ -805,6 +805,14 @@ class FunctionDetector:
             return sec.virtual_addr <= prev < addr - 4 and addr - prev < 0x10000
         return False
 
+    def _follows_jmp(self, addr: int) -> bool:
+        """An unconditional jmp (eb / e9 / ff /4) ends right at `addr`."""
+        for size in (2, 5, 6, 7, 3):
+            insn = self.engine.instructions.get(addr - size)
+            if insn is not None and insn.end_address == addr:
+                return insn.mnemonic.lower() == "jmp"
+        return False
+
     def _pass_data_ptr_targets(self, sections: List[SectionInfo]) -> bool:
         """
         A code pointer stored in a data section is a function whose address is
@@ -931,8 +939,20 @@ class FunctionDetector:
                 first = self.engine.instructions.get(target)
                 if first is None or first.mnemonic.lower() in ("int3", "nop"):
                     continue
+                # 64 instructions keeps a data word that merely decodes from
+                # walking far. When nothing can fall into the address (a ret,
+                # padding, a jump table or an unconditional jmp ends just
+                # before it) that guard is not needed: Conker's 0x0014FE60
+                # (after `jmp [table]`, 134 instructions to its first jump)
+                # and 0x000CF610 (after a tail jmp, 109) were refused, and the
+                # first was an unresolved indirect call and a crash in the
+                # single-player opening.
+                cap = 64
+                if (self._follows_ret_or_padding(target)
+                        or self._follows_jmp(target)):
+                    cap = 8192
                 if not self.engine.probes_as_function_body(target,
-                                                           max_insns=64):
+                                                           max_insns=cap):
                     continue
                 i = bisect.bisect_right(starts, target)
                 sec = self.image.get_section_at_va(target)

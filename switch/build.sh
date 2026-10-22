@@ -18,10 +18,11 @@
 #   SD_ROOT          staging SD root (default <repo>/switch_sd)
 #   BUILD_DIR        default /root/clx/build-switch
 #   JOBS             parallel compile jobs (default: nproc, capped by memory)
-#   VULKAN=1         the Vulkan renderer: stages clx-vulkan.nro, built in
+#   VULKAN=1         (default) the Vulkan renderer: stages clx-vulkan.nro, built in
 #                    BUILD_DIR (default /root/clx/build-switch-vk) against
-#                    NVK_SDK (mesa-switch install, default /root/nfsu2x/mesa-sdk/usr/local)
-#                    and GLSLANG_DIR (glslang for the Switch, default /root/nfsu2x/glslang-switch)
+#                    NVK_SDK (mesa-switch NVK: lib/libvulkan.a + include, default
+#                    /root/clx/nvk-sdk) and GLSLANG_DIR (glslang for the Switch,
+#                    default /root/clx/glslang-switch). VULKAN=0: the GL clx.nro.
 #   LTO=1            link-time optimisation of the lifted code (NFSU2_LTO):
 #                    BUILD_DIR gets a -lto suffix and the NRO is staged as
 #                    clx[-vulkan]-lto.nro next to the normal one, for A/B.
@@ -37,12 +38,12 @@ TK="${XBOXRECOMP_DIR:-$REPO/xboxrecomp}"
 GEN="${NFSU2_GEN_DIR:-/root/clx/gen}"
 GAME="${NFSU2_GAME_SRC:-/root/clx/game}"
 SD="${SD_ROOT:-$REPO/switch_sd}"
-VK="${VULKAN:-0}"
+VK="${VULKAN:-1}"
 if [ "$VK" = "1" ]; then
     BUILD="${BUILD_DIR:-/root/clx/build-switch-vk}"
     NRO_NAME=clx-vulkan.nro
-    NVK_SDK="${NVK_SDK:-/root/nfsu2x/mesa-sdk/usr/local}"
-    GLSLANG_DIR="${GLSLANG_DIR:-/root/nfsu2x/glslang-switch}"
+    NVK_SDK="${NVK_SDK:-/root/clx/nvk-sdk}"
+    GLSLANG_DIR="${GLSLANG_DIR:-/root/clx/glslang-switch}"
     VK_ARGS=(-DNFSU2_VULKAN=ON -DNVK_SDK="$NVK_SDK"
              -Dglslang_DIR="$GLSLANG_DIR/lib/cmake/glslang")
 else
@@ -50,6 +51,10 @@ else
     NRO_NAME=clx.nro
     VK_ARGS=(-DNFSU2_VULKAN=OFF)
 fi
+
+# NFSU2_SWITCH_VERSION_OVERRIDE: NRO version text instead of the git one (max 15 bytes).
+VER_ARGS=()
+[ -n "${NFSU2_SWITCH_VERSION_OVERRIDE:-}" ] && VER_ARGS=(-DNFSU2_SWITCH_VERSION_OVERRIDE="$NFSU2_SWITCH_VERSION_OVERRIDE")
 
 LTO_ARGS=(-DNFSU2_LTO=OFF)
 if [ "${LTO:-0}" = "1" ]; then
@@ -71,6 +76,11 @@ fail() { echo "error: $*" >&2; exit 1; }
 [ -f "$DEVKITPRO/portlibs/switch/include/SDL2/SDL.h" ] || fail "switch-sdl2 missing"
 [ -f "$GEN/recomp_funcs.h" ] || fail "no generated code in $GEN (run tools/regen.sh)"
 [ -f "$GAME/default.xbe" ] || fail "no extracted disc in $GAME"
+# The icon and the GL loader's logo come from the XBE's own title image; they
+# are made here from the user's default.xbe, never kept in git.
+if [ ! -f "$REPO/src/logo.h" ] || [ ! -f "$REPO/assets/icon.jpg" ]; then
+    python3 "$REPO/tools/make_logo.py" "$GAME/default.xbe" || fail "tools/make_logo.py failed (needs Pillow)"
+fi
 
 if [ -z "${JOBS:-}" ]; then
     mem_mb=$(( $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) / 1024 ))
@@ -83,7 +93,7 @@ cmake -S "$REPO" -B "$BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DXBOXRECOMP_DIR="$TK" -DNFSU2_GEN_DIR="$GEN" \
     -DNFSU2_SWITCH_ICON="$REPO/assets/icon.jpg" "${VK_ARGS[@]}" "${FF_ARGS[@]}" \
-    "${LTO_ARGS[@]}" >/dev/null
+    "${LTO_ARGS[@]}" "${VER_ARGS[@]}" >/dev/null
 ninja -C "$BUILD" -j"$JOBS"
 
 DEST="$SD/switch/clx"

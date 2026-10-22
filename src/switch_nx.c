@@ -35,6 +35,13 @@ void switch_saltynx_start(void);
 void switch_saltynx_stop(void);
 
 #define NFSU2_SWITCH_DIR "sdmc:/switch/clx"
+/* The Vulkan NRO keeps its own log and profile, so a GL run and a Vulkan run
+ * can follow each other without one overwriting the other's numbers. */
+#if defined(NFSU2_VULKAN)
+#define CLX_RUN_TAG "_vk"
+#else
+#define CLX_RUN_TAG ""
+#endif
 
 extern ptrdiff_t g_xbox_mem_offset;
 void print_guest_state(void);
@@ -355,7 +362,7 @@ static void *log_flusher(void *arg)
 static int log_open(void)
 {
     s_log_buf = (char *)malloc(LOG_CAP);
-    s_log_fd = open(NFSU2_SWITCH_DIR "/clx_log.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    s_log_fd = open(NFSU2_SWITCH_DIR "/clx_log" CLX_RUN_TAG ".txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (!s_log_buf || s_log_fd < 0 || AddDevice(&s_log_dev) < 0)
         return 0;
     if (!freopen("log:", "w", stdout))
@@ -406,10 +413,10 @@ static void load_env(void)
  * framebuffer on the same native window cannot be used: SDL_CreateWindow
  * blocks forever once one has been open. The logo is one textured quad
  * (Switch Mesa misplaces framebuffer blits), and the bar is scissored
- * clears. src/nfsu2_logo.h comes from assets/nfsu2_logo.png via tools/make_logo.py. */
+ * clears. src/logo.h is the XBE title image, made by tools/make_logo.py. */
 #include <SDL.h>
 #include <EGL/egl.h>
-#include "nfsu2_logo.h"
+#include "logo.h"
 
 #define LW 1280
 #define LH 720
@@ -489,9 +496,9 @@ static pthread_t      s_loader_thread;
 static int            s_loader_running;
 static volatile int   s_loader_ready;       /* 1 up, -1 failed */
 
-#define BG_R (NFSU2_LOGO_BG_R / 255.0f)
-#define BG_G (NFSU2_LOGO_BG_G / 255.0f)
-#define BG_B (NFSU2_LOGO_BG_B / 255.0f)
+#define BG_R (LOGO_BG_R / 255.0f)
+#define BG_G (LOGO_BG_G / 255.0f)
+#define BG_B (LOGO_BG_B / 255.0f)
 
 static int s_vw = LW, s_vh = LH;           /* the real drawable, per frame */
 
@@ -507,27 +514,27 @@ static void rect(int x, int y, int w, int h, float r, float g, float b)
 
 static void logo_upload(void)
 {
-    unsigned char *rgba = malloc((size_t)NFSU2_LOGO_W * NFSU2_LOGO_H * 4);
-    size_t i, o = 0, end = (size_t)NFSU2_LOGO_W * NFSU2_LOGO_H * 4;
+    unsigned char *rgba = malloc((size_t)LOGO_W * LOGO_H * 4);
+    size_t i, o = 0, end = (size_t)LOGO_W * LOGO_H * 4;
     unsigned tex;
 
     if (!rgba)
         return;
     /* Rows stored bottom-first, GL's own order, so texture coordinates
      * run the same way as the quad's. */
-    for (i = 0; i + 3 < sizeof k_nfsu2_logo_rle && o < end; i += 4)
-        for (unsigned n = k_nfsu2_logo_rle[i]; n && o < end; n--, o += 4) {
-            size_t row = o / (NFSU2_LOGO_W * 4), col = o % (NFSU2_LOGO_W * 4);
-            unsigned char *d = rgba + (NFSU2_LOGO_H - 1 - row) * NFSU2_LOGO_W * 4 + col;
-            d[0] = k_nfsu2_logo_rle[i + 1];
-            d[1] = k_nfsu2_logo_rle[i + 2];
-            d[2] = k_nfsu2_logo_rle[i + 3];
+    for (i = 0; i + 3 < sizeof k_logo_rle && o < end; i += 4)
+        for (unsigned n = k_logo_rle[i]; n && o < end; n--, o += 4) {
+            size_t row = o / (LOGO_W * 4), col = o % (LOGO_W * 4);
+            unsigned char *d = rgba + (LOGO_H - 1 - row) * LOGO_W * 4 + col;
+            d[0] = k_logo_rle[i + 1];
+            d[1] = k_logo_rle[i + 2];
+            d[2] = k_logo_rle[i + 3];
             d[3] = 0xFF;
         }
     gl.GenTextures(1, &tex);
     gl.BindTexture(GL_TEXTURE_2D_, tex);
     gl.PixelStorei(GL_UNPACK_ALIGNMENT_, 4);
-    gl.TexImage2D(GL_TEXTURE_2D_, 0, GL_RGBA8_, NFSU2_LOGO_W, NFSU2_LOGO_H, 0,
+    gl.TexImage2D(GL_TEXTURE_2D_, 0, GL_RGBA8_, LOGO_W, LOGO_H, 0,
                   GL_RGBA_, GL_UNSIGNED_BYTE_, rgba);
     gl.TexParameteri(GL_TEXTURE_2D_, GL_TEXTURE_MIN_FILTER_, GL_LINEAR_);
     gl.TexParameteri(GL_TEXTURE_2D_, GL_TEXTURE_MAG_FILTER_, GL_LINEAR_);
@@ -658,7 +665,11 @@ static void loader_draw(unsigned frame)
     screen_size(&W, &H);
     s_vw = W; s_vh = H;
     lw = W / 2;
-    lh = lw * NFSU2_LOGO_H / NFSU2_LOGO_W;
+    lh = lw * LOGO_H / LOGO_W;
+    if (lh > H / 2) {                   /* a square logo: limit its height */
+        lh = H / 2;
+        lw = lh * LOGO_W / LOGO_H;
+    }
     lx = (W - lw) / 2;
     ly = (H - lh) / 2 - H / 24;
     bar_w = W * 9 / 32; bar_h = H / 180 > 2 ? H / 180 : 2;
@@ -809,7 +820,7 @@ static void prof_flush(void)
     FILE *f;
     if (!s_prof_n)
         return;
-    f = fopen("sdmc:/switch/clx/prof.bin", "ab");
+    f = fopen(NFSU2_SWITCH_DIR "/prof" CLX_RUN_TAG ".bin", "ab");
     if (f) {
         fwrite(s_prof, sizeof s_prof[0], s_prof_n, f);
         fclose(f);
@@ -817,6 +828,10 @@ static void prof_flush(void)
     fprintf(stderr, "[prof] %u samples written\n", s_prof_n);
     s_prof_n = 0;
 }
+
+static volatile int s_prof_quit;   /* switch_exit_now: stop sampling */
+static Thread s_prof_t;
+static int s_prof_up;
 
 static void prof_thread(void *arg)
 {
@@ -826,8 +841,8 @@ static void prof_thread(void *arg)
     int busy[MAXT] = {0}, n = 0, i;
     u64 t_list = 0, t_flush = armGetSystemTick(), freq = armGetSystemTickFreq();
     (void)arg;
-    remove("sdmc:/switch/clx/prof.bin");
-    for (;;) {
+    remove(NFSU2_SWITCH_DIR "/prof" CLX_RUN_TAG ".bin");
+    while (!s_prof_quit) {
         u64 now;
         svcSleepThread(1000000ull);
         now = armGetSystemTick();
@@ -905,7 +920,6 @@ static void prof_thread(void *arg)
 
 static void prof_start(void)
 {
-    static Thread t;
     const char *e = getenv("RECOMP_NX_PROFILE");
     if (!e || (*e != '1' && *e != '2'))
         return;
@@ -915,13 +929,14 @@ static void prof_start(void)
     if ((e = getenv("RECOMP_NX_PROFILE_AFTER")) && atoi(e) > 0)
         s_prof_after = (u64)atoi(e) * armGetSystemTickFreq();
     /* 0x2A: above every game and host thread, so it runs on time. */
-    if (R_FAILED(threadCreate(&t, prof_thread, NULL, NULL, 0x4000, 0x2A, -2))
-        || R_FAILED(threadStart(&t))) {
+    if (R_FAILED(threadCreate(&s_prof_t, prof_thread, NULL, NULL, 0x4000, 0x2A, -2))
+        || R_FAILED(threadStart(&s_prof_t))) {
         fprintf(stderr, "[prof] could not start the profiler thread\n");
         return;
     }
     fprintf(stderr, "[prof] sampling busy threads at 1 kHz into prof.bin (NRO base %p)\n",
             (void *)&_start);
+    s_prof_up = 1;
 }
 
 /* ── Clocks ───────────────────────────────────────────────────────
@@ -1056,14 +1071,26 @@ static void clk_hook(AppletHookType hook, void *param)
  *
  * The picture follows the mode too, from sdmc:/switch/clx/clx_options.txt
  * (KEY=VALUE, all optional):
- *   scale_docked=200     render scale in % (640x480 x2 = 1280x960 for 1080p)
- *   scale_handheld=150   (x1.5 = 720 lines, the handheld panel)
+ *   scale_docked=225     render scale in % (640x480 x2.25 = 1440x1080, the 1080p TV)
+ *   scale_handheld=150   (x1.5 = 960x720, the 720-line handheld panel)
  *   aniso=16             anisotropic filtering 1/2/4/8/16
  *   fxaa=1               FXAA on the presented frame
+ *   aspect=4:3           4:3 with side bars; aspect=16:9 = Hor+ 16:9 (wider view,
+ *                        the game's projection widened; HUD stretched). CLX_ASPECT
+ *                        in clx_env.txt wins.
+ *   fps=60               ask the game for 60 Hz (default 30; experimental)
+ *   camera=free          no automatic swing of the camera behind Conker
+ *   camera_invert_y=1    flip the right stick's vertical axis, free and normal camera
+ *                        (off: the game's own, stick down raises the view; camera_invert=1 too)
+ *   bubble=wide          subtitle box 40 characters x 6 lines, height 240 (default);
+ *                        bubble=classic: the game's 20 x 4, height 160 (CLX_BUBBLE)
+ *   bubble_wrap=20       subtitle box: characters per line (CLX_BUBBLE_WRAP)
+ *   bubble_lines=4       subtitle box: lines before the fixed height (CLX_BUBBLE_LINES)
+ *   bubble_height=160    subtitle box: fixed height above that many lines (CLX_BUBBLE_HEIGHT)
  * RECOMP_GL_SCALE in clx_env.txt, when set, overrides both scales. */
 #define CLX_OPTIONS_FILE "sdmc:/switch/clx/clx_options.txt"
 static int s_dock_only;                    /* clocks set while docked only */
-static int s_scale_docked = 200, s_scale_handheld = 150, s_scale_env;
+static int s_scale_docked = 225, s_scale_handheld = 150, s_scale_env;
 #ifdef NFSU2_VULKAN
 extern volatile int nv2a_vk_scale_pct, nv2a_vk_fxaa, nv2a_vk_aniso;
 #endif
@@ -1079,10 +1106,20 @@ static void options_load(void)
             else if (!strncmp(line, "scale_handheld=", 15)) s_scale_handheld = atoi(line + 15);
             else if (!strncmp(line, "aniso=", 6)) aniso = atoi(line + 6);
             else if (!strncmp(line, "fxaa=", 5)) fxaa = atoi(line + 5) != 0;
+            else if (!strncmp(line, "aspect=16:9", 11)) setenv("CLX_ASPECT", "16:9", 0);
+            else if (!strncmp(line, "aspect=4:3", 10)) setenv("CLX_ASPECT", "4:3", 0);
+            else if (!strncmp(line, "fps=60", 6)) setenv("CLX_FPS", "60", 0);
+            else if (!strncmp(line, "camera=free", 11)) setenv("CLX_CAM_FREE", "1", 0);
+            else if (!strncmp(line, "camera_invert_y=1", 17)
+                     || !strncmp(line, "camera_invert=1", 15)) setenv("CLX_CAM_INVERT_Y", "1", 0);
+            else if (!strncmp(line, "bubble=", 7)) setenv("CLX_BUBBLE", line + 7, 0);
+            else if (!strncmp(line, "bubble_wrap=", 12)) setenv("CLX_BUBBLE_WRAP", line + 12, 0);
+            else if (!strncmp(line, "bubble_lines=", 13)) setenv("CLX_BUBBLE_LINES", line + 13, 0);
+            else if (!strncmp(line, "bubble_height=", 14)) setenv("CLX_BUBBLE_HEIGHT", line + 14, 0);
         }
         fclose(f);
     }
-    if (s_scale_docked < 50 || s_scale_docked > 400) s_scale_docked = 200;
+    if (s_scale_docked < 50 || s_scale_docked > 400) s_scale_docked = 225;
     if (s_scale_handheld < 50 || s_scale_handheld > 400) s_scale_handheld = 150;
     if (aniso < 1) aniso = 1;
     if (aniso > 16) aniso = 16;
@@ -1113,6 +1150,17 @@ static void mode_apply(void)
 #ifdef NFSU2_VULKAN
     if (!s_scale_env)
         nv2a_vk_scale_pct = docked ? s_scale_docked : s_scale_handheld;
+#else
+    /* GL reads its scale once, from RECOMP_GL_SCALE, when the renderer starts
+     * (after this first call): hand it this mode's. It cannot rescale later,
+     * so a dock/undock keeps the boot mode's scale until the next start.
+     * Before 2026-10-21 GL ignored clx_options.txt and drew at 1x. */
+    if (!s_scale_env) {
+        char k[16];
+        snprintf(k, sizeof k, "%.2f", (docked ? s_scale_docked : s_scale_handheld) / 100.0);
+        setenv("RECOMP_GL_SCALE", k, 1);
+        s_scale_env = 1;
+    }
 #endif
     printf("[mode] %s: render scale %d%%%s\n", docked ? "docked" : "handheld",
            docked ? s_scale_docked : s_scale_handheld,
@@ -1261,13 +1309,66 @@ static void clk_apply(void)
     clk_start_keeper();
 }
 
+/* The last step of every exit (registered first, so it runs after every other
+ * atexit handler): main returning, or the title quitting through
+ * HalReturnToFirmware -> ExitProcess -> exit(). Returning to hbl would unmap
+ * the NRO while the guest's threads still run (the N64 port crashed so), and
+ * svcExitProcess alone, with the services open, makes the system report "the
+ * software was closed because an error occurred". So: clocks back, log out,
+ * libnx's own service teardown, then the process ends. (Not from
+ * userAppExit: __appExit calls that first.) HOME -> Close needs nothing here:
+ * nothing locks exit, so the system ends the process itself. */
+void __appExit(void);                       /* libnx: closes its services */
+
+static void switch_exit_now(void)
+{
+    int i;
+    Handle h, self = threadGetCurHandle();
+    uintptr_t entry;
+
+    switch_saltynx_stop();
+    clk_restore();
+    printf("[switch] exit\n");
+    log_flush(1);               /* before any thread is paused: it may hold the log lock */
+    /* The profiler pauses and resumes threads itself: stop it first. */
+    if (s_prof_up) {
+        s_prof_quit = 1;
+        threadWaitForExit(&s_prof_t);
+        s_prof_up = 0;
+    }
+    /* Then every other thread of ours: closing hid under the USB pad thread
+     * aborted the process in _hidGetNpadInternalState (console 2026-10-20,
+     * Atmosphere report 1792512449, after the title asked to launch
+     * dashupdate.xbe). */
+    for (i = 0; xbox_nx_thread_at(i, &h, &entry); i++)
+        if (h != self)
+            svcSetThreadActivity(h, ThreadActivity_Paused);
+    __appExit();
+    svcExitProcess();
+}
+
+/* CLX_EXIT_AFTER=<s>: a test of the exit path above, which the title reaches
+ * only through HalReturnToFirmware (e.g. launching dashupdate.xbe). */
+static void exit_after_thread(void *arg)
+{
+    svcSleepThread((s64)(uintptr_t)arg * 1000000000ll);
+    printf("[switch] CLX_EXIT_AFTER: exit(0)\n");
+    exit(0);
+}
+
 void switch_boot(void)
 {
     s_t0 = armGetSystemTick();
+    atexit(switch_exit_now);
     socketInitializeDefault();
     s_nxlink = nxlinkStdio();
     if (s_nxlink < 0 && !log_open())
         fprintf(stderr, "[switch] log device unavailable\n");
+#ifdef CLX_VERSION
+    /* The NACP version (git: 0.<commit count>.<sha>), also under the FPS OSD. */
+    printf("[switch] clx " CLX_VERSION ", built " __DATE__ " " __TIME__ "\n");
+    setenv("RECOMP_OSD_TAG", CLX_BUILD_NO, 0);
+#endif
     load_env();
     s_log_sync = getenv("NFSU2_LOG_SYNC") && strcmp(getenv("NFSU2_LOG_SYNC"), "1") == 0;
     {
@@ -1295,6 +1396,14 @@ void switch_boot(void)
                (unsigned long)(total >> 20), (unsigned long)(used >> 20));
     }
     clk_apply();
+    {
+        const char *e = getenv("CLX_EXIT_AFTER");
+        static Thread t;
+        if (e && atoi(e) > 0
+            && R_SUCCEEDED(threadCreate(&t, exit_after_thread, (void *)(uintptr_t)atoi(e),
+                                        NULL, 0x8000, 0x2C, -2)))
+            threadStart(&t);
+    }
     switch_saltynx_start();
     loader_start();
     prof_start();

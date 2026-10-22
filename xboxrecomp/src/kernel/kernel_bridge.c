@@ -103,6 +103,8 @@ static int bridge_va_mapped(uint32_t va, uint32_t bytes)
         return 0;
     if (end <= mapped)
         return 1;
+    if (guest_vmem_committed(va, bytes))      /* title's extended-VMA buffer */
+        return 1;
     return va >= XBOX_CONTIG_BASE
         && end <= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE;
 }
@@ -2948,6 +2950,12 @@ static long long vb_now_us(void)
 static long long     s_vb_next_us;                /* when the next vblank is due */
 static volatile LONG s_vb_count;                  /* vblanks delivered */
 
+/* Vblanks delivered so far (nv2a_vk's frame pacing, from nfsu1-sw). */
+uint32_t xbox_vblank_count(void)
+{
+    return (uint32_t)s_vb_count;
+}
+
 /* For the fps reports: "vblank 59.9 Hz" since the previous call, dt s ago. */
 void xbox_vblank_report(double dt, char *buf, size_t n)
 {
@@ -3336,6 +3344,10 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
 
     (void)unused;
     xbox_guest_pin(1);             /* DPCs and vblank: interrupt-like, guest core */
+    {
+        extern void xbox_nx_raise_timer_thread(void);   /* win32_compat.c */
+        xbox_nx_raise_timer_thread();
+    }
     if (slot < 0) {
         fprintf(stderr, "  [KERNEL] timer thread has no worker stack; "
                         "timer DPCs will not run\n");
@@ -3426,6 +3438,15 @@ static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
     }
 
     EnterCriticalSection(&g_timer_lock);
+    /* A freshly set timer starts unsignaled, like the real KeSetTimer. Reset
+     * before the slot is published: reset after it, a one-shot that expired
+     * in between lost its signal for good (nfsu1-sw: the multimedia clock
+     * stopped). */
+    {
+        HANDLE ev = ke_shadow_lookup(timer_va);
+        if (ev)
+            ResetEvent(ev);
+    }
     for (i = 0; i < XBOX_MAX_TIMERS; i++) {
         if (g_timers[i].timer_va == timer_va) { free_slot = i; was_set = 1; break; }
         if (!g_timers[i].timer_va && free_slot < 0) free_slot = i;
@@ -3437,13 +3458,6 @@ static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
         g_timers[free_slot].period_ms = period_ms;
     }
     LeaveCriticalSection(&g_timer_lock);
-
-    /* A freshly set timer starts unsignaled, like the real KeSetTimer. */
-    {
-        HANDLE ev = ke_shadow_lookup(timer_va);
-        if (ev)
-            ResetEvent(ev);
-    }
     g_eax = was_set;
 }
 

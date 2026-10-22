@@ -134,12 +134,41 @@ if(NINTENDO_SWITCH)
     # The release lives here, not in the cache: a cached default stays at
     # whatever the build directory was first configured with.
     # -DNFSU2_SWITCH_VERSION_OVERRIDE=x sets another one.
-    set(NFSU2_SWITCH_VERSION "0.0.1")
+    # From git, so the homebrew menu tells builds apart: 0.<commit count>.<sha7>
+    # ("0.192.82a7bca"); the Vulkan NRO 0.<count>.<sha6>-vk ("0.192.82a7bc-vk"):
+    # nacptool keeps 15 bytes of the version. Configured on every switch/build.sh run.
+    execute_process(COMMAND git -c safe.directory=* rev-list --count HEAD
+                    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                    OUTPUT_VARIABLE CLX_GIT_COUNT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    execute_process(COMMAND git -c safe.directory=* rev-parse --short=7 HEAD
+                    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                    OUTPUT_VARIABLE CLX_GIT_SHA OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(NOT CLX_GIT_COUNT OR NOT CLX_GIT_SHA)
+        set(CLX_GIT_COUNT 0)
+        set(CLX_GIT_SHA nogit)
+    endif()
+    if(NFSU2_VULKAN)
+        string(SUBSTRING "${CLX_GIT_SHA}" 0 6 CLX_GIT_SHA)
+        set(NFSU2_SWITCH_VERSION "0.${CLX_GIT_COUNT}.${CLX_GIT_SHA}-vk")
+    else()
+        set(NFSU2_SWITCH_VERSION "0.${CLX_GIT_COUNT}.${CLX_GIT_SHA}")
+    endif()
+    if(NFSU2_VULKAN)
+        set(NFSU2_SWITCH_APP_NAME "${NFSU2_SWITCH_APP_NAME}, Vulkan")
+    endif()
     if(NFSU2_SWITCH_VERSION_OVERRIDE)
         set(NFSU2_SWITCH_VERSION "${NFSU2_SWITCH_VERSION_OVERRIDE}")
     endif()
     set(NFSU2_SWITCH_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.jpg" CACHE FILEPATH
         "256x256 JPEG icon (libnx default when empty)")
+    # Icon and logo come from the user's XBE (switch/build.sh runs make_logo.py).
+    if(NOT NFSU2_VULKAN AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/logo.h")
+        message(FATAL_ERROR "src/logo.h missing: python3 tools/make_logo.py <game>/default.xbe")
+    endif()
+    if(NOT EXISTS "${NFSU2_SWITCH_ICON}")
+        message(WARNING "${NFSU2_SWITCH_ICON} missing (tools/make_logo.py makes it): libnx's default icon")
+        set(NFSU2_SWITCH_ICON "")
+    endif()
 
     if(NFSU2_VULKAN)
         # No GL: SDL is only the audio output; NVK comes with nv2a_vk.
@@ -158,6 +187,10 @@ if(NINTENDO_SWITCH)
     # switch_nx.c's loading screen asks EGL for the on-screen size.
     target_include_directories(${PROJECT_NAME} PRIVATE "$ENV{DEVKITPRO}/portlibs/switch/include")
 
+    # Only switch_nx.c: on the target it would rebuild the lifted code every commit.
+    set_property(SOURCE src/switch_nx.c APPEND PROPERTY
+        COMPILE_DEFINITIONS "CLX_VERSION=\"${NFSU2_SWITCH_VERSION}\";CLX_BUILD_NO=\"${CLX_GIT_COUNT}\"")
+    message(STATUS "clx version ${NFSU2_SWITCH_VERSION}")
     set(NFSU2_NACP "${CMAKE_CURRENT_BINARY_DIR}/clx.nacp")
     nx_generate_nacp(OUTPUT "${NFSU2_NACP}"
         NAME "${NFSU2_SWITCH_APP_NAME}"

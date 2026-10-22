@@ -14,6 +14,7 @@
 
 #include "xbox_memory_layout.h"
 #include "kernel.h"
+#include "../platform/frame_stats.h"
 #include <stdio.h>
 #if !defined(_WIN32)
 #include <sched.h>
@@ -988,12 +989,30 @@ int nv2a_exec_busy_percent(void) { return s_exec_busy_pct; }
  * them. While held, the PGRAPH status is left alone. */
 static volatile LONG g_nv2a_intr_hold;
 
+/* An ack pass that sampled "not held" could still clear a trap published
+ * after the sample, while the guest handler reads it. The hold changes and
+ * each ack pass are serialised (nfsu1-sw). */
+static volatile LONG g_nv2a_intr_guard;
+
+static void nv2a_intr_lock(void)
+{
+    while (InterlockedCompareExchange(&g_nv2a_intr_guard, 1, 0) != 0)
+        Sleep(0);
+}
+
+static void nv2a_intr_unlock(void)
+{
+    InterlockedExchange(&g_nv2a_intr_guard, 0);
+}
+
 void xbox_Nv2aHoldInterrupts(int on)
 {
+    nv2a_intr_lock();
     if (on)
         InterlockedIncrement(&g_nv2a_intr_hold);
     else
         InterlockedDecrement(&g_nv2a_intr_hold);
+    nv2a_intr_unlock();
 }
 
 /* The vblank bits, likewise. The runtime raises vblank on the timer thread:
@@ -1073,6 +1092,7 @@ static int vblank_held(void)
 
 static void nv2a_ack_flags(volatile uint32_t *regs)
 {
+    nv2a_intr_lock();
     int held = InterlockedCompareExchange(&g_nv2a_intr_hold, 0, 0) != 0;
     int vblank = vblank_held();
 
@@ -1105,6 +1125,7 @@ static void nv2a_ack_flags(volatile uint32_t *regs)
             *r |= NV2A_IDLE[i].idle_mask;
         }
     }
+    nv2a_intr_unlock();
 }
 
 /* Busy/idle flags, on a thread of their own.
@@ -1296,7 +1317,10 @@ static void pvideo_tick(volatile uint32_t *regs)
 
 static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 {
+    extern void xbox_nx_pin_executor(void);   /* win32_compat.c: core 1 (Switch) */
     volatile uint32_t *regs = (volatile uint32_t *)param;
+    xbox_nx_pin_executor();
+    fs_thread(FS_T_EXEC);
     while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
         nv2a_ack_flags(regs);
         recomp_hw_progress();
@@ -3131,6 +3155,18 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         uint64_t extvma_size = (uint64_t)0x7FFE0000u - aliased_top;
         void *extvma_base = (void *)((uintptr_t)g_memory_base + (uintptr_t)aliased_top);
 
+        /* Horizon: none. Linux never gets this range either (the reservation
+         * fails there, error 8, so a title's commit up here is refused and it
+         * falls back to RAM), and that is the tested path. On Horizon it
+         * succeeded, Conker put its I/O buffers at 0x74000000+, and every
+         * commit cost one code-memory object (0xCE01 OutOfResource by the
+         * third).
+         * ponytail: off on Horizon; commit it in large chunks if a title
+         * ever needs this memory. */
+#ifdef __SWITCH__
+        fprintf(stderr, "  Extended VMA: not reserved on Horizon (a title's commit up"
+                        " here is refused, as on Linux)\n");
+#else
         if (VirtualAlloc(extvma_base, (SIZE_T)extvma_size, MEM_RESERVE, PAGE_NOACCESS)) {
             g_xbox_extvma_reserved = 1;
             fprintf(stderr, "  Extended VMA: reserved %llu MB at %p\n",
@@ -3142,6 +3178,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                     (unsigned long long)(extvma_size / (1024 * 1024)), extvma_base,
                     GetLastError());
         }
+#endif
     }
 
     /*

@@ -30,6 +30,7 @@
  * XBOX_PTR/MEM32 accessors; the register names below are its macros. */
 #define RECOMP_GENERATED_CODE
 #include "recomp_funcs.h"
+#include "platform/frame_stats.h"
 
 /* ── ICALL trace ring buffer ───────────────────────────────── */
 
@@ -117,15 +118,25 @@ void sub_0046E670(void) { crt_memmove(); }
 #define CLX_D3D_DEVICE_PTR 0x005499E8u
 extern void nv2a_pb_set_semaphore_target(uint32_t guest_va);
 extern void sub_0053C190_gen(void);
+extern uint32_t (*recomp_lat_game_seq)(void);
+
+/* RECOMP_LAT_TRACE: the fence the frame being built will carry. */
+static uint32_t clx_lat_seq(void)
+{
+    uint32_t dev = MEM32(CLX_D3D_DEVICE_PTR);
+    return dev ? MEM32(dev + 0x2C) : 0;
+}
 
 void sub_0053C190(void)
 {
-    static int exec = -1;
+    static int exec = -1, low = -1;
     uint32_t dev = MEM32(CLX_D3D_DEVICE_PTR);
     uint32_t sem = dev ? MEM32(dev + 0x30) : 0;
 
-    if (exec < 0)
+    if (exec < 0) {
         exec = getenv("RECOMP_PB_EXEC") != NULL;
+        recomp_lat_game_seq = clx_lat_seq;
+    }
     if (exec) {
         static uint32_t registered;
         if (sem && sem != registered) {
@@ -133,7 +144,48 @@ void sub_0053C190(void)
             fprintf(stderr, "[D3D] GPU semaphore at 0x%08X\n", sem);
             registered = sem;
         }
-        sub_0053C190_gen();
+        /* Low latency (default; CLX_LOW_LATENCY=0 for the title's own):
+         * Present (0x0053D700) waits on fence[(count - 1) & 1] at +0x1974,
+         * which 0x0053D6C0 stored two Presents ago -- two frames in flight
+         * between reading the pad and the executor. Wait on fence[count & 1]
+         * instead (the last Present's): one frame less of input lag. Same
+         * change as flatout2-sw 7c8478f (MIT toolkit; idea, Conker's own
+         * addresses). Call sites: returns 0x0053D75E and 0x0053D7A0. */
+        if (low < 0) {
+            const char *e = getenv("CLX_LOW_LATENCY");
+            low = !(e && *e == '0');
+            fprintf(stderr, "[D3D] low latency %s\n", low
+                    ? "on: Present waits on the last frame (CLX_LOW_LATENCY=0 off)"
+                    : "off (the title's two frames in flight)");
+        }
+        if (low && dev && (MEM32(esp) == 0x0053D75Eu || MEM32(esp) == 0x0053D7A0u)) {
+            uint32_t last = MEM32(dev + 0x1974 + (MEM32(dev + 0x2478) & 1) * 4);
+            if (last && (int32_t)(last - MEM32(esp + 4)) > 0)
+                MEM32(esp + 4) = last;
+        }
+        {
+            /* CLX_DT_LOG=1: once a second, the game's frame step (0x002A7B60:
+             * [0x007FA218] seconds, [0x007FA20C] vblank ticks, frame counter
+             * [0x007F9F60]). At 60 Hz (CLX_FPS=60) the step should halve. */
+            static int dtlog = -1;
+            static uint32_t frames;
+            if (dtlog < 0) {
+                const char *e = getenv("CLX_DT_LOG");
+                dtlog = e && *e == '1';
+            }
+            if (dtlog && (MEM32(esp) == 0x0053D75Eu || MEM32(esp) == 0x0053D7A0u)
+                    && ++frames % 30 == 0)
+                fprintf(stderr, "[dt] step %.4f s, ticks %u, frame %u\n",
+                        (double)MEMF(0x007FA218u), MEM32(0x007FA20Cu), MEM32(0x007F9F60u));
+        }
+        {   /* RECOMP_FRAME_STATS: the game thread's wait for GPU progress */
+            struct timespec t0, t1;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            sub_0053C190_gen();
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            fs_add(FS_GAME_WAIT, (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000000ull
+                                 + (uint64_t)t1.tv_nsec - (uint64_t)t0.tv_nsec);
+        }
         return;
     }
     if (sem)
@@ -239,6 +291,7 @@ extern void sub_005411D0_gen(void);
 extern void nv2a_pb_trap_lock(void);
 extern void nv2a_pb_trap_unlock(void);
 extern void nv2a_pb_trap_taken(void);
+extern void nv2a_pb_trap_mark(int out);
 
 void sub_005411D0(void)
 {
@@ -250,7 +303,26 @@ void sub_005411D0(void)
 
     nv2a_pb_trap_lock();
     nsource = nv[0x400108 / 4];
+    /* The flip trap is NOP((interval << 5) | 1) (0x00541410 case 1: bits 0-2
+     * of param >> 5 = vblanks per flip, bit 3 = immediate). Conker presents
+     * with interval 2, a 30 fps cap; CLX_FPS_CAP=60 rewrites it to 1. */
+    if (nsource && (nv[0x400704 / 4] & 0x1FFC) == 0x100) {
+        static int uncap = -1;
+        uint32_t d = nv[0x400708 / 4];
+        if (uncap < 0) {
+            const char *e = getenv("CLX_FPS_CAP");
+            uncap = e && atoi(e) >= 60;
+        }
+        if (uncap && (d & 0x1F) == 1 && ((d >> 5) & 7) == 2) {
+            static int said;
+            nv[0x400708 / 4] = (d & ~(7u << 5)) | (1u << 5);
+            if (!said++)
+                fprintf(stderr, "[fps] flip interval 2 -> 1 vblank (CLX_FPS_CAP=60)\n");
+        }
+    }
+    if (nsource) nv2a_pb_trap_mark(0);
     sub_005411D0_gen();
+    if (nsource) nv2a_pb_trap_mark(1);
     nv2a_pb_flip_retired(MEM32(blk + 0x1BC) - head);   /* a flip queued on its vblank retires at once */
     if (nsource)
         nv2a_pb_trap_taken();
@@ -540,6 +612,150 @@ void sub_004167B0(void)
         fprintf(stderr, "[time] 0x4167B0 -> %g (top %d)\n", g_fp_stack[g_fp_top & 7], g_fp_top);
 }
 
+/* ── D3D write-combine flush (0x0053C630) ───────────────────
+ *
+ * Sets PFB +0x100410 bit 16 and spins until the hardware clears it, after
+ * an sfence. Guest memory here is coherent: there is nothing to flush, and
+ * the spin only ended when the runtime's spin waits timed out. The PGRAPH
+ * handler calls it for every NOP(12)/(13) trap (Eden: ~1000 traps/s, 410 us
+ * each, 52% of the executor's time spent waiting for the handler), and the
+ * main thread spent ~12% here. Same registers on return, no write, no spin. */
+void sub_0053C630(void)
+{
+    eax = MEM32(MEM32(0x005499E8u) + 0x1C28);   /* the PFB base, as it left it */
+    ecx = 0x10000;
+    esp += 4;                                   /* ret */
+}
+
+/* ── Title menu: start on Game 1 (CLX_START_SINGLE, Switch default) ──
+ *
+ * The title screen is a camera between six items; the cursor is the byte at
+ * 0x0077625D (with two copies at +1, +2): 0 = Xbox Live & Co (the multiplayer
+ * front end), 3/4/5 = Game 1/2/3, wrapping left/right (written by 0x001FD0F0
+ * from this handler). It starts on 0, so A opened multiplayer. 0x00045730 is
+ * the title menu's per-frame handler (first called when the menu appears);
+ * after its first two calls the cursor is set to Game 1, and A then offers
+ * New Game / Play. CLX_START_SINGLE=0 keeps the title's own start. */
+extern void sub_00045730_gen(void);
+
+void sub_00045730(void)
+{
+    static int on = -1, calls;
+    if (on < 0) {
+        const char *e = getenv("CLX_START_SINGLE");
+#if defined(__SWITCH__)
+        on = !(e && *e == '0');
+#else
+        on = e && *e == '1';
+#endif
+    }
+    sub_00045730_gen();
+    if (on && calls < 2) {
+        calls++;
+        MEM8(0x0077625Du) = 3;
+        MEM8(0x0077625Eu) = 3;
+        MEM8(0x0077625Fu) = 3;
+    }
+}
+
+/* ── Cutscene skip on the first viewing (CLX_SKIP_CUTSCENES, Switch default) ──
+ *
+ * 0x0004FF00 (edi = cutscene slot; eax = 1: skip it) is N64 CBFD's
+ * func_1501E05C, called each frame by 0x00050020, which fades out and ends
+ * the cutscene. The title's rules: L (the pad block 0x00763260 + 0x14*0x1B0
+ * or + 0, word +0xA0) skips only a cutscene watched before in this slot
+ * (0x0004EBE0: a bit per scene/cutscene at 0x00765608, or byte 0x007655E9
+ * set = all watched), never one the script marks unskippable (0x007655F7),
+ * in scene 0x1D only cutscene 5, in scene 0x18 never cutscene 1 (the
+ * opening's throne room), and in scene 0x21 only START after 5 s. The
+ * wrapper lifts all of them for the call: every cutscene skips with L, START
+ * or A, as the N64 port's "Skip Cutscenes: All".
+ *   CLX_SKIP_CUTSCENES unset or =press: skip on a press (Switch default;
+ *     unset is off elsewhere)
+ *   CLX_SKIP_CUTSCENES=1: every cutscene ends as soon as it starts
+ *   CLX_SKIP_CUTSCENES=0: the title's own rules */
+extern void sub_0004FF00_gen(void);
+
+void sub_0004FF00(void)
+{
+    static int on = -1;                         /* 0 off, 1 on a press, 2 always */
+    uint32_t pad, l, scene;
+    uint8_t seen, blocked;
+
+    if (on < 0) {
+        const char *e = getenv("CLX_SKIP_CUTSCENES");
+        if (e && *e == '1')
+            on = 2;
+        else if (e && *e == '0')
+            on = 0;
+        else if (e && strcmp(e, "press") == 0)
+            on = 1;
+        else
+#if defined(__SWITCH__)
+            on = 1;
+#else
+            on = 0;
+#endif
+        fprintf(stderr, "[skip] cutscenes: %s\n", on == 2 ? "skipped at once (CLX_SKIP_CUTSCENES=1)"
+                : on ? "L, START or A skips" : "the title's own rules");
+    }
+    if (!on) {
+        sub_0004FF00_gen();
+        return;
+    }
+    pad = 0x00763260u + ((int8_t)MEM8(0x006BCFEBu) > 0 ? 0 : 0x14u * 0x1B0u);
+    l = MEM32(pad + 0xA0);
+    scene = MEM32(0x007FA1F8u);
+    seen = MEM8(0x007655E9u);
+    blocked = MEM8(0x007655F7u);
+    /* The player's raw pressed bits (START 0x10, A 0x100, L 0x4000):
+     * 0x0004D320 copies L to pad+0xA0 only while 0x008471A0 is clear. */
+    if (on == 2 || (MEM32(MEM32(MEM32(0x008470FCu) + 8) + 8) & 0x4110))
+        MEM32(pad + 0xA0) = l | 0x4000;
+    MEM8(0x007655E9u) = 1;
+    MEM8(0x007655F7u) = 0;
+    if ((scene == 0x1D && !MEM8(0x008497F9u)) || scene == 0x21 || scene == 0x18)
+        MEM32(0x007FA1F8u) = 0;
+    sub_0004FF00_gen();
+    if (eax)
+        fprintf(stderr, "[skip] cutscene %u (slot %u) in scene 0x%X skipped\n",
+                MEM8(0x0076F0DCu + edi), edi, scene);
+    MEM32(0x007FA1F8u) = scene;
+    MEM8(0x007655F7u) = blocked;
+    MEM8(0x007655E9u) = seen;
+    MEM32(pad + 0xA0) = l;
+}
+
+/* ── Debug probe: failed async reads (CLX_IO_PROBE=1) ─────────
+ *
+ * 0x002AA990 (stdcall, 1 arg) walks the title's list of pending reads:
+ * node+4 next, node+8 request, request+4 object, object+4 status. A status
+ * outside 996..997 (IO incomplete/pending) sends the title to its dirty-disc screen
+ * (0x001F04F0). Logs every such request before the walk. */
+extern void sub_002AA990_gen(void);
+
+void sub_002AA990(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("CLX_IO_PROBE"); on = e && *e == '1'; }
+    if (on) {
+        uint32_t node = MEM32(MEM32(esp + 4) + 4);
+        int guard = 0;
+        for (; node && guard < 64; node = MEM32(node + 4), guard++) {
+            uint32_t req = MEM32(node + 8), obj = req ? MEM32(req + 4) : 0;
+            uint32_t st = obj ? MEM32(obj + 4) : 0;
+            if (MEM32(node + 0xC) || !obj || !st || (st > 0x3E3 && st <= 0x3E5))
+                continue;
+            fprintf(stderr, "[io] failed read: node %08X req %08X obj %08X status %u"
+                            " obj: %08X %08X %08X %08X %08X %08X %08X %08X\n",
+                    node, req, obj, st, MEM32(obj), MEM32(obj + 4), MEM32(obj + 8),
+                    MEM32(obj + 12), MEM32(obj + 16), MEM32(obj + 20), MEM32(obj + 24),
+                    MEM32(obj + 28));
+        }
+    }
+    sub_002AA990_gen();
+}
+
 /* ── Manual function overrides ─────────────────────────────── */
 
 /*
@@ -688,4 +904,246 @@ void recomp_unimpl(const char *text, uint32_t va)
         fflush(stderr);
     }
     if (stop) abort();
+}
+
+/* ── Camera pitch speed (CLX_CAM_PITCH) ───────────────────────
+ *
+ * 0x002F99A0 (ecx = camera, eax = the player's input block 0x00763260+..)
+ * turns the right stick into camera rates. Its settings are at [camera]:
+ * +0 pitch speed (50.3 in the first field, x1.25 in the code), +4 yaw speed
+ * (120), +0x18/+0x1C pitch limits (-45/55). Pitch input is stick/63, yaw
+ * input stick*1.25/63 clamped to 0.9, so up/down turned at about half the
+ * left/right speed -- the title's tuning, slow on the Switch's short stick.
+ * The wrapper scales +0 for the call only (the settings are shared and the
+ * title may read them elsewhere). CLX_CAM_PITCH=<factor>: Switch default 2
+ * (about the yaw speed), 1 = the title's own. Found: memory snapshots while
+ * the right stick was held (pitch at camera+0x8C ran to the -45 limit),
+ * a gdb write watchpoint on it, then the disassembly. */
+extern void sub_002F99A0_gen(void);
+
+void sub_002F99A0(void)
+{
+    static float k = -1.0f;
+    static int free_cam = -1, invert_y = 0;
+    uint32_t cam = ecx, cfg, inp = eax;
+    int32_t ry = 0;
+    float saved = 0.0f, follow = 0.0f;
+
+    if (k < 0.0f) {
+        const char *e = getenv("CLX_CAM_PITCH");
+#if defined(__SWITCH__)
+        k = e ? (float)atof(e) : 2.0f;
+#else
+        k = e ? (float)atof(e) : 1.0f;
+#endif
+        if (!(k > 0.0f && k <= 8.0f))
+            k = 1.0f;
+        e = getenv("CLX_CAM_FREE");
+        free_cam = e && *e == '1';
+        e = getenv("CLX_CAM_INVERT_Y");
+        /* Off by default, with camera=free too (the user's choice,
+         * 2026-10-22): camera_invert_y=1 in clx_options.txt turns it on. */
+        invert_y = e && *e == '1';
+        if (invert_y)
+            fprintf(stderr, "[cam] vertical axis inverted (CLX_CAM_INVERT_Y)\n");
+        fprintf(stderr, "[cam] pitch speed x%g (CLX_CAM_PITCH), auto-follow %s (CLX_CAM_FREE)\n",
+                (double)k, free_cam ? "off" : "on");
+    }
+    cfg = cam ? MEM32(cam) : 0;
+    if (cfg < 0x00010000u || cfg >= 0x04000000u || (k == 1.0f && !free_cam && !invert_y)) {
+        sub_002F99A0_gen();
+        return;
+    }
+    /* CLX_CAM_FREE=1: with the right stick idle the function adds
+     * [cam+0xC0] * [cam+0xBC] to the yaw rate (0x002F9CC2): the camera
+     * swinging back behind Conker. 0 at +0xBC for the call: the camera
+     * stays where the player left it. */
+    if (free_cam) {
+        follow = MEMF(cam + 0xBC);
+        MEMF(cam + 0xBC) = 0.0f;
+    }
+    /* CLX_CAM_INVERT_Y=1: the input block (eax) holds the right stick's
+     * vertical axis negated at +0x18 (0x0004D470); stick down raised the
+     * view. Flipped for the call: stick up looks up, as most modern games. */
+    if (invert_y && inp >= 0x00010000u && inp < 0x04000000u) {
+        ry = (int32_t)MEM32(inp + 0x18);
+        MEM32(inp + 0x18) = (uint32_t)(-ry);
+    }
+    /* camera=free: no ramp-up (settings +0x0C/+0x10 lerp the rate from 1 to
+     * 2 over +0x14 seconds of holding: both 1.5, a constant speed) and a
+     * wider pitch range (+0x18/+0x1C, -45/55 in the first field: -55/65).
+     * Restored after the call (the settings are shared). */
+    {
+        float r0 = 0.0f, r1 = 0.0f, lo = 0.0f, hi = 0.0f;
+        if (free_cam) {
+            r0 = MEMF(cfg + 0x0C); r1 = MEMF(cfg + 0x10);
+            lo = MEMF(cfg + 0x18); hi = MEMF(cfg + 0x1C);
+            MEMF(cfg + 0x0C) = 1.5f; MEMF(cfg + 0x10) = 1.5f;
+            if (lo < 0.0f && lo > -60.0f) MEMF(cfg + 0x18) = lo - 10.0f;
+            if (hi > 0.0f && hi < 70.0f) MEMF(cfg + 0x1C) = hi + 10.0f;
+        }
+        saved = MEMF(cfg);
+        MEMF(cfg) = saved * k;
+        sub_002F99A0_gen();
+        MEMF(cfg) = saved;
+        if (free_cam) {
+            MEMF(cfg + 0x0C) = r0; MEMF(cfg + 0x10) = r1;
+            MEMF(cfg + 0x18) = lo; MEMF(cfg + 0x1C) = hi;
+        }
+    }
+    if (invert_y && inp >= 0x00010000u && inp < 0x04000000u)
+        MEM32(inp + 0x18) = (uint32_t)ry;
+    if (free_cam)
+        MEMF(cam + 0xBC) = follow;
+}
+
+/* -- 60 fps (CLX_FPS=60, fps=60 in clx_options.txt; default 30) --
+ *
+ * 0x002A78D0 (dl = presentation interval) stores it in byte 0x006C0268 and
+ * creates/resets the D3D device with it; the callers pass 2 (30 Hz) and 3
+ * in one mode (0x002A9DD9, [0x0084A144] != 0). D3D's Present then waits two
+ * vblanks, which is why rewriting only the flip trap's interval changed
+ * nothing. The game step is time-based: 0x002A7B60 measures the frame time
+ * (rdtsc) into [0x007FA218] (or vblank ticks x 1/60 when [0x007819D5] is
+ * set; ticks = [0x006C0268] + the vblank callback's count, 0x002A8020), so
+ * interval 1 should halve the step, not double the game speed. Untested on
+ * the console. */
+extern void sub_002A78D0_gen(void);
+
+void sub_002A78D0(void)
+{
+    static int fps60 = -1;
+    if (fps60 < 0) {
+        const char *e = getenv("CLX_FPS");
+        fps60 = e && atoi(e) == 60;
+        fprintf(stderr, "[fps] %s\n", fps60 ? "60 Hz requested (CLX_FPS=60)" : "the title's 30 Hz");
+    }
+    if (fps60 && (edx & 0xFF) == 2) {
+        fprintf(stderr, "[fps] presentation interval 2 -> 1\n");
+        edx = (edx & ~0xFFu) | 1u;
+    }
+    sub_002A78D0_gen();
+}
+
+/* ── Hor+ 16:9 (CLX_ASPECT=16:9, aspect=16:9 in clx_options.txt) ──
+ *
+ * Conker renders 4:3 only (see main.c). 0x003FB030 (ecx = a camera context;
+ * [0x0084B868] is the current one) rebuilds the context's projection every
+ * frame from its parameters: flags at +8 (bit 0 off-centre, bit 1 ortho,
+ * neither = perspective), viewport +0xD4..+0xE0 (x, y, w, h floats),
+ * perspective fov +0x104 (degrees), aspect +0x108 (1.212 in the first field,
+ * 4/3 x 10/11), near +0x10C, far +0x110. The projection goes to +0x90 and
+ * the frustum planes (0x003FAE90, the culling) come from the same
+ * parameters. For a full-screen 640x480 perspective context the wrapper
+ * multiplies the aspect by 4/3 for the call only: the projection and the
+ * culling both widen (Hor+: same vertical view, more to the sides), and the
+ * game's own logic keeps reading the 4:3 aspect. The renderer presents the
+ * 640x480 surfaces at 16:9 with square pixels (RECOMP_WIDESCREEN=1, set by
+ * main.c with CLX_ASPECT=16:9). 2D (HUD, menus, movies) stays full width,
+ * so it is stretched. Same idea as antoxa2584x's NFSU1 0.2 "Hor+ 16:9"
+ * (their game layer: ideas only); Conker's addresses found with a RAM search
+ * for projection matrices, gdb access watchpoints and the disassembly. */
+extern void sub_003FB030_gen(void);
+
+void sub_003FB030(void)
+{
+    static int horplus = -1, persist = 1;
+    uint32_t c = ecx;
+    float a;
+
+    if (horplus < 0) {
+        const char *e = getenv("CLX_ASPECT");
+        horplus = e && strcmp(e, "16:9") == 0;
+        e = getenv("CLX_HORPLUS_PERSIST");
+        persist = !(e && *e == '0');
+        fprintf(stderr, "[aspect] %s\n", horplus ? "16:9 Hor+ (CLX_ASPECT=16:9)"
+                                                 : "4:3 (CLX_ASPECT=16:9 for Hor+ 16:9)");
+    }
+    if (!horplus || !c || (MEM8(c + 8) & 3)
+            || MEMF(c + 0xDC) != 640.0f || MEMF(c + 0xE0) != 480.0f) {
+        sub_003FB030_gen();
+        return;
+    }
+    if (persist) {
+        /* Keep the widened aspect in the context, so code that reads it
+         * outside this call (culling) sees 16:9 too. A small table of the
+         * values we wrote: widen only an aspect the game set itself. */
+        static struct { uint32_t ctx; float mine; } tab[16];
+        int i, slot = -1;
+        a = MEMF(c + 0x108);
+        for (i = 0; i < 16; i++)
+            if (tab[i].ctx == c) { slot = i; break; }
+        if (slot < 0) {
+            for (i = 0; i < 16 && tab[i].ctx; i++) { }
+            slot = i < 16 ? i : 0;
+            tab[slot].ctx = c;
+            tab[slot].mine = 0.0f;
+        }
+        if (a != tab[slot].mine) {
+            tab[slot].mine = a * (4.0f / 3.0f);
+            MEMF(c + 0x108) = tab[slot].mine;
+        }
+        sub_003FB030_gen();
+        return;
+    }
+    a = MEMF(c + 0x108);
+    MEMF(c + 0x108) = a * (4.0f / 3.0f);
+    sub_003FB030_gen();
+    MEMF(c + 0x108) = a;
+}
+
+/* ── Subtitle box size (CLX_BUBBLE_WRAP / _LINES / _HEIGHT) ──────
+ *
+ * The speech bubble wraps at 20 characters, shows up to 4 lines, and above
+ * 4 lines has a fixed height of 160.0 (docs/conker-text-limits-picoripi.md).
+ * The lifted layout code reads those three numbers through the getters
+ * below: tools/bubble_patch.py rewrites its literals in gen/recomp_0012.c
+ * (sub_000DFD90 wrap, sub_000E0850 / sub_000E0CD0 / sub_000E0E00 layouts)
+ * after every regen. Default (the user's choice for the release): the wide
+ * box, 40 characters, 6 lines, height 240. CLX_BUBBLE=classic (clx_options
+ * bubble=classic) gives the title's 20 / 4 / 160. CLX_BUBBLE_WRAP / _LINES /
+ * _HEIGHT (bubble_wrap=, bubble_lines=, bubble_height=) override either.
+ * Limits: wrap 1..255 characters, lines 1..127 (a signed 8-bit compare),
+ * height > 0 pixels. */
+static int s_bubble_ready;
+static int32_t s_bubble_wrap = 40, s_bubble_lines = 6;
+static float s_bubble_height = 240.0f;
+
+static void bubble_load(void)
+{
+    const char *w = getenv("CLX_BUBBLE_WRAP"), *l = getenv("CLX_BUBBLE_LINES"),
+               *h = getenv("CLX_BUBBLE_HEIGHT"), *m = getenv("CLX_BUBBLE");
+    int wv = w ? atoi(w) : 0, lv = l ? atoi(l) : 0;
+    float hv = h ? (float)atof(h) : 0.0f;
+
+    if (m && !strncmp(m, "classic", 7)) {
+        s_bubble_wrap = 20;
+        s_bubble_lines = 4;
+        s_bubble_height = MEMF(0x00649428u);  /* 160.0, the title's own */
+    }
+    if (wv >= 1 && wv <= 255) s_bubble_wrap = wv;
+    if (lv >= 1 && lv <= 127) s_bubble_lines = lv;
+    if (hv > 0.0f && hv <= 2000.0f) s_bubble_height = hv;
+    fprintf(stderr, "[bubble] subtitle box: wrap %d, lines %d, height %g (bubble=%s)\n",
+            (int)s_bubble_wrap, (int)s_bubble_lines, (double)s_bubble_height,
+            m && !strncmp(m, "classic", 7) ? "classic" : "wide");
+    s_bubble_ready = 1;
+}
+
+int32_t clx_bubble_wrap(void)
+{
+    if (!s_bubble_ready) bubble_load();
+    return s_bubble_wrap;
+}
+
+int32_t clx_bubble_line_limit(void)
+{
+    if (!s_bubble_ready) bubble_load();
+    return s_bubble_lines;
+}
+
+float clx_bubble_height(void)
+{
+    if (!s_bubble_ready) bubble_load();
+    return s_bubble_height;
 }

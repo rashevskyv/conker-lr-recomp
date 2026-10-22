@@ -9,7 +9,14 @@ Burnout 3 ports.
 `references/`. Follow its phases and gates. Write every finding into this file
 (section "Findings": symptom, cause, address, fix, how found, date).
 
-## State (2026-10-16)
+## State (2026-10-16, updated)
+
+> **For the user, next console run (2026-10-22; `0.105.c095ab-vk` for `clx-vulkan.nro` (sha1 e418fff8) and `0.105.c095ab6` for `clx.nro` (ab4f27cc); read back and SHA-1 checked; clx_env.txt and clx_options.txt not touched):**
+> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.105 in hbmenu and the grey 105 under the FPS digits.
+> 2. Cutscenes and dialogues: the speaker sharp, only the background soft (since 0.103).
+> 3. Subtitles: the wide box is the default now (40 characters, up to 6 lines); `bubble=classic` in clx_options.txt gives the game's own. The `bubble_wrap/lines/height` lines can go.
+> 4. Camera: the game's vertical axis by default; `camera_invert_y=1` flips it.
+> 5. In the field, stop ~10 s where the FPS digits drop under 60; HOME -> close; say "runs done" (`[ft]` lines in the logs).
 
 - Base: a copy of `antoxa2584x/flatout2-sw` @ 375edee (newest toolkit and game
   layer). FO2's own notes: `docs/donor/flatout2-CLAUDE.md`, `docs/donor/flatout2-README.md`.
@@ -64,6 +71,11 @@ Burnout 3 ports.
   Solo → Beach Dead → team → class loaded the level: briefing (binoculars) and the
   in-level cutscene render. Then an unresolved ICALL (0x00359E00) and the loader
   spun; seeded.
+- **Single player plays (2026-10-16, Linux):** the title scene, menus, the opening
+  cutscene and the first field (Hungover) render; Conker moves with the stick. Main
+  goal (user): the single-player campaign; multiplayer is low priority. Fixed on the
+  way: x87 `fincstp` (camera), table-only methods after a `jmp` (opening crash),
+  A8L8 textures (fur). See Findings.
 - **Driving menus:** `RECOMP_PAD_LIVE=$PWD/pad.live` + `RECOMP_GL_DUMP=$PWD/f,10`; append
   one line per press (`a:400`, `down:150`, `right:120`, `start:400`) and look at the
   newest BMP. At ~4-8 fps on llvmpipe: hold A/START 400 ms (shorter ones are missed),
@@ -148,6 +160,546 @@ disassemble). Every hook is a function start in `functions.json`.
 - Working dirs inside the repo, all git-ignored: `game/` (unpacked disc or XBE), `gen/`
   (lifted C), `build/`. Use `--split 250`: bigger chunks run out of memory.
 
+## Switch build on the user's PC (local session, branch `switch-local-build`)
+
+**Layout (2026-10-16).** WSL Ubuntu-24.04's disk is `D:\WSL\Ubuntu\ext4.vhdx`. Never put
+the disc inside WSL: the first unpack grew the vhdx, filled D: and turned WSL read-only
+(ext4 I/O errors, `wsl` could not start a shell). The disc lives outside the vhdx:
+
+| What | Where |
+|---|---|
+| Unpacked disc (881 files, 4.5 GB, `default.xbe` SHA-1 checked) | `E:\Switch\Eden\user\sdmc\switch\clx\game` = Eden's `sdmc:/switch/clx/game` |
+| Toolkit copy for regen (tool outputs need room) | `/root/clx/xboxrecomp` (rsync from the repo, `XBOXRECOMP_DIR`) |
+| Lifted C, builds | `/root/clx/gen`, `/root/clx/build-switch`, `/root/clx/build-linux` |
+| Eden | `E:\Switch\Eden\eden.exe`, portable `user\`; a second, unrelated Eden may run from another folder |
+| Run logs and archived `save/` dirs | `E:\conker-data\eden-runs\` |
+
+- Regen: `XBOXRECOMP_DIR=/root/clx/xboxrecomp CLX_XBE=/mnt/e/Switch/Eden/user/sdmc/switch/clx/game/default.xbe
+  CLX_GEN_DIR=/root/clx/gen bash tools/regen.sh` (full: ~15 min; 21295 functions, 0 failed).
+- GL NRO: `XBOXRECOMP_DIR=/root/clx/xboxrecomp NFSU2_GEN_DIR=/root/clx/gen
+  NFSU2_GAME_SRC=/mnt/e/Switch/Eden/user/sdmc/switch/clx/game SD_ROOT=/mnt/e/Switch/Eden/user/sdmc
+  JOBS=6 bash switch/build.sh` (from scratch ~40 min, 57.6 MB NRO; the game layer built
+  with no changes). It stages straight into Eden's sdmc; rsync of the disc onto itself is a no-op.
+- Eden: `eden.exe -g E:\Switch\Eden\user\sdmc\switch\clx\clx.nro`, close with
+  `CloseMainWindow()`, force only after 15 s. Close Eden before moving `save/` (it holds files).
+- Linux reference build (same gen, ~10 min with -j12): `cmake -S . -B /root/clx/build-linux -G Ninja
+  -DNFSU2_GEN_DIR=/root/clx/gen -DXBOXRECOMP_DIR=/root/clx/xboxrecomp && ninja -C /root/clx/build-linux`;
+  run from `/root/clx/run` with `NFSU2_GAME_DIR=/mnt/e/Switch/Eden/user/sdmc/switch/clx/game
+  SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy`; its save is `~/.local/share/xboxrecomp`.
+- Shell traps: `wsl -- bash -lc '...'` expands `$VAR` once more on the way in (`$?`
+  printed the wrong value, `$D` became empty), and Git Bash turns `/mnt/...` arguments into
+  `C:/Program Files/Git/mnt/...`. Pipe a script instead: `wsl -u root -- bash -s < script.sh`.
+- Logs: Switch sets `RECOMP_QUIET=1` by default; `RECOMP_QUIET=0` in `clx_env.txt` brings back
+  the `[READ]` lines. `RECOMP_KERNEL_LOG_BUDGET=1000000` logs every kernel call (1 MB/5 s).
+
+**Eden results (2026-10-16).** Boots, plays `BootIntro.xmv` at 33-37 fps and reaches the
+front end ("Xbox Live & Co" bar scene, ~13 fps in Eden, render scale 200%). Before the fix
+below the title stopped at ~5 s on its dirty-disc screen (`XeLoadSection(dirtydisk_bitmap)`,
+main thread in `jmp $` at 0x001F04F0, 0 fps, vblank 0 Hz).
+
+- **Dirty-disc screen: file times were 0 on Horizon (fixed).** Conker copies its XACT
+  banks (`dvddataudio\*.xwb`) into the Z: cache and copies a bank only when the copy's
+  time differs from the disc file's. libnx's `fstat`/`stat` leave every time at 0 (seen in
+  Eden), so the empty Z: copy looked current, nothing was copied, two bank requests read
+  back empty and ended with status 13 (ERROR_INVALID_DATA), and 0x002AA990 sent the title
+  to the dirty-disc screen. Fix (`kernel_file.c` `handle_stat`, `__SWITCH__`): a time of 0
+  becomes 2005-04-28 for files under the game dir and the current time for everything
+  else, as Linux reports in effect. Console not checked (it may report real times; then
+  the fix does nothing there). No Python test: the code is Horizon-only.
+  How found: `CLX_IO_PROBE=1` named the requests and status 13; a Linux build here from the
+  same gen and disc passed; gdb on Linux (`set disable-randomization off`; registers are
+  `*(unsigned*)&_rr`, memory at `g_xbox_mem_offset + va`) showed the copy pipeline
+  (0x002AB260 -> 0x001F63A0 -> 0x002A37B0 -> 0x000601D0 -> 0x000606B0 writes; jobs queued by
+  0x0005FFE0 -> 0x00060130 -> 0x000602E0) and a hardware watchpoint on its job slot showed
+  no job on Switch; a temporary `[QINFO]` print in `NtQueryInformationFile` showed mtime 0
+  on Switch and real times on Linux. Not the cause (tested): native `_ftol2`, the extended
+  VMA, RAM mirrors (`RECOMP_NO_MIRRORS=1` on Linux passes), a poisoned cache, slowness
+  (Linux throttled ~10x passes), the FileFsSizeInformation fallback (8 GB = 2^33).
+**Console results (2026-10-17, handheld, 150% scale, clocks 1785/768/1600, GL NRO 09c4706).**
+Boots with title takeover, the intro movie plays, the front end renders. `[perf]`: 28-33
+fps in the movie and some scenes (exactly 30.0 there: the title's own 30 fps cap), 13-15
+fps in the front-end bar scene, 8-9 fps while shaders compile. Crash at 310 s:
+`[ICALL] Failed to resolve VA 0x0014FE60`, then exception 257 at guest 0x44200014.
+0x0014FE60 is a function right after `jmp [eax*4+0x597C58]` (0x0014FE59), referenced
+from two .rdata tables: the class the cloud's disasm fix 79fc849 takes; this gen predates
+it, so a full regen with the current toolkit is the fix (verify it is in functions.json).
+- Profile (`prof.bin` + `tools/prof_report.py`, ELF of the same build) in the 13-fps scene:
+  - game main thread: 25% of a core busy; 44% in `KeWaitForSingleObject`, ~15% in the D3D
+    fence wait (BlockOnTime 0x0053C190 from 0x0053D700 < 0x002A4610), 6% file I/O (the Z:
+    cache copy on first boot), 2% `xbox_log` flushes.
+  - executor (`nv2a_ack_thread`): 31% `memmove` in `draw_primitive` (vertex ranges copied
+    for the GL thread), 40% waiting for the guest to take PGRAPH NOP traps (~750 traps/s,
+    `[PB] NOP trap handled`), 7% `fetch_attr`.
+  - GL thread: idle 44% (queue empty); `gl_draw_raw` 10%.
+  - No thread is saturated: the frame is a chain of hand-offs (title -> executor -> trap ->
+    guest ISR -> title), not GPU or CPU bound. Render scale will not help much.
+- Levers, in the order to try (switch.md "Performance levers", nfsu2-sw CLAUDE.md):
+  1. The trap round trip: ~750 NOP traps/s each stall the executor until the guest ISR
+     takes them (needs the GIL). NFSU2 fixed the same chain with DPC locking and vblank/
+     PGRAPH handlers at DISPATCH (nfsu2-sw CLAUDE.md "Hang starting Quick Race").
+  2. `RECOMP_FRAME_LAG`-style wrapper: wait on the previous frame's fence, not the one just
+     built (NFSU2: Eden 9-18 -> 21-24 fps). Needs Conker's main-loop fence call (from
+     0x002A4610 -> 0x0053D700 -> BlockOnTime).
+  3. The 30 fps cap: NFSU2 rewrote the presentation interval in the flip NOP trap word
+     (`(bits << 5) | 1`) in its PGRAPH wrapper; Conker's is 0x005411D0.
+  4. Vertex copies: 31% of the executor in `memmove`.
+  5. Vulkan NRO (NVK) later; GL thread is not the limit now.
+- FPS on screen: `RECOMP_FPS_OSD=1` (nv2a_gl.c `osd_fps`): seven-segment digits top-left
+  and `[fps1] N` in the log every second. GL build only.
+
+- **Performance levers measured in Eden (2026-10-17, front end after the skipped intro,
+  mean `[fps1]` over 30-75 s, `measure.ps1` in the session scratchpad):**
+  1. **D3D write-combine flush no-op: 14.6 -> 29.2 fps** (= the title's 30 fps cap). The
+     PGRAPH/vblank wrappers were already at DISPATCH with the trap lock handshake; the cost
+     was inside the handler. `RECOMP_TRAP_STATS=1` showed ~1090 NOP traps/s (classes by low
+     5 bits: 12 = `addr|0x0C/0x8C` ~880/s, 8/0x28 ~120/s, 1 = flip `0x41` 30/s, 13 = fixups)
+     and a 480 us round trip, 52% of the executor's time: delivery 0.9 s, handler 3.8 s,
+     executor wake 0.2 s per 10 s. gdb sampling (Linux, handler 300 us there too) put the
+     handler in `0x00541410 -> 0x0053C630 -> recomp_spin_block`: 0x0053C630 sets PFB
+     `+0x100410` bit 16 after an sfence and spins until the hardware clears it (NFSU2 hit
+     the same flush in its KickOff). Override in `recomp_manual.c` (same registers, no write,
+     no spin); main-thread time there (~12%) went too. Round trip now 97 us.
+  2. **Frame-lag wrapper: not applicable.** D3D Present (0x0053D700, called from the main
+     loop at 0x002A499B) already waits on the fence of the frame before (two slots,
+     `[dev+0x2478]-1 & 1` at `+0x1974`), not the one just built as NFSU2's main loop did;
+     0.5% of the main thread in Eden.
+  3. **30 fps cap: no change (29.9 fps).** The flip trap is `NOP((interval << 5) | 1)`,
+     Conker posts interval 2; `CLX_FPS_CAP=60` rewrites it to 1 in the PGRAPH wrapper
+     (`[fps] flip interval 2 -> 1`), but flips stay at 30/s: the title paces itself to 30
+     elsewhere. Left off by default.
+  4. **Vertex memmove (31% of the console executor): not done.** `raw_batch` has no vertex
+     copies of its own; the console profile's `memmove < draw_primitive.part.0` is inlined
+     code of a build whose ELF is gone. Needs a console profile of the new build first.
+  - Eden's `prof.bin` only samples the main thread (`RECOMP_NX_PROFILE=2` too); use Linux
+    gdb sampling (`thread apply all bt`) for the other threads.
+- Section-aware disassembly matters: D3D/XPP/DSOUND have their own raw offsets in the
+  XBE (D3D VA 0x535DC0 at file 0x52A000); mapping them as `.text` gives garbage.
+
+- **Shadows: dark green ground rectangles and flicker (fixed, GL, 2026-10-17).** Conker
+  renders a 128x128 R5G6B5 shadow map per caster (cleared with 0x0000FFFF, Conker drawn in
+  grey), blurs it in place (4 taps of the map drawn into the map, shader 0x8421, factors
+  0x40) and projects it onto the ground (main surface, stage-0 projective texture).
+  1. `gl_clear` read every clear value as ARGB; a 16-bit surface takes it as a packed pixel
+     of its own format (0xFFFF in R5G6B5 = white, no shadow). As ARGB it was cyan, and every
+     receiver of an empty map turned dark green. Now unpacked for R5G6B5/X1R5G5B5 (format
+     from `SET_SURFACE_FORMAT` 0x208).
+  2. The in-place blur sampled the GL texture it was rendering into (a feedback loop,
+     undefined in GL). `bind_stage` now samples a copy taken just before the draw
+     (`surf_snapshot`, a blit into a scratch texture).
+  Found with `RECOMP_FRAME_TRACE=<flag file>` on Linux (touch the file, the next frame's
+  draws go to the log: surfaces, textures, formats, combiners). Before/after frames:
+  `E:\conker-data\flick\`. No Python test (needs a GL context). The Vulkan back end may
+  need the same two fixes.
+- **Open: cutscene close-ups are blurred all over (DOF/bloom chain).** Trace of a blurry
+  frame: 11 alpha-blended full-screen quads on the main surface from last frame's copies
+  (80D9D000/80D4C280/80CEC180), then 128x128 downsample of the frame, bloom (src_alpha/one,
+  alpha 0.2), a 256x256 pass reading the frame **and its depth buffer (80BC0000) as a
+  LIN_R8G8B8A8 texture** (format 0x41, shader 0x21), a 3-pass blur into 128x256, and an
+  additive composite. GL keeps depth in a renderbuffer, so the depth texture reads stale
+  guest memory. A constant instead (experiment) shows the mask uses it (0xFF washes the
+  frame white) but 0x00 stays blurred: the 11 quads also blur. Next: give a depth buffer
+  sampled as a texture its real bytes (depth texture + conversion pass to Z24S8 bytes),
+  then check the 11 quads' inputs.
+
+- **Title starts on Game 1; single-player path checked in Eden (2026-10-17).**
+  `CLX_START_SINGLE` (Switch default; wrapper on the title menu handler 0x00045730 sets the
+  cursor byte 0x0077625D (+1, +2) to 3 after its first two calls; 0 = Xbox Live & Co,
+  3/4/5 = Game 1/2/3, left/right wrap; writer 0x001FD0F0). Found on Linux: four guest-RAM
+  dumps across left presses, kept addresses constant within a state and equal for Live
+  before/after (0x0076FFA0 and frame counters were false leads), then a gdb watchpoint.
+  Eden run (pad script, frame dumps every 90, ~30 fps): title on Game 1 -> A -> New Game ->
+  A -> "Microsoft presents", "A Rare Game", throne room, Berri's phone, the pub, the
+  street, the castle, the Panther King (~6.7 min) -> Hungover field: the stick moves Conker,
+  29.5 fps; 12 min, no crash, 0x0014FE60 gone. On a saved slot A -> Play loads the field
+  in ~20 s. Cutscene skip is the title's own: **L trigger, only for cutscenes already
+  watched in that save slot** (TrainingLevel text `cutscene_W1_TRAINING_8`); a new game's
+  opening cannot be skipped (Start/Back/A/B/X/Y/White/Black/L all tried). Text tool:
+  `nastys/conker-live-and-reloaded-decensor` `caff_tool.py unpack default.bin out.toml`.
+  Eden pad driving: `RECOMP_PAD_SCRIPT` (times from the first pad read); the earlier
+  "`pad.live` does not work in Eden" was a script bug (PowerShell `$p` = `$P`).
+
+- **Shader program cache was never saved on Switch (fixed 2026-10-18).** Both back ends
+  had FO2's folder built in (`sdmc:/switch/fo2x/progcache.bin`, `vk*.bin`); it does not
+  exist here, so every boot compiled every program again. Console run (a22c4f5, handheld,
+  1785/768/1600, 62 s, title only): 93 programs compiled in 7.5 s, 86 `[hitch]` frames
+  (18.7 s), `[fps1]` 5-15 for ~22 s, then 30 (the cap) from 25 s. Profile of that run:
+  main thread 37% in the Present fence wait (0x0053D700 -> BlockOnTime), 19% in
+  KeWaitForSingleObject, 5% `xbox_log` writes to SD; GL thread 18% idle, the rest
+  `gl_draw_raw`, Mesa GLSL compile/link, `ring_alloc` orphans (`nouveau_bo_new` + nvmap
+  ioctls, ~6-8%), `memmove` 3.6%. Fix: toolkit `RECOMP_CACHE_DIR` (GL and Vulkan, with the
+  trailing separator); `main.c` sets `sdmc:/switch/clx/` on Switch. Linux: run 2
+  precompiled 102 programs in 141 ms. Eden: 105 programs precompiled at boot in 5-7.5 s.
+  Eden fps were not comparable that day (host CPU at 100% from an unrelated job: with and
+  without the cache 20-27 fps). Console after-numbers still to measure; the first boot
+  writes the cache, later boots precompile at start (console ~80 ms per program, so
+  ~8-9 s more before the first frame: not a hang). The check is the Linux two-run result
+  (no `test_*.py`: `prog_cache_path` is static). `nv2a_vk.c` takes the same variable but
+  was not compiled here (the Linux build is GL only). Keep `CLX_IO_PROBE`/watchdog lines
+  out of the console env for perf runs (log writes cost; the watchdog is off by default).
+  Save slot 3 (`10C2167B1952` in `game/UDATA`) is a new game from 2026-10-18; the one
+  before it is in `E:\conker-data\eden-runs\udata-bak`.
+- **Cutscene skip on the first viewing: done (`CLX_SKIP_CUTSCENES`, Switch default, 2026-10-18).**
+  0x0004FF00 is N64 CBFD's `func_1501E05C` (the per-frame "skip this cutscene?", edi =
+  slot, eax = 1 skips; driven by 0x00050020, which fades out and ends it via 0x0004FDC0).
+  The title's rules there: L (pad block 0x00763260 + 0 or 0x14*0x1B0, word +0xA0) only for
+  a cutscene watched before (0x0004EBE0: bit per scene/cutscene at 0x00765608, byte
+  0x007655E9 = all watched), never when the script marks it unskippable (0x007655F7), scene
+  0x1D only cutscene 5, scene 0x18 never cutscene 1 (the opening's throne room), scene 0x21
+  only START after 5 s. The wrapper in `recomp_manual.c` lifts all of them for the call and
+  takes L or START from the player's raw pressed bits (`[[[0x8470FC]+8]+8]`; 0x0004D320
+  copies L to +0xA0 only while 0x008471A0 is clear). Each skip logs `[skip] cutscene N (slot
+  S) in scene 0xX skipped`. Linux: L every 4 s took a new game from the opening to the
+  Hungover field in ~100 s (skips in scenes 0x18, 0x1D, 0x06, 0x18, 0x29). Eden: the field's
+  intro cutscene (0x29) skipped on L. Found from the N64 port's `mods/skip_cutscenes`
+  (constants 0x12D, 0x1E; L&R kept the scene numbers) and a gdb dump of the check's inputs.
+  The earlier notes below (state 10 is quit-to-title) stay true.
+  Modes: `CLX_SKIP_CUTSCENES` unset = L, + (START) or A skips (Switch default);
+  `=1` = every cutscene ends as soon as it starts (in `switch/clx_env.txt` while testing);
+  `=0` = the title's rules. Eden (frames in `E:\conker-data\skip-evidence\`): with `=1`,
+  Game 1 -> Play reached the field ~7 s after Play, its intro cutscene (scene 0x29) skipped
+  with no press, 30 fps; with presses, Game 3 -> New Game went from "Microsoft presents"
+  to the field in ~30 s (+ and A alternating every 4 s; 5 skips). With `=1` the front
+  end's bar scene (scene 0x1D, cutscene 1) also counts as a cutscene and is skipped at boot;
+  the menu still works.
+- **Blurred cutscenes fixed: the Z buffer is now sampled (GL, 2026-10-18).** The depth of
+  field pass reads the scene's Z buffer as a LIN_R8G8B8A8 (0x41) texture. GL depth is now a
+  texture (`depth_tex_new`, was a renderbuffer), and a texture address equal to a Z buffer's
+  goes through `depth_as_color`: a pass packs GL depth as the NV2A's Z24S8 dword
+  `(z << 8) | s`, i.e. R = z >> 16, G = z >> 8, B = z, A = stencil (0). With A and R
+  swapped the frame washed out white. Linux: the throne room close-up is sharp with a soft
+  background, as on the Xbox. Eden renders. Vulkan back end not changed.
+- **Quit (2026-10-18).** `HalReturnToFirmware` -> `ExitProcess` -> `exit()` returned to
+  hbl while the guest's threads ran (the N64 port crashed that way). `switch_nx.c` registers
+  `switch_exit_now` first in `atexit` (so it runs last): clocks back, `[switch] exit` in the
+  log, `__appExit()`, `svcExitProcess()`. Not from `userAppExit`: libnx's `__appExit` calls
+  `userAppExit` first, so calling `__appExit` from it recurses (the N64 port's userAppExit
+  does that). HOME -> Close: nothing locks exit, the system ends the process. Not run on
+  the console yet.
+- **Other ports' updates, ported 2026-10-18** (clones in `/root/ref/<repo>`; every
+  `xboxrecomp/` is MIT; the nfsu1/nfsu2/nfsc game layers have no licence: ideas only).
+  FPS on the console not measured yet (needs a run of NRO 2c84f8ec; Eden sits at its 30 cap).
+
+  | Commit | What | Applies to Conker | Ported | FPS effect |
+  |---|---|---|---|---|
+  | flatout2-sw 7c8478f | lifter: ZF join snapshot, fprem C2/quotient, shl/shr count & 31 | yes | yes (patch merge, lift-only regen: ~1400 lines changed) | correctness |
+  | flatout2-sw 7c8478f | APU limiter, voice volume glide (pops) | yes | yes (patch merge) | none (audio) |
+  | flatout2-sw 7c8478f | raw CMP normals, Vulkan self_snapshot | Vulkan only | yes (merged, idle on GL) | later (Vulkan) |
+  | flatout2-sw 7c8478f | flip interval 2 -> 1 (60 fps) | tried 2026-10-17 | no | none: Conker paces itself to 30 |
+  | flatout2-sw 7c8478f | frame-start fence on the last frame (latency) | no | no | Present already waits on the frame before |
+  | flatout2-sw a89f73d, nfsu2-sw 236ebb4 | square pixels (Vulkan surfaces with AA) | Vulkan only | a89f73d merged | later |
+  | nfsu2-sw e3cbdd8 | early Z: shader without the alpha-test discard when the test is off | yes (GL too) | yes: key bit `NV2A_PSH_NO_ALPHA_TEST`, cache records "NVPD" | GPU side; console to measure |
+  | nfsu2-sw e3cbdd8 | Vulkan fewer barriers, async present, uniform reuse | Vulkan only | no | later |
+  | nfsu2-sw de0f62f | cutscene speed when uncapped, VK snap | no (not uncapped) | no | none |
+  | nfsu1-sw 99ead07 | executor core 1, renderer core 2 (0x3A), timer thread 0x2C (`RECOMP_NX_PIN`, `RECOMP_NX_TIMER_PRIO`) | yes | yes (GL thread pinned like their VK thread) | console to measure |
+  | nfsu1-sw 99ead07 | PulseEvent woke nobody; KeSetTimer reset before publishing; interrupt hold/ack serialised | yes | yes | correctness |
+  | nfsu1-sw 99ead07 | threaded Vulkan recording, VK kick/pace/pools | Vulkan only | no | later |
+  | nfsc-sw 476283d | 60 fps flip rewrite, SaltyNX hook | flip no; hook already here | - | none |
+  | nfsc-sw 77a6ee2 | flag-join translator, cvtss2si rounding, flip stall | yes | already in our base (Oct 14) | - |
+  | burnout3-sw 778a4c9 | present crop (`RECOMP_PRESENT_CROP_Y`) | no (Conker fills 480) | no | none |
+
+  Checked: Linux new game with auto-skip to the field, picture unchanged; Eden saved slot to
+  the field, 30 fps, `[NX]` pin lines in the log, no crash.
+- **Renderer decision (2026-10-18): Vulkan/NVK next to GL; deko3d not now.**
+  - Why Vulkan: on the console the front-end bar scene ran at 12-15 fps with ~800 draws per
+    frame, 66 ms frames and 0 shader compiles; the executor and the GL thread sat at 83-87%
+    of a core (GL thread idle 9-26%). Mesa nouveau GL costs ~35 us per draw (nfsu2-sw notes),
+    and all five antoxa2584x ports ship their Switch builds on NVK (NFSU2 v0.5.12 races to
+    60 fps). The toolkit's `nv2a_vk` came with flatout2-sw.
+  - Why not deko3d now: its shader compiler (uam) is a PC tool and our NV2A shaders are
+    generated at run time; weeks of work. Reopen only if the Vulkan NRO's profile shows NVK's
+    own CPU cost dominating.
+  - Not measured on the console yet: one GL run (`clx.nro`, NRO 2c84f8ec) and one Vulkan run
+    (`clx-vulkan.nro`) are needed. The Vulkan NRO writes `clx_log_vk.txt` and `prof_vk.bin`.
+- **Vulkan build (2026-10-18).**
+  - Switch: `VULKAN=1 NVK_SDK=/root/clx/nvk-sdk GLSLANG_DIR=/root/clx/glslang-switch
+    XBOXRECOMP_DIR=/root/clx/xboxrecomp ... switch/build.sh` -> `clx-vulkan.nro` (69 MB),
+    build dir `/root/clx/build-switch-vk`. `nvk-sdk/lib/libvulkan.a` links to the N64 session's
+    mesa-switch NVK (`/root/cbfd/nvk-sdk-real`, danfromtico/mesa-switch 0ff5207, no GPL
+    patch), `nvk-sdk/include` to its tree's headers. That Mesa needs zstd: added to the link.
+    glslang 15.4.0 for Switch: `cmake -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/Switch.cmake
+    -DBUILD_SHARED_LIBS=OFF -DENABLE_OPT=OFF -DGLSLANG_TESTS=OFF -DENABLE_GLSLANG_BINARIES=OFF
+    -DENABLE_HLSL=OFF` into `/root/clx/glslang-switch`. Eden cannot run NVK.
+  - Linux: `-DNFSU2_VULKAN=ON` in `/root/clx/build-linux-vk` (needs `glslang-dev
+    glslang-tools libvulkan-dev spirv-tools`, `vulkan-validationlayers` for
+    `RECOMP_VK_VALIDATION=1`); `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
+    RECOMP_VK_HEADLESS=1`. On lavapipe the opening (throne-room close-up sharp, the depth of
+    field right) and the field (grass, Conker's fur and shadow) render as on GL.
+  - Fixed for Vulkan: R5G6B5/X1R5G5B5 clear values now converted for masked clears too
+    (was only the full-mask path). Early Z key bit as on GL. Program records in their own
+    file `vkprog.bin` (GL's `progcache.bin` records carry the early-Z key bit).
+  - Open: validation reports once a point-list pipeline whose vertex shader writes no
+    PointSize (VUID-...-topology-08773). Depth sampled as colour is not ported to Vulkan
+    (the lavapipe frames looked right without it; check on the console).
+  - ELFs of pushed NROs: `/root/clx/elf/clx-<sha1>.elf`, `clx-vulkan-<sha1>.elf`.
+- **Vulkan made the default and sped up (2026-10-19, no console run yet).** All from
+  antoxa2584x's MIT toolkit copies (attribution in the code comments and commits):
+  - nfsu2-sw e3cbdd8 (patch, 2 hunks by hand): early Z (no-discard shader variant, PipeKey.nat,
+    `nv2a_gl_psh_no_alpha_test`), barriers only where a pass depends on earlier work
+    (`RECOMP_VK_SYNC`), present on a worker thread (`RECOMP_VK_ASYNC_PRESENT`, Switch default),
+    uniforms/constants/descriptors reused (`RECOMP_VK_STATE_CACHE`).
+  - nfsu2-sw 3911d7e: one "rendered" semaphore per swapchain image; texture cache key with
+    DXT mip bytes; the executor's merge survey only with `RECOMP_DRAW_MERGE_STATS=1`.
+  - nfsu1-sw 99ead07 (patch, 5 hunks by hand): recording on its own thread
+    (`RECOMP_VK_THREAD`, now default on the Switch), early submits every 300 draws
+    (`RECOMP_VK_KICK`), image memory pool, `xbox_vblank_count` for its frame pacing. Its own
+    constant reuse was left out (nfsu2's state cache does it).
+  - Linux, lavapipe, Hungover field (~750 draws/frame), CPU ms per frame on the executor
+    (threads named `nv2a-executor` / `renderer` on Linux): all off 22.7; nfsu2 changes 14.2
+    (barriers 25 full -> 8 full + 11 partial + 7 none, descriptor writes 5271 -> 544,
+    uniforms 1506 new -> 68); + early submits 14.6; + recording thread 8.8 (recording 16.5 ms
+    on its own thread), fps 20 -> 23 (lavapipe paces to 30/20). Frames (opening, throne-room
+    depth of field, field) match GL. Bench script: `/root/xt/bench_vk.sh TAG ENV=...`.
+  - Instancing merges none of Conker's draws (texture and per-object constants change on every
+    draw: "shape 513, regs 208" per frame); `RECOMP_CULL=1` skips 211 of 752 draws but costs
+    2.9 us per tested draw on x86 (executor 8.6 -> 9.0 ms): stays off.
+  - `switch/build.sh` builds Vulkan by default (`VULKAN=0` for GL); SDK paths `/root/clx/nvk-sdk`,
+    `/root/clx/glslang-switch`. Eden GL regression after all this: field at 30 fps, no crash.
+  - Also (not in any port yet): depth images without TRANSFER_DST, cleared by their first
+    pass's loadOp CLEAR, so NVK can use ZCULL (StevensND/nfsmw-nx: ~2 ms GPU per frame;
+    item 6 of nfsu2-sw VULKAN_NOTES.md); vertex shaders write `gl_PointSize = 1.0`
+    (VUID-...-topology-08773). Lavapipe with validation: clean, frames right.
+  - NROs staged in Eden's sdmc: `clx-vulkan.nro` (sha1 2a96bb70) and `clx.nro` (2382579f), with the shadow-border fix,
+    ELFs in `/root/clx/elf/`. The console was off when they were built: pushed by a waiting
+    job when it comes up (check `cls -l /switch/clx/`).
+- **Console run 3 (GL NRO 2c84f8ec, handheld 150%, 132 s, 2026-10-20; log
+  `E:\conker-data\hub-logs\clx_now.txt`, report `crash_1792512449.log`).**
+  - Shader cache: "0 precompiled ... (file ends in a bad record)": that boot met records of
+    an older format, removed the file and compiled again (179 programs, 266 hitch frames,
+    e.g. 612 ms with 7 programs, entering the tall grass). A record cut short by a killed
+    process put every later append out of step; the loader now cuts the file back to its
+    whole records. A warm `progcache.bin` (and Vulkan `vkprog/vkspirv/vkpipes.bin`, made on
+    Linux and in Eden: the records hold only guest state) is shipped with the NROs.
+  - The title quit at 132.6 s: `HalReturnToFirmware(2)` after `launch data ... path
+    '\Device\CdRom0;dashupdate.xbe'` (launch data 7): it starts the Xbox dashboard updater
+    (Xbox Live). Then the exit handler closed libnx's services while the USB pad thread still
+    polled: abort (Result 0x1159) in `_hidGetNpadInternalState` < `nx_assign`
+    (xinput_nx.c:99) < `xbox_InputGetState` < `usb_gamepad_report` < `ohci_do_td` (resolved
+    with `/root/clx/elf/clx-2c84f8ec.elf`). Fix: `switch_exit_now` writes the log, stops the
+    profiler thread, pauses every other tracked thread, then `__appExit()` and
+    `svcExitProcess()`.
+  - The dark stripes in the user's console screenshot
+    (`E:\conker-data\screenshots\xbox-console-shadow-stripes.jpg`) are the border-colour bug
+    below; that build predates the fix.
+  - Picture (2026-10-21): the user wants the native panel resolution, so the defaults are
+    handheld 150% (960x720) and docked 225% (1440x1080); the console's `clx_options.txt`
+    (written by the main session with those values) is never overwritten by a push.
+    **The GL build had ignored `clx_options.txt` and drawn at 1x (640x480)**: only Vulkan read
+    the scale. `mode_apply` now hands the boot mode's scale to `RECOMP_GL_SCALE` ("2.25";
+    GL keeps fractions: Eden docked log `[GL] rendering at 2.25x`, frames 1440x1080). GL cannot
+    rescale later, so docking/undocking keeps the boot scale until the next start.
+  - With any GL scale above 1x a bright band showed along the right and bottom edges: the
+    constant-shift pixel snap dropped the last column/row of the frame's copies and the glow
+    pass added stale pixels back. GL now uses nfsu2-sw de0f62f's per-edge snap (as Vulkan);
+    Linux frames at 1.5x and 2.25x match 1x.
+  - Exit checked in Eden with `CLX_EXIT_AFTER=60` (test switch: `exit(0)` from a side thread,
+    the route the title's own exit takes): `[switch] exit`, then Eden's log shows the applet
+    closing and `ExitProcess: Process 81 exiting`, no abort. The title's dashupdate launch did
+    not happen in Eden from the Xbox Live menu.
+  - Warm caches: GL `progcache.bin` = console's + Linux run through the whole opening + Eden's
+    runs, merged by whole record without duplicates (`/root/xt/merge_prog.py`, 219+ records);
+    Vulkan `vkprog/vkspirv/vkpipes.bin` from a lavapipe run at 2x through the opening and the
+    field (`/root/clx/warm-vk/cache`; `vkpipecache.bin` is driver-specific: not pushed).
+- **Dark rectangles beside objects in the first field (fixed 2026-10-20, GL and Vulkan).**
+  Conker projects each caster's 128x128 R5G6B5 shadow map onto the ground meshes again
+  (stage 0 PROJECT2D, shader program 1, combiner multiplies by it) with
+  SET_TEXTURE_ADDRESS 0x00010404 (CLAMP_TO_BORDER u and v) and SET_TEXTURE_BORDER_COLOR
+  0x00FFFFFF (white). Both renderers ignored the border colour (black), so each receiver was
+  dark outside its map: the rectangles beside the plant, the canisters and the stump. GL now
+  sets GL_TEXTURE_BORDER_COLOR from the register; Vulkan picks opaque white / opaque black /
+  transparent black (sampler key bits 0x2000/0x1000). Found with the frame trace, which now
+  prints `tex addr ... filt ... border ...`. Frames: `E:\conker-data\shadow-border\`
+  (`gl_before_after.png`, `vk_after.png`).
+- **Eden, GL NRO 2382579f, 4 min of the first field (2026-10-20, audio muted):** no crash, no
+  failed call; `[perf]` 29-30 fps most of the time, 20-25 in some view directions (more
+  draws); the field's two intro cutscenes skipped by themselves. Frames:
+  `E:\conker-data\eden-gl-run-1020\` (`montage.png`).
+- **Eden, `clx-vulkan.nro`:** NVK starts (Tegra X1 device, 1280x720 swapchain, all options
+  logged), then the log stops at 2.5 s, at the first GPU wait: Eden cannot run NVK.
+- **Vulkan on the PC's GPU through WSL: not possible.** WSL has `/dev/dxg` and the RTX 5060 Ti,
+  but its only Vulkan driver is Mesa's Dozen (on D3D12; built here, `/root/clx/dzn`, Mesa
+  25.2.8): Vulkan 1.2 without push descriptors or dynamic vertex input, and the renderer
+  stops at `vkCreateDevice failed (needs push descriptors, dynamic vertex input, Vulkan 1.3)`.
+  So the CPU-side numbers come from lavapipe (above); the console is the only real test.
+- Also ported: nfsu2-sw de0f62f's Vulkan pixel snap for render scale >= 2 (the Switch Vulkan
+  build renders at 2x), validation clean at 2x on lavapipe.
+- **Console run 4: Vulkan NRO ea7fad67, handheld 150%, 66 s, 2026-10-21** (log
+  `E:\conker-data\hub-logs\clx_log_vk.txt`, NUL-stripped `vk.txt`; `prof_vk.bin`; report
+  `prof_vk_report.txt` from `tools/prof_report.py` with `/root/clx/elf/clx-vulkan-ea7fad67.elf`).
+  - Picture and shadows right; no FPS digits (the OSD was GL-only); ~15 fps by eye.
+  - Frames are whole vblanks: 50 ms (3) in the front end (~680 draws), 67 ms (4) in the field
+    (~750 draws), 83 ms (5) in frames that also upload a 1.3 MB texture (28 ms). Cause of the
+    period: the title flips with interval 2 and its flip waits for a vblank, so a frame takes
+    the executor's work rounded up to the next vblank (minimum 2). The work was >50 ms.
+  - Profile (whole run, % of each thread's samples): executor (`nv2a_ack_thread`) 51%
+    `memmove` -- 90% of it at `nv2a_vk.c` q_draw's `memcpy(rec + attrs_at, b->attrs, nv * 16
+    * 16)` and 9% at the vertex-run copies -- 12% `fetch_attr`, 17% waiting for the trap
+    round trip; recording thread (`q_vk_thread`) 48% idle (queue empty), 15% `vk_draw_raw`;
+    game main thread 62% in `KeWaitForSingleObject`, 3.5% `xbox_log` flushes, ~5% file I/O.
+  - Cause: the threaded back end `s_backend_q` (Switch default) lacked
+    `NV2A_BACKEND_RAW_CMP`, so batches with CMP normals were converted on the executor and the
+    whole 256-byte-per-vertex attribute array was copied into the queue. Fixed: RAW_CMP on
+    `s_backend_q` (the recording thread runs the same `vk_draw_raw`), and `q_copy_conv` copies
+    only converted rows (Vulkan and GL). Linux lavapipe: executor 20.4 ms/frame (field, old)
+    -> 5-6.6 ms/frame (title, new; host loaded by another job, the field not reached, so the
+    scenes differ). Console numbers still to measure.
+  - Field only (samples from 30 s on): executor 52% `memmove`, 12% `fetch_attr`, 18% waiting
+    for the guest trap, 1% `q_reserve`, 0% `q_flip`; recording thread 59% idle (queue empty),
+    ~0% in acquire/present/fence waits. `[perf]` at 40-50 s: executor 85-86% of a core, "held
+    back 0%"; the 30-34% "held back" was at 10-20 s (front end and loading). So no present,
+    vblank or two-frames-queued wait set the 67 ms: the executor's work did.
+  - `[VK] rendering at 1 x 1` at 0.43 s was the start value; the boot mode's 1.5x applied at the
+    first flip (`rendering at 1.5 x 1.5` at 5.7 s). Now the start value is the option's scale
+    already (`nv2a_vk_scale_pct`, set by `mode_apply` before the renderer starts).
+  - Heap 582 -> 658 MB while the field loads, then flat (659 MB at 60 s); "free in the arena"
+    is malloc's free list, not a limit. Texture pool 4 blocks of 32 MB (47 MB used).
+  - `vkpipecache.bin` (2.5 MB) is written after the prewarm and every 20 s when pipelines were
+    added (not at exit); the first boot had none, the next one loads it.
+  - FPS OSD on Vulkan now: `RECOMP_FPS_OSD=1` draws the digits with clear rectangles in the
+    FXAA present pass (so only with FXAA on) and logs `[fps1]`; `RECOMP_OSD_TAG` (the commit
+    count, set by `switch_nx.c`) is drawn small under them, on GL too.
+  - GL console run of the same day (`clx_log_gl_1021.txt`, 26 s): 20 s of prewarm (230
+    programs), then the front end at 18-20 fps.
+- **Console run 5: Vulkan 0.78.3df91a-vk, 2026-10-21** (`clx_log_vk_078.txt`, `vk078.txt`,
+  `prof_vk_078.bin`). 25-30 fps by eye; `[perf]` 28.3 fps at 20 s, 29.5-30.1 from 40 s to
+  110 s (the title's cap); `rendering at 1.5 x 1.5` from the start. Threads in the field: game
+  41%, executor 26%, recording 30% of a core; held back 0%. Dips at 10 s and 30 s (7.6-7.8 fps)
+  are loads with shader compiles (208 -> 261 programs); rare 50 ms frames with 740-850 draws.
+  The console's Vulkan caches (vkprog 611 KB, vkspirv 11 MB, vkpipes 54 KB) are now the warm
+  cache in `/root/clx/warm-vk/cache` (old one in `cache-1020`).
+  User report: input lag, footprints flicker in the mud, cutscenes should play.
+- **Input lag (2026-10-21).** Present (0x0053D700) waits on `fence[(count - 1) & 1]` (+0x1974),
+  stored by 0x0053D6C0 (after `count++`) two Presents ago: two frames in flight between
+  reading the pad and the executor. The BlockOnTime wrapper hands Present (returns
+  0x0053D75E / 0x0053D7A0) `fence[count & 1]`, the last Present's (flatout2-sw 7c8478f's
+  change; `CLX_LOW_LATENCY=0` off). 0x0053BEA0 inserts a fence: time `[dev+0x2C]`, then +2.
+  `recomp_lat_game_seq` = `[dev+0x2C]`, so `RECOMP_LAT_TRACE=1` logs `[lat]` lines (in
+  `clx_env.txt` for the next console run). After the executor, nothing queues in steady state
+  (recording thread idle, held back 0%); present is FIFO with swap interval 1. Not measured
+  on the console yet; Linux lavapipe could not reach the field (host loaded).
+- **Footprints flicker: polygon offset was ignored (fixed 2026-10-21, GL and Vulkan).**
+  NV097 `SET_POLY_OFFSET_FILL_ENABLE` 0x338, `SET_POLYGON_OFFSET_SCALE_FACTOR` 0x384,
+  `SET_POLYGON_OFFSET_BIAS` 0x388 (floats, as glPolygonOffset; xemu does the same). Conker's
+  decals use factor -4, units -16 and -100 on Z24S8 surfaces (format 0x128); without the
+  offset they z-fought with the ground. Vulkan: `VK_DYNAMIC_STATE_DEPTH_BIAS`, pipelines with
+  `depthBiasEnable` (0, 0 when off); GL: `glPolygonOffset`. A Z16 surface's units x256 (our
+  depth is 24-bit). The first three offsets are logged (`[VK] polygon offset: ...`). Not yet
+  seen in the mud on screen (Linux runs stayed on the title).
+- **Cutscenes play by default (2026-10-21).** `clx_env.txt`: `CLX_SKIP_INTRO=0` (BootIntro.xmv
+  plays; A or START is the title's own skip), `CLX_SKIP_CUTSCENES=press` (+, A or L skips a
+  cutscene, also on the first viewing).
+- **Console run 6: 0.80, 2026-10-21** (`clx_log_vk_080.txt`, `vk080.txt`). User: no lag, steady
+  30 fps. `[lat]`: pad change -> next frame decoded ~55 ms, GPU done ~95 ms (about 3 frames at
+  30 fps). Prewarm at boot: 261 programs, 166 pipelines in 1.57 s (driver cache 4.5 MB). The run
+  still compiled ~110 programs (261 -> 338): cutscenes and the boot movie now play, plus the
+  pause menu at 77-82 s (3 and 6 programs: 270 and 646 ms frames). They are new programs, not
+  rebuilt ones; the console's cache keeps them for the next boot (vkprog 611 -> 887 KB). The
+  warm cache in `/root/clx/warm-vk/cache` is the console's again. A background prewarm would
+  not help programs never seen before.
+- **Widescreen: Conker has no 16:9 mode (2026-10-21).** XGetVideoFlags (0x0042E5A9, XC_VIDEO
+  >> 16 & 0x5F) has three callers; they test 0x08 (480p: D3D progressive flag at 0x002A6DDB,
+  byte 0x007F9ED0) and 0x40 (PAL 60 Hz constant at 0x002A7B0F), never 0x01 (widescreen). Linux
+  frames of the title scene with `RECOMP_WIDESCREEN=1` and `=0` have the same projection. The
+  "16:9"/"4:3" strings in Menus text belong to the multiplayer setup; the single-player Options
+  page has only Vibration and Invert Aim. The toolkit's 16:9 default stretched the picture by
+  4/3; `main.c` now sets `RECOMP_WIDESCREEN=0` (4:3 with side bars; `=1` stretches). Also fixed
+  (generic): `ExQueryNonVolatileSetting` index 0xFF (XC_MAX_OS) / 0xFFFF (XC_MAX_ALL) answer the
+  EEPROM layout (`xbox_eeprom.h`, `test_eeprom_user.py`); other code (the Xbox Live library)
+  reads those, about once a frame.
+- **Camera up/down speed (2026-10-21).** 0x002F99A0 (ecx = camera, eax = input block) turns the
+  right stick into rates. Settings at [camera]: +0 pitch speed (50.29 in the first field;
+  x1.25 in the code), +4 yaw speed (120), +0x18/+0x1C pitch limits (-45/55). Pitch input is
+  stick / 63, yaw input stick x 1.25 / 63 clamped to 0.9: up/down at about half the left/right
+  speed (the title's tuning). Wrapper scales +0 for the call only: `CLX_CAM_PITCH` (Switch
+  default 2; 1 = original). Found: right-stick reads by gdb watchpoints (0x0004D470 copies
+  the pad to the block 0x00763260: right X at +0x14, right Y negated at +0x18), heap snapshots
+  while the stick was held (pitch at camera+0x8C ran to -45), a write watchpoint, the
+  disassembly. The x2 effect is from the code (the rate is linear in +0), not measured; the
+  camera object's heap address changes per run (find the settings by their values). Needs a
+  lift-only regen (new `_gen` name); recomp_funcs.h changes, so every chunk rebuilds.
+- **BACK opened the Xbox Live sign-up (2026-10-21).** The UI word 0x00776238 (built by
+  0x001FAB90) maps A 0x10, B 0x20 (cancel), X 0x1000, Y 0x2000, triggers 0x4000/0x8000,
+  white/black 0x10000/0x20000; START and BACK are not in it, and no read of the copied pressed
+  word tests BACK. Toolkit `RECOMP_PAD_MASK` (digital buttons the title never sees); `main.c`
+  sets 0x20 on Switch. `RECOMP_PAD_MASK=0` gives BACK back.
+- Pad script: `rsl rsr rsu rsd` hold the right stick (`usb_gamepad.c`).
+- **Hor+ 16:9 option (2026-10-21): `aspect=16:9` in clx_options.txt or `CLX_ASPECT=16:9`.**
+  Default stays 4:3 with side bars. Conker's camera context (pointer `[0x0084B868]` = the
+  current one; the first field's is on the heap): flags +8 (bit 0 off-centre, bit 1 ortho,
+  neither = perspective), viewport +0xD4..+0xE0 (x, y, w, h floats: 0, 0, 640, 480), view
+  +0x10, inverse view +0x50, projection +0x90, fov +0x104 (51.4 deg), aspect +0x108 (1.212 =
+  4/3 x 10/11), near +0x10C (10), far +0x110 (150000), frustum data from +0x114. 0x003FB030
+  rebuilds the projection every frame (perspective: 0x003E2A30) and the frustum planes from
+  the same parameters (0x003FAE90); 0x003FB250 -> 0x00539600 sends the projection to D3D.
+  Wrapper `sub_003FB030`: for a perspective 640x480 context, aspect x 4/3 for the call only,
+  so projection and culling widen together; main.c sets `RECOMP_WIDESCREEN=1` (16:9 present,
+  square-pixel surfaces). Linux lavapipe (`/root/clx/bench/a169`, `opt` session): title scene,
+  save-slot screen and the first field show more at the sides with correct proportions; the
+  bright shapes at the top edges in the field are sky through the cave openings (they move
+  with the world). Known: 2D (menu text, HUD, movies) is stretched (one projection per
+  context, not per draw; narrowing 2D contexts would also shrink full-screen fades); the
+  pause menu's 3D board ends before the right edge (black strip). Cutscenes use the same
+  context path (not watched in 16:9 yet). Found: RAM search for 4x4 matrices with m23 = -1,
+  m33 = 0 and m00/m11 = 0.75, gdb access watchpoints, the disassembly.
+- Switch builds without staging into Eden's sdmc: `scratchpad/build_nostage.sh` (re-runs
+  cmake on the existing build dirs for the git version, then ninja); push from
+  `/root/clx/build-switch{,-vk}/clx_recomp.nro` with `waitpush5.sh` (push_verified).
+- **NRO version from git (2026-10-21).** `CMakeLists.txt` sets the NACP version to
+  `0.<commit count>.<sha7>` (GL) and `0.<count>.<sha6>-vk` (Vulkan; nacptool keeps 15 bytes);
+  the Vulkan NACP name ends in ", Vulkan". `switch_nx.c` logs `[switch] clx <version>, built
+  <date>` first. The define is on `switch_nx.c` only (on the target it rebuilds the lifted code).
+- **Console run 2 (icon build, 78 s, 2026-10-18):** shader cache precompiled 108 programs
+  in 8.8 s at boot; the front-end bar scene still 12-15 fps for its first ~12 s: frames of
+  66 ms with ~800 draws, 0 compiles; two threads at 83-87% of a core (GL thread idle 9-26%).
+  Then 30 fps. Its ELF was rebuilt over, so the profile has no names; ELFs of pushed NROs
+  are now kept in `/root/clx/elf/clx-<NRO sha1 prefix>.elf`.
+- **Cutscene skip on the first viewing: investigation notes (2026-10-18, before the fix).** The "first video" after
+  the intro alias is the new game's in-engine opening, not an XMV (the console log opens
+  no movie besides the aliased BootIntro). Facts found on the way (Linux, gdb):
+  - Pad: XInputGetState 0x0055BDF8, called only from the pad poll 0x003D1A80; per-pad
+    state at `[0x806FD8]` + pad*0x140: +0 held, +8 pressed, +0xC released; bits = XINPUT
+    digital buttons (START 0x10, BACK 0x20) | A 0x100, B 0x200, X 0x400, Y 0x800, black
+    0x1000, white 0x2000, L 0x4000, R 0x8000 (analog >= 0x1E). Player copy:
+    `[[0x8470FC]+8]` (+4 held, +8 pressed). Per frame 0x001FC390 copies player 1's
+    pressed bits to 0x007761F0. UI word 0x00776238 (0x001FAB90; L held = 0x4000).
+  - Mode state machine: `[0x776574]`, handlers at table 0x0059B358 (called from
+    0x001FC731). 0 = gameplay **and** cutscenes (the opening runs in 0 from start to the
+    field), 3 = title menus, 7 = loading. State 10 (0x001FB9F0, set only by script command
+    20 at 0x00377E79) checks L and goes to state 4 (0x001FBC10) and then 7 with callback
+    0x001FBA70, which loads level 0x1D/0x46: a quit to the title, not a cutscene skip.
+  - Cutscene player globals 0x007655E8-0x007655FF (code 0x0004E9E0-0x00056050):
+    0x7655F6/0x7655F9 are 1 during the opening and 0 after; 0x0004FDC0 ends a cutscene.
+    The seen-cutscene check was not found; the L read of a seen cutscene never ran in an
+    unseen one (read watchpoints on the pad words caught only menu/attract readers).
+  - Save diff (fresh slot vs. after the opening): byte 0x132C goes 0 -> 1 in both slots
+    that watched it (candidate "opening seen"). Script flag bits live at `[0x84B290]`
+    (commands 0/1/10 of the interpreter 0x00377A80 set/clear them).
+  Next step: watch a seen cutscene's L read (replay a cutscene in a slot that saw it),
+  then force its seen check.
+
+- **Boot movie skipped by default on Switch (`CLX_SKIP_INTRO`, 2026-10-17).** The title opens
+  one boot movie, `dvddata\fmv\frontend\BootIntro.xmv` (24 MB: the MS Game Studios logo and
+  the multiplayer montage). Deleting it hangs the boot (open fails 0xC0000034, fatal screen,
+  0 fps); the disc's blank `dvddata\fmv\black.xmv` (4 KB) in its place goes straight to the
+  front end (<10 s in Eden). Mechanism (toolkit, generic): `RECOMP_FILE_ALIAS="tail=repl[;...]"`
+  in POSIX `xbox_translate_path`, test `tools/recomp/test_file_alias.py`. `main.c` sets it
+  when `CLX_SKIP_INTRO` is not 0 on Switch (1 needed elsewhere). Other movies keep the
+  title's own skip (A/Start). Never delete movies from the disc copies.
+- The "crash when gameplay starts" from the first console run is the 0x0014FE60 ICALL at
+  310 s (above), fixed by the full regen; the console log fetched afterwards was still that
+  run's.
+
+- **Extended VMA: off on Horizon, as on Linux.** Conker reserves and commits its own memory at
+  guest 0x74000000+ (above RAM + mirror range). On Linux that host reservation always fails
+  (`Extended VMA: FAILED ... error 8`), the title's commit is refused and it falls back to RAM:
+  the tested path. On Horizon it succeeded, every commit was its own code-memory object and
+  the third failed with 0xCE01 (KernelError 103, OutOfResource). Now `xbox_memory_layout.c`
+  does not reserve it on `__SWITCH__`; buffers are back in RAM (0x0135C890). It was not the
+  cause of the dirty-disc screen (same failure with it on, committed at once, or off).
+- **Kernel exports refused buffers in committed extended-VMA pages (fixed, all platforms).**
+  `bridge_va_mapped` knew only RAM and the contiguous window: `NtReadFile` of the font into
+  0x7402C8CC and `NtWriteFile` from 0x7400C860 answered STATUS_ACCESS_VIOLATION. Fix:
+  `guest_vmem_committed()`; test `tools/recomp/test_vmem_committed.py`.
+
 ## Rules
 
 - Never commit game data or generated C. Commit code, notes and seeds in small commits
@@ -160,6 +712,116 @@ disassemble). Every hook is a function start in `functions.json`.
 - Review every seed: a seed inside a function splits it.
 
 ## Findings
+
+- **2026-10-22 · Wide subtitle box is the default (0.105).** `bubble=wide` (default: wrap 40, 6 lines, height 240),
+  `bubble=classic` (20 / 4 / 160); `bubble_wrap/_lines/_height` still override (`CLX_BUBBLE*`). Linux, overlay
+  `/root/clx/game_ov` with TrainingLevel string 29 at 120 characters: the field intro shows it in 4 lines of
+  <= 40 characters, the box on screen in 4:3 and 16:9 (`E:\conker-data\field_bub43.png`, `field_bub169.png`).
+- **2026-10-22 · Cutscenes blurred all over, GL and Vulkan (fixed in 0.103).** 0.100 still blurred "Oh no!" in
+  Eden GL (at 30 and 60 Hz). Frame trace of that shot (Linux, `CLX_SKIP_CUTSCENES=0`, `RECOMP_FRAME_TRACE`):
+  main 80A90000 -> 256x256 80CEC180 -> 128x128 80D4C280 -> composite on the main surface (blend ONE /
+  ONE_MINUS_SRC_ALPHA, shader 0x21) whose stage 0 is the Z buffer 0x80BC0000 read as **LIN_A8B8G8R8 (0x3F)**:
+  alpha = the top depth byte = how much blur covers the pixel; the blur-mask pass reads the same buffer as
+  LIN_R8G8B8A8 (0x41). `depth_as_color` packed every read in the 0x41 order, so the composite got the
+  stencil byte as alpha. Fix: `nv2a_depth_texel_order(fmt)` (nv2a_backend.h; `test_depth_texel_order.py`
+  checks it against `sample_texture`), used by the GL and Vulkan pack passes. Before/after:
+  `E:\conker-data\dof_before_after.png`; Linux GL `field_trgl.png`, Vulkan `field_tr2.png`.
+- **2026-10-22 · Camera vertical axis:** off by default again (also with `camera=free`); `camera_invert_y=1`
+  (or `camera_invert=1`) in clx_options.txt flips it for every user of 0x002F99A0.
+- **2026-10-22 · Eden folders are shared:** `E:\conker-data\release\eden-test\eden.exe` (another session) uses
+  `E:\Switch\Eden\user\sdmc\switch\clx` too. Check for any eden.exe, not only ours, before staging files there.
+- **2026-10-22 · Whole picture blurred at context-pad dialogues (Vulkan; fixed in 0.100).** User screenshots
+  (`E:\conker-data\screenshots\2026102218561200-*.jpg`, `...18562800-*.jpg`, 0.96 Vulkan): the Birdy dialogue
+  blurred all over. Cause: the depth-of-field pass samples the Z buffer (0x80BC0000) as a LIN_R8G8B8A8
+  texture; GL got `depth_as_color` on 2026-10-18, Vulkan read stale guest memory. Fix (`nv2a_vk.c`):
+  `depth_as_color` packs the depth image into Z24S8 bytes (R = z >> 16, G = z >> 8, B = z, A = 0) in a
+  small pass; depth images get SAMPLED usage only for addresses the title samples (`s_zs_va`, the
+  first such frame reads nothing), so other depth images keep the ZCULL-friendly usage. Log:
+  `[VK] Z buffer 0x80BC0000 sampled as a texture`. Linux lavapipe does not reproduce the bug: the
+  new-game opening looks the same before and after (`E:\conker-data\open_open_before2.png` /
+  `open_open_bubble.png`; there the stale guest bytes happen to give a sane mask). The fix is the GL
+  mechanism proven on 2026-10-18; the console run of 0.100 is the check.
+- **2026-10-22 · Subtitle box patch applied (Picoripi, `C:\RomHacking_scratch\conker_lr\bubble_patch\HANDOVER.md`).**
+  `git am -3` of the v2-24b72f1 patches (034cc22, 543575a; one conflict in `switch_nx.c`, both sides kept).
+  `tools/bubble_patch.py /root/clx/gen` rewrote the 11 sites in `recomp_0012.c` (backup
+  `/root/clx/recomp_0012.c.prebubble`); `tools/regen.sh` runs it after every regen. Options `bubble_wrap`,
+  `bubble_lines`, `bubble_height` (env `CLX_BUBBLE_*`). Linux: Berri's phone message wraps at ~40 characters
+  with 40/6/240; Eden GL logs `[bubble] subtitle box: wrap 40, lines 6, height 240`.
+- **2026-10-22 · Frame cost line `[ft]` (`RECOMP_FRAME_STATS=1`, in `switch/clx_env.txt`).** Once a second: fps,
+  frame ms avg/max, CPU ms per frame of the game / executor / recording / present threads (Horizon
+  thread ticks, Linux CLOCK_THREAD_CPUTIME), the game's wait in BlockOnTime 0x0053C190 (avg/max),
+  GPU ms (Vulkan timestamps at the start of the frame's first command buffer and the end of its
+  last: a span, idle gaps between early submits count), the recording thread's frame-slot fence
+  wait and present/acquire wait, draws, programs compiled, textures uploaded. Code:
+  `xboxrecomp/src/platform/frame_stats.c`. Linux lavapipe field (16:9, fps=60): 19-21 fps, game 7-8,
+  exec 3, rec 5 ms CPU, game fence wait 42-44 ms, GPU 45-49 ms (lavapipe is the limit there). Eden
+  reports thread ticks only for the calling thread (game/exec read 0; the console's `[perf]` per-thread
+  line shows it reports all threads). Eden GL field: 60 fps at ~285 draws, 30 fps at ~811 draws.
+- **2026-10-22 · 60 fps and a free camera (research; options default off).**
+  - What holds 30 Hz: 0x002A78D0 (interval in dl) stores the D3D presentation interval at
+    byte 0x006C0268 (initial 2) and creates/resets the device with it; callers pass 2
+    (0x001F6B27, 0x001FA1FD, 0x002A6996, 0x002A9DD9 = 3 when [0x0084A144] != 0, 0x001F6AEC =
+    variable). D3D's Present then waits 2 vblanks; rewriting only the flip trap does nothing.
+  - The game step is time-based: 0x002A7B60 measures the frame time (rdtsc) into
+    [0x007FA21C]; the step [0x007FA218] = vblank ticks x 1/60 when [0x007819D5] is set,
+    otherwise measured, capped at 1 s; ticks [0x007FA20C] = interval + the vblank callback's
+    count (0x002A8020, registered at device+0x1DB4); totals [0x007F9F48]/[0x007F9F4C], frame
+    counter [0x007F9F60]; refresh [0x007F9F5C] = 60 (50 PAL; set at 0x002A7AE0).
+  - `fps=60` / `CLX_FPS=60`: wrapper turns interval 2 into 1. **Eden (GL, 120 s, field):**
+    36-52 fps (30 before), step alternates 0.017/0.033 s with ticks 1/2, game time stays real
+    time (41 frames x ~0.024 s per second), no new errors. `CLX_DT_LOG=1` logs the step.
+    Not verified: logic tied to the frame counter [0x007F9F60] (102 readers), physics and
+    animation speed, cutscene sync; uneven frame pacing (1-2 vblanks) on a 60 Hz screen.
+  - Console headroom (0.80 log, 30 fps, field): game thread 10-14 ms, executor 5-8 ms,
+    recording 7-10 ms, GPU submit->done ~11 ms per frame: each under 16.7 ms.
+  - Camera: 0x002F99A0 is a shared stick-to-rates routine (11 callers: player camera
+    0x0003CB17, vehicles 0x00385845/0x003AF141/0x003B1181/0x003B25E4, aiming 0x002BBB4F,
+    0x003A09E8, ...). Yaw angle [cam+4] -= rate [cam+8]; with the right stick idle the rate
+    gets [cam+0xC0] x [cam+0xBC] (auto-follow); pitch (pointer argument) is clamped to
+    settings +0x18/+0x1C; springs 12/16 smooth both. `camera=free` / `CLX_CAM_FREE=1` zeroes
+    +0xBC for the call. Linux: with it the view stays still when idle; without it the camera
+    drifts back (frames `E:\conker-data\cam_free.png`, `cam_follow.png`). The pitch's return
+    to its default is not in this routine (not found yet); both camera options act on all
+    11 users of the routine.
+  - **Holes in rocks in 16:9 (fixed 2026-10-22):** the first Hor+ wrapper restored the 4:3 aspect
+    after 0x003FB030; other code reads the context's aspect for culling, so geometry in the new
+    side areas lost parts (the "bright shapes" at the top edges were holes, not sky). The widened
+    aspect now stays (per-context table). Linux frames `E:\conker-data\holes_old.png` / `holes_new.png`.
+  - **Vertical camera axis:** the game raises the view on stick down (Linux frames `camv_camv.png`);
+    `camera_invert=1` flips it (`camv_camvinv.png`). Modern third-person cameras also have no
+    acceleration (here settings +0x0C/+0x10/+0x14 ramp the rate 1 -> 2 over ~1 s), little smoothing
+    (springs 12/16 here), a wider pitch range (-45/55 here) and no auto-follow (`camera=free`).
+  - **Push from Windows when WSL cannot reach the console:** on 2026-10-22 curl in WSL got
+    "Couldn't connect" while Windows reached the FTP; `switch/push_verified.sh` runs in Git Bash
+    too (copy the NROs out of WSL first, `E:\conker-data\nro-092`).
+
+- **2026-10-22 · Text banks (CAFF default.bin): growing strings corrupts the heap.** For the
+  Picoripi translation (full notes: side-session notes `conker-text-limits-picoripi.md`; tool
+  `tools/caff_text.py`). Loader 0x004065B0 -> header check 0x004072F0 ("CAFF", version
+  "28.01.05.0031", checksum at +0x14 = ELF hash over the 0x180-byte header with +0x14 zeroed,
+  signed bytes) -> sections 0x00406020. The bank buffer is sized from the header (+0x34 data
+  size, section entry +0x10/+0x24), so a file grown without header updates overflows into the
+  next heap block. Linux test (overlay game tree `/root/clx/game_ov`, MPFortress strings 0-1
+  +520 chars): bytes only -> crash at boot in 0x001F1360 (file-request list [0x00775F48]
+  overwritten with text); with sizes, LSBL index/terminator/size and checksum fixed -> boots.
+  Text pass 0x001F2BC0 (nodes from [0x00849794], text inline at node+0x28, 0x1000 bytes);
+  font table 0x006BAEC8 (ConkerFont 0.81), current font [0x006BAF28]; wrap-and-fit
+  0x002AC1F0 (>3 lines: scale -0.05). Speech bubble (full report: docs/conker-text-limits-picoripi.md):
+  line 0x00055810 (key lookup, tag expander 0x001F3110: {PARAGRAPH}=0x00BD, {PMARKER}=0x00FE) ->
+  0x000569A0 copies to bubble+0x2060 -> layout 0x000E0850 -> wrap 0x000DFD90 at 20 chars (W=0x14 at
+  0x000DFDF3/0x000DFE23; longer speech: length/(0.6 t)) -> more than 4 lines: height fixed 160
+  (0x00649428, cmp at 0x000E0B9C) and the text scrolls. Verified on Linux with a 120-char line.
+
+- **2026-10-21 · Corrupt NROs on the console after a push.** Symptom: Kefir Hub did not list
+  Conker, hbl aborted on launch (Atmosphère report 01792595401_05c838df22834000, hbl+0x4688
+  User Break). Both NROs had the right size but no `NRO0` at 0x10 and differed from the
+  local builds in 46 M / 6.8 M bytes. Cause: the console's Wi-Fi dropped during an lftp
+  `put`, and lftp's retry resumed the upload with REST (default `ftp:rest-stor`) at a
+  wrong offset. Fix: `switch/push_verified.sh` (curl STOR of the whole file to `<name>.part`,
+  read back, SHA-1 compare, `NRO0` check for NROs, then DELE + RNFR/RNTO; FAILED lines and
+  exit 1 on any mismatch). Rule: push every artefact this way, never lftp `put`, and report
+  a version only after the read-back matched. How found: the main session downloaded the
+  files back and compared them.
 
 - **2026-10-16 · CMake configure without `gen/` stops by design.** Symptom: `No
   generated code in .../src/recomp/gen`. Cause: `CMakeLists.txt` requires
@@ -282,3 +944,62 @@ disassemble). Every hook is a function start in `functions.json`.
   a float/int translation bug in the round logic (run with `RECOMP_NATIVE=0` to rule
   out the native `_ftol2`). Single player (Bad Fur Day) not tried yet: it is not in
   this front end (Xbox Live / System Link / Dumbots / Profiles).
+- **2026-10-16 · Single player reached.** The dark title screen is the
+  single-player front end (`aid\text\English\UIFrontend`: GAME_1..3, CHAPTERS, LIVE).
+  On it **left + A** picks Bad Fur Day (a new save `UDATA\4d530051\10C2167B1952\
+  conker.bin` is created, then "A Rare Game" and the opening play); A, up+A, down+A
+  pick Live (the multiplayer front end). START does nothing there.
+- **2026-10-16 · Title/attract frames were black: the flip showed an offscreen pass.**
+  The executor and back ends presented the last surface drawn; this front end ends
+  each frame with a 128x128/256x256 offscreen pass. Fix (toolkit): remember the
+  scanned-out buffers (PCRTC_START) and present the last of those drawn
+  (`g_nv2a_present_va`, `test_present_scanout.py`). The attract mode now shows.
+- **2026-10-16 · Single-player camera degenerate: `fincstp` was lifted as a no-op.**
+  Symptom: title scene and the opening cutscene drew only the sky colour; frame
+  trace (`RECOMP_FRAME_TRACE` + `RECOMP_FTRACE_CONSTS=1`) gave view rows c[96..98]
+  like (-0.028,1.986,-0.118,-178), (0.436,2.108,1.824,-194), (0.019,1.998,0.079,-180)
+  (not orthonormal); the 128x128 portraits were sane. Chain: 0x000646A0 copies the
+  view from `[0x762E44+i*4]` (per-viewport) to 0x76F8C0; sub_00046490 builds it with
+  a lookAt 0x0029BCA0 (eye in xmm3/xmm4/xmm6, target and up on the stack: output
+  correct), then multiplies it in place (0x0042841D, SSE, alias safe) by a roll
+  matrix from 0x003E2E60. That builder parks a value with `fmul st(6); fincstp;
+  fmul st(5), st(0)` and reads it back as st(6); the lifter emitted `fincstp` as a
+  comment, so every later st(i) was one slot off. Fix: `fincstp`/`fdecstp` rotate
+  `g_fp_top` (`tools/recomp/test_fincstp.py` runs Conker's bytes). Two sites in
+  Conker. How found: gdb hardware watchpoints on the guest matrix (poison it first:
+  `watch` only fires on a changed value), then a breakpoint on the lifted
+  function reading `_rr` (= `$fs_base - 0x11FE0` in this build: see the TLS add in
+  the function prologue). Pitfall: in gdb `$esp`/`$edx` are the real registers;
+  `set $esp=...` corrupted the process. Use other names.
+- **2026-10-16 · Crash in the single-player opening: vtable methods after a `jmp`.**
+  After the fincstp fix the opening (Microsoft presents ... throne room, Bad Fur Day
+  logo, phone call) ran ~4 minutes, then 565 `[ICALL] Failed` at 0x0014FE60 and a
+  crash. 0x0014FE60 (in two .rdata tables) sits right after `jmp [eax*4+0x597C58]`
+  and runs 134 instructions to its first jump; the data-pointer pass probes a gap
+  target with a 64-instruction cap and refused it. Same for 0x000CF610 (after a tail
+  `jmp`, 109). Fix (toolkit): no cap when nothing can fall into the address (ret,
+  padding, jump table or unconditional jmp right before it), `_follows_jmp`;
+  `test_data_ptr_realign.py`. How found: crash report, then a scan of every .rdata/
+  .data dword pointing into .text at a non-function address that follows a `jmp`
+  (4 hits, 2 real).
+- **2026-10-16 · Single-player gameplay reached (Linux, GL).** Title menu = camera
+  moves between Game 1/2/3, Xbox Live & Co, Options (left/right, 150 ms). Game 1 ->
+  A -> New Game (or Play on a saved slot) -> opening (~4.5 min at ~4 fps, START does
+  not skip) -> the first field (Hungover): the stick moves Conker and the camera
+  follows. On a saved slot Game 1 -> A -> Play loads the level directly (~300
+  frames). The title ignores the first presses after it appears: A (opens Live),
+  B (back), then left x3 is reliable.
+  Audio (`RECOMP_AUDIO_DUMP=$PWD/audio.raw,5,90`): never silent; intro movie peak
+  ~7400, title music RMS ~350-500. XACT plays.
+- **2026-10-16 · Conker was a pink egg: A8L8 textures were not decoded.** The fur
+  shells (5 passes of the same mesh, shader stages 0x422) sample an A8L8 (0x1A)
+  texture; `sample_texture` had no case for it, so both back ends uploaded the 1x1
+  magenta "not decodable" texture. Also missing: AL8 (0x01/0x1B), G8B8 (0x28/0x17,
+  a bump-map source here), R8B8 (0x29/0x16). Fix (toolkit): decode them, first
+  named channel in the high byte (`test_tex_two_channel.py`). How found: frame trace
+  in gameplay, draws at the blob's screen position, their `tex fmt` colour bytes
+  against the decoder's switch. From behind, Conker is then a big fuzzy shape: his
+  tail, right (side view shows head and ears). The trace now also prints the
+  combiner registers (`rc control`, per stage colour/alpha ICW/OCW, factors);
+  the shells' alpha is T2.a through stages 1-3. Still open: BUMPENVMAP and the DOT_* texture modes
+  sample as plain 2D on GL (gl_psh.c).

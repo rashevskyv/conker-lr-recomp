@@ -12,6 +12,7 @@
  * pad plugged into the PC drives this one.
  */
 #include "usb_gamepad.h"
+#include "../kernel/nv2a_backend.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -300,7 +301,7 @@ static uint8_t synthetic_buttons(void)
  * report the title reads (so boot-time variance does not shift the script).
  * Buttons, joined with '+': up down left right start back lthumb rthumb
  * (digital), a b x y black white lt rt (analog, pressed fully) and lsl lsr
- * lsu lsd (left stick fully left/right/up/down).
+ * lsu lsd (left stick fully left/right/up/down), rsl rsr rsu rsd (right stick).
  * Up to 64 steps. RECOMP_PAD2_SCRIPT drives the second pad the same way
  * (and keeps it plugged in), with times from the first pad's first read. */
 #define PAD_SCRIPT_MAX 64
@@ -321,6 +322,7 @@ static void pad_script_parse(int dev)
         { "black", 0, 0x10 }, { "white", 0, 0x20 }, { "lt", 0, 0x40 },
         { "rt", 0, 0x80 },
         { "lsl", 0, 0, 1 }, { "lsr", 0, 0, 2 }, { "lsu", 0, 0, 4 }, { "lsd", 0, 0, 8 },
+        { "rsl", 0, 0, 16 }, { "rsr", 0, 0, 32 }, { "rsu", 0, 0, 64 }, { "rsd", 0, 0, 128 },
     };
     const char *spec = getenv(dev ? "RECOMP_PAD2_SCRIPT" : "RECOMP_PAD_SCRIPT");
     const char *p = spec;
@@ -480,6 +482,14 @@ static void pad_script(int dev, uint8_t *out)
                 int16_t v = (steps[i].stick & 8) ? -32767 : 32767;
                 out[14] = (uint8_t)(v & 0xFF); out[15] = (uint8_t)((uint16_t)v >> 8);
             }
+            if (steps[i].stick & 48) {    /* RX at 16 */
+                int16_t v = (steps[i].stick & 16) ? -32767 : 32767;
+                out[16] = (uint8_t)(v & 0xFF); out[17] = (uint8_t)((uint16_t)v >> 8);
+            }
+            if (steps[i].stick & 192) {   /* RY at 18, up positive */
+                int16_t v = (steps[i].stick & 128) ? -32767 : 32767;
+                out[18] = (uint8_t)(v & 0xFF); out[19] = (uint8_t)((uint16_t)v >> 8);
+            }
         }
     }
 }
@@ -548,10 +558,26 @@ int usb_gamepad_report(int dev, uint8_t *out, int max)
     if (xbox_InputGetState((DWORD)dev, &state) != 0) {
         out[2] = synth;
         pad_script(dev, out);
-        return 20;
+        goto done;
     }
 
     g = &state.Gamepad;
+    {
+        /* RECOMP_PAD_MASK=<hex>: digital buttons (XINPUT bits: 0x10 START,
+         * 0x20 BACK, ...) the title never sees -- a port's way to switch
+         * off a button that only opens something that cannot work (Xbox
+         * Live sign-up on BACK in Conker). 0 or unset: none. */
+        static int init;
+        static unsigned mask;
+        if (!init) {
+            const char *e = getenv("RECOMP_PAD_MASK");
+            mask = e ? (unsigned)strtoul(e, NULL, 0) & 0xFFFF : 0;
+            if (mask)
+                fprintf(stderr, "  [PAD] buttons 0x%04X masked (RECOMP_PAD_MASK)\n", mask);
+            init = 1;
+        }
+        state.Gamepad.wButtons &= (WORD)~mask;
+    }
     out[2] = (uint8_t)((g->wButtons & 0xFF) | synth);
     out[3] = (uint8_t)((g->wButtons >> 8) & 0xFF);
     for (i = 0; i < 8; i++)
@@ -565,6 +591,14 @@ int usb_gamepad_report(int dev, uint8_t *out, int max)
     out[18] = (uint8_t)(g->sThumbRY & 0xFF);
     out[19] = (uint8_t)((g->sThumbRY >> 8) & 0xFF);
     pad_script(dev, out);
+done:
+    if (dev == 0) {                 /* RECOMP_LAT_TRACE: a change starts a measurement */
+        static uint8_t last[20];
+        if (memcmp(last + 2, out + 2, 18)) {
+            memcpy(last, out, 20);
+            recomp_lat_input();
+        }
+    }
     return 20;
 }
 

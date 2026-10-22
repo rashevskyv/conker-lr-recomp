@@ -442,6 +442,88 @@ static uint32_t s_sem_va;
 static uint32_t s_vtx_epoch;            /* Nv2aRawBatch.vtx_epoch */
 void nv2a_pb_set_semaphore_target(uint32_t guest_va) { s_sem_va = guest_va; }
 
+/* ── RECOMP_LAT_TRACE (nv2a_backend.h) ── */
+uint32_t (*recomp_lat_game_seq)(void);
+static struct {
+    volatile int state;                 /* 0 idle, 1 armed, 2 decoded, 3 submitted */
+    uint32_t f0, f1, f2;                /* frame fences: at the change, the two after */
+    uint32_t ahead;                     /* releases the executor was behind f0 */
+    uint64_t t_in, t_f1, t_f2, t_sub;
+} s_lat;
+static uint32_t s_lat_last_sem;
+
+static uint64_t lat_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+int recomp_lat_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_LAT_TRACE");
+        on = e && *e == '1';
+    }
+    return on;
+}
+
+void recomp_lat_input(void)
+{
+    if (!recomp_lat_on() || !recomp_lat_game_seq || s_lat.state)
+        return;
+    s_lat.f0 = recomp_lat_game_seq();
+    s_lat.f1 = s_lat.f2 = 0;
+    s_lat.t_f1 = s_lat.t_f2 = 0;
+    s_lat.ahead = s_lat.f0 - s_lat_last_sem;
+    s_lat.t_in = lat_ns();
+    s_lat.state = 1;
+}
+
+/* The frame being built at the change ends with fence f1 (it may or may
+ * not have read the pad); the first frame built wholly after it with f2.
+ * Both become known as the title inserts them, before the executor gets
+ * there. */
+void recomp_lat_sem(uint32_t value)
+{
+    s_lat_last_sem = value;
+    if (s_lat.state != 1)
+        return;
+    {
+        uint32_t f = recomp_lat_game_seq();
+        if (!s_lat.f1 && f != s_lat.f0) s_lat.f1 = f;
+        else if (s_lat.f1 && !s_lat.f2 && f != s_lat.f1) s_lat.f2 = f;
+    }
+    if (s_lat.f1 && !s_lat.t_f1 && (int32_t)(value - s_lat.f1) >= 0)
+        s_lat.t_f1 = lat_ns();
+    if (s_lat.f2 && (int32_t)(value - s_lat.f2) >= 0) {
+        s_lat.t_f2 = lat_ns();
+        s_lat.state = 2;
+    }
+}
+
+int recomp_lat_flip(void)
+{
+    if (s_lat.state != 2)
+        return 0;
+    s_lat.t_sub = lat_ns();
+    s_lat.state = 3;
+    return 1;
+}
+
+void recomp_lat_gpu_done(void)
+{
+    uint64_t t = lat_ns(), in = s_lat.t_in;
+    if (s_lat.state != 3)
+        return;
+    fprintf(stderr, "[lat] pad change -> frame in progress decoded %.1f ms | next frame decoded %.1f,"
+            " submitted %.1f, GPU done %.1f ms (executor %d fences behind)\n",
+            (s_lat.t_f1 - in) / 1e6, (s_lat.t_f2 - in) / 1e6,
+            (s_lat.t_sub - in) / 1e6, (t - in) / 1e6, (int)s_lat.ahead);
+    s_lat.state = 0;
+}
+
 /* Slot + 1 of each method in s_unhandled: this runs millions of times a
  * second, so no search. The report sorts s_unhandled and rebuilds it. */
 static uint16_t s_unhandled_slot[0x2000 / 4];
@@ -1358,6 +1440,10 @@ static uint32_t linear_twin(uint32_t fmt)
     case 0x06: return 0x12;                /* A8R8G8B8  -> LIN_A8R8G8B8  */
     case 0x07: return 0x1E;                /* X8R8G8B8  -> LIN_X8R8G8B8  */
     case 0x19: return 0x1F;                /* A8        -> LIN_A8        */
+    case 0x01: return 0x1B;                /* AL8       -> LIN_AL8       */
+    case 0x1A: return 0x20;                /* A8L8      -> LIN_A8L8      */
+    case 0x28: return 0x17;                /* G8B8      -> LIN_G8B8      */
+    case 0x29: return 0x16;                /* R8B8      -> LIN_R8B8      */
     default:   return fmt;                 /* already linear, or unhandled */
     }
 }
@@ -1465,6 +1551,32 @@ static int sample_texture(const Texture *t, uint32_t u, uint32_t v, uint32_t *ar
     case 0x1F:                                      /* LIN_A8 */
         *argb = ((uint32_t)p[u] << 24) | 0x00FFFFFFu;
         return 1;
+    case 0x1B: {                                    /* LIN_AL8 */
+        uint32_t a = p[u] >> 4, l = p[u] & 0x0F;
+        a |= a << 4;
+        l |= l << 4;
+        *argb = (a << 24) | (l << 16) | (l << 8) | l;
+        return 1;
+    }
+
+    /* 16-bit two-channel: the first named channel is the high byte, as in
+     * the 32-bit formats. A8L8 was magenta (no decode): Conker: Live &
+     * Reloaded's fur shells sample it, and the player was a pink egg. */
+    case 0x20: {                                    /* LIN_A8L8 */
+        uint32_t t = ((const uint16_t *)p)[u], l = t & 0xFF;
+        *argb = ((t >> 8) << 24) | (l << 16) | (l << 8) | l;
+        return 1;
+    }
+    case 0x17: {                                    /* LIN_G8B8 */
+        uint32_t t = ((const uint16_t *)p)[u];
+        *argb = 0xFF000000u | ((t >> 8) << 8) | (t & 0xFF);
+        return 1;
+    }
+    case 0x16: {                                    /* LIN_R8B8 */
+        uint32_t t = ((const uint16_t *)p)[u];
+        *argb = 0xFF000000u | ((t >> 8) << 16) | (t & 0xFF);
+        return 1;
+    }
 
     /* 4:2:2 packed YUV, two texels per four bytes.
      *
@@ -2909,7 +3021,7 @@ static int cull_env(const char *name, int dflt)
 }
 
 static struct {
-    int      on, check, stats;
+    int      on, check, stats, merge;
     uint64_t next_ms;
     uint32_t flips0;
     uint32_t draws, tested, culled, inelig_prog, inelig_attr, behind, check_bad;
@@ -3135,12 +3247,15 @@ static void cull_report(void)
             s_cull.draws ? (double)s_cull.verts / s_cull.draws : 0.0);
     s_cull.ns = s_cull.verts = 0;
     fprintf(stderr, "[cull] per frame: %u draws, %u tested, %u off screen%s; not tested: %u program, "
-            "%u attribute, %u behind the eye; check mismatches %u | same as previous: %u all, "
-            "%u but constants, %u but constants+vertices\n",
+            "%u attribute, %u behind the eye; check mismatches %u",
             s_cull.draws / frames, s_cull.tested / frames, s_cull.culled / frames,
             s_cull.on ? " (skipped)" : " (drawn)", s_cull.inelig_prog / frames,
-            s_cull.inelig_attr / frames, s_cull.behind / frames, s_cull.check_bad,
-            s_cull.same_all / frames, s_cull.same_but_consts / frames, s_cull.same_but_verts / frames);
+            s_cull.inelig_attr / frames, s_cull.behind / frames, s_cull.check_bad);
+    if (s_cull.merge)
+        fprintf(stderr, " | same as previous: %u all, %u but constants, %u but constants+vertices\n",
+                s_cull.same_all / frames, s_cull.same_but_consts / frames, s_cull.same_but_verts / frames);
+    else
+        fprintf(stderr, " | merge survey off\n");
     s_cull.draws = s_cull.tested = s_cull.culled = s_cull.inelig_prog = s_cull.inelig_attr = 0;
     s_cull.behind = s_cull.same_all = s_cull.same_but_consts = s_cull.same_but_verts = 0;
     s_cull.next_ms = now + 10000;
@@ -3195,6 +3310,9 @@ static int cull_batch(uint32_t lo, uint32_t nv)
         s_cull.on = cull_env("RECOMP_CULL", 1);
         s_cull.check = cull_env("RECOMP_CULL_CHECK", 0);
         s_cull.stats = cull_env("RECOMP_DRAW_STATS", 0);
+        /* Merge surveying hashes every index and copies/compares 8 KB per
+         * visible batch. It is diagnostics, not the actual instancing test. */
+        s_cull.merge = cull_env("RECOMP_DRAW_MERGE_STATS", 0);
     }
     if (s_cull.stats) {
         s_cull.draws++;
@@ -3228,7 +3346,7 @@ static int cull_batch(uint32_t lo, uint32_t nv)
             off = 0;
         }
     }
-    if (s_cull.stats && !off)
+    if (s_cull.stats && s_cull.merge && !off)
         cull_merge_stats(lo, nv);
     return off && s_cull.on;
 }
@@ -3278,6 +3396,10 @@ static uint16_t raw_direct_attrs(Nv2aRawBatch *rb, uint16_t present,
         case 2: elem = 4 * va->size; break;
         case 4: elem = va->size; break;
         case 1: case 5: elem = 2 * va->size; break;
+        case 6:                         /* CMP: one dword, unpacked by the back end */
+            if (va->size != 1 || !(s_backend->flags & NV2A_BACKEND_RAW_CMP)) continue;
+            elem = 4;
+            break;
         default: continue;
         }
         first = (size_t)va->offset + (size_t)lo * va->stride;
@@ -3452,6 +3574,33 @@ static void raw_batch(void)
                 s_reg[0x1B04 / 4], s_reg[0x1B0C / 4], s_reg[0x1B44 / 4], s_reg[0x1B4C / 4],
                 s_reg[0x1B84 / 4], s_reg[0x1B8C / 4], s_reg[0x1BC4 / 4], s_reg[0x1BCC / 4],
                 s_reg[0x1E70 / 4]);
+        /* Per stage: SET_TEXTURE_ADDRESS (wrap u/v/p), filter, border colour. */
+        fprintf(stderr, "[FTRACE]   tex addr %08X %08X %08X %08X filt %08X %08X border %08X %08X\n",
+                s_reg[0x1B08 / 4], s_reg[0x1B48 / 4], s_reg[0x1B88 / 4], s_reg[0x1BC8 / 4],
+                s_reg[0x1B14 / 4], s_reg[0x1B54 / 4], s_reg[0x1B24 / 4], s_reg[0x1B64 / 4]);
+        {   /* Register combiners: control, then per stage colour ICW/OCW,
+             * alpha ICW/OCW and the two factors -- what decides a pass's
+             * output alpha. */
+            uint32_t st, n = s_reg[0x1E60 / 4] & 0xFF;
+            fprintf(stderr, "[FTRACE]   rc control %08X other %08X",
+                    s_reg[0x1E60 / 4], s_reg[0x1E78 / 4]);
+            for (st = 0; st < n && st < 8; st++)
+                fprintf(stderr, " | s%u c %08X/%08X a %08X/%08X k %08X %08X", st,
+                        s_reg[(0x0AC0 + st * 4) / 4], s_reg[(0x1E40 + st * 4) / 4],
+                        s_reg[(0x0260 + st * 4) / 4], s_reg[(0x0AA0 + st * 4) / 4],
+                        s_reg[(0x0A60 + st * 4) / 4], s_reg[(0x0A80 + st * 4) / 4]);
+            fprintf(stderr, "\n");
+        }
+        {   /* attributes: index:type.size/stride, '*' = fed directly */
+            char ab[256];
+            int n = 0, a;
+            for (a = 0; a < NV2A_RAW_ATTRS && n < 220; a++)
+                if (rb.attr_present & (1u << a))
+                    n += snprintf(ab + n, sizeof ab - n, " %d:%u.%u/%u%s", a,
+                                  s_gpu.attr[a].type, s_gpu.attr[a].size, s_gpu.attr[a].stride,
+                                  (rb.attr_direct & (1u << a)) ? "*" : "");
+            fprintf(stderr, "[FTRACE]   attrs%s\n", n ? ab : " none");
+        }
     }
     s_backend->draw_raw(&rb);
     s_gpu.tris_drawn += s_gpu.idx_count / 3;
@@ -4140,6 +4289,25 @@ void nv2a_pb_trap_taken(void)
     SetEvent(driver_event());
 }
 
+/* RECOMP_TRAP_STATS: time from posting a NOP trap to the guest taking it,
+ * split at the PGRAPH handler's entry and exit (nv2a_pb_trap_mark, called
+ * by the title's handler wrapper): delivery, handler, executor wake-up. */
+static uint64_t s_trap_wait_ns, s_trap_wait_max_ns, s_trap_waits;
+static uint64_t s_trap_deliver_ns, s_trap_handler_ns, s_trap_wake_ns;
+static volatile uint64_t s_trap_in_ns, s_trap_out_ns;
+static uint64_t trap_now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+void nv2a_pb_trap_mark(int out)
+{
+    if (out) s_trap_out_ns = trap_now_ns();
+    else s_trap_in_ns = trap_now_ns();
+}
+
 static void trap_deliver_hooked(volatile uint32_t *nv, uint32_t method,
                                 uint32_t subch, uint32_t param)
 {
@@ -4147,6 +4315,7 @@ static void trap_deliver_hooked(volatile uint32_t *nv, uint32_t method,
     extern void xbox_Nv2aHoldInterrupts(int on);
     ULONGLONG give_up = GetTickCount64() + 2000;
     static unsigned handled_n;
+    uint64_t t0 = trap_now_ns();
 
     xbox_Nv2aHoldInterrupts(1);        /* the ack thread leaves PGRAPH alone */
     while (InterlockedCompareExchange(&s_trap_lock, 1, 0) != 0)
@@ -4180,6 +4349,18 @@ static void trap_deliver_hooked(volatile uint32_t *nv, uint32_t method,
         WaitForSingleObject(driver_event(), 1);
     }
     xbox_set_irq_line(3, 0);
+    {
+        uint64_t t1 = trap_now_ns(), dt = t1 - t0;
+        uint64_t in = s_trap_in_ns, out = s_trap_out_ns;
+        if (in >= t0 && out >= in && t1 >= out) {
+            s_trap_deliver_ns += in - t0;
+            s_trap_handler_ns += out - in;
+            s_trap_wake_ns += t1 - out;
+        }
+        s_trap_wait_ns += dt;
+        s_trap_waits++;
+        if (dt > s_trap_wait_max_ns) s_trap_wait_max_ns = dt;
+    }
     if ((++handled_n & 1023) == 0)
         fprintf(stderr, "  [PB] NOP trap handled, %u so far\n", handled_n);
     xbox_Nv2aHoldInterrupts(0);
@@ -4240,6 +4421,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     if (method == 0x1D70 && s_sem_va) {
         uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
         *(volatile uint32_t *)(mem + s_sem_va) = param;
+        recomp_lat_sem(param);
         return;
     }
     /* The pattern object's SET_MONOCHROME_COLOR0 (0x0310) latches into
@@ -4273,6 +4455,38 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             ((uint8_t *)xbox_GetMemoryOffset() + 0xFD000000u);
         ULONGLONG give_up = GetTickCount64() + 2000;
 
+        {   /* RECOMP_TRAP_STATS=1: NOP trap parameters per 10 s (above 0xFFFF
+             * by low byte, shown as 800000xx). */
+            static int on = -1;
+            static uint32_t vals[16], cnt[16];
+            static ULONGLONG next;
+            int i;
+            if (on < 0) {
+                const char *e = getenv("RECOMP_TRAP_STATS");
+                on = e && *e == '1';
+                next = GetTickCount64() + 10000;
+            }
+            if (on) {
+                uint32_t key = param > 0xFFFF ? (param & 0xFF) | 0x80000000u : param;
+                for (i = 0; i < 16 && cnt[i] && vals[i] != key; i++) { }
+                if (i < 16) { vals[i] = key; cnt[i]++; }
+                if (GetTickCount64() >= next) {
+                    fprintf(stderr, "  [PB] NOP traps in 10 s:");
+                    for (i = 0; i < 16 && cnt[i]; i++)
+                        fprintf(stderr, " %08X x%u", vals[i], cnt[i]);
+                    fprintf(stderr, "\n  [PB] trap wait: %llu traps, %.1f ms total, avg %.0f us, max %.1f ms\n",
+                            (unsigned long long)s_trap_waits, s_trap_wait_ns / 1e6,
+                            s_trap_waits ? s_trap_wait_ns / 1e3 / s_trap_waits : 0.0,
+                            s_trap_wait_max_ns / 1e6);
+                    fprintf(stderr, "  [PB] trap split: delivery %.1f ms, handler %.1f ms, executor wake %.1f ms\n",
+                            s_trap_deliver_ns / 1e6, s_trap_handler_ns / 1e6, s_trap_wake_ns / 1e6);
+                    s_trap_wait_ns = s_trap_wait_max_ns = s_trap_waits = 0;
+                    s_trap_deliver_ns = s_trap_handler_ns = s_trap_wake_ns = 0;
+                    memset(cnt, 0, sizeof cnt);
+                    next = GetTickCount64() + 10000;
+                }
+            }
+        }
         if (InterlockedCompareExchange(&s_trap_hooked, 0, 0)) {
             trap_deliver_hooked(nv, method, subch, param);
             return;

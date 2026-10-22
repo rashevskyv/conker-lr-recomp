@@ -24,8 +24,8 @@ if(NINTENDO_SWITCH)
     target_sources(xbox_nv2a_vk PRIVATE switch_elf_stubs.c switch_egl_stubs.c)
     # Static NVK and what it needs; listed twice for archive rescanning.
     target_link_libraries(xbox_nv2a_vk PUBLIC
-        "${NVK_SDK}/lib/libvulkan.a" expat z nx
-        "${NVK_SDK}/lib/libvulkan.a" expat z nx stdc++ m)
+        "${NVK_SDK}/lib/libvulkan.a" expat zstd z nx
+        "${NVK_SDK}/lib/libvulkan.a" expat zstd z nx stdc++ m)
 else()
     find_package(Vulkan REQUIRED)
     find_package(PkgConfig REQUIRED)

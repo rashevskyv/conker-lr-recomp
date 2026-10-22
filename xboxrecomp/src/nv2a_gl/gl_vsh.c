@@ -243,16 +243,40 @@ int nv2a_gl_vsh_program(const uint32_t (*prog)[4], uint32_t slots,
  * i + 0.5: an edge snapped to 0.5 still missed real row/column 0. u_surf.w =
  * 0.5 - 0.5/k moves positions so that real centre lands on i + 0.5 (0 at
  * k = 1). */
+/* The constant shift misses edges once k is not 1 (nfsu2-sw de0f62f, ported
+ * from the Vulkan form below): each position moves by the smallest d that
+ * puts it where a title edge there would put it, p - d in (g - h, g + h],
+ * h = 0.5/k = 0.5 - u_surf.w. With the constant shift the frame's copies lost
+ * their last column/row and Conker's glow pass added a bright band along the
+ * right and bottom edges at every scale above 1x. */
 #define NV2A_SNAP_GLSL \
     "vec2 nv2a_snap(vec2 sw, float w) {\n" \
-    "    return w > 0.0 ? (trunc(sw / w * 16.0) / 16.0 - u_surf.w) * w : sw;\n" \
+    "    if (w <= 0.0) return sw;\n" \
+    "    vec2 h = vec2(0.5 - u_surf.w);\n" \
+    "    vec2 p = trunc(sw / w * 16.0) / 16.0;\n" \
+    "    vec2 f = p - floor(p);\n" \
+    "    vec2 c = f - vec2(greaterThan(f, vec2(0.5)));\n" \
+    "    vec2 d = clamp(vec2(0.0), c - h, c + h - 1.0 / 64.0);\n" \
+    "    return (p - d) * w;\n" \
     "}\n"
 /* Vulkan: the scale may differ per axis (RECOMP_GL_SCALE_X), so y has its
  * own offset, u_snap_y. */
+/* From nfsu2-sw de0f62f: a constant shift cannot be right for every edge
+ * once the scale k reaches 2 (square pixels at 1.5x store 2x columns): an
+ * edge on a whole title pixel then lands on the centre of the last real
+ * column it should cover, and the right/bottom edge rule drops it. So each
+ * position moves by the smallest d that puts it where a title edge there
+ * would put it: p - d in (g - h, g + h] with h = 0.5/k (= 0.5 - offset).
+ * d = 0 when that allows (always at k = 1); half-pixel edges keep 0.5 - h. */
 #define NV2A_SNAP_VK_GLSL \
     "vec2 nv2a_snap(vec2 sw, float w) {\n" \
-    "    vec2 off = vec2(u_surf.w, u_snap_y);\n" \
-    "    return w > 0.0 ? (trunc(sw / w * 16.0) / 16.0 - off) * w : sw;\n" \
+    "    if (w <= 0.0) return sw;\n" \
+    "    vec2 h = vec2(0.5) - vec2(u_surf.w, u_snap_y);\n" \
+    "    vec2 p = trunc(sw / w * 16.0) / 16.0;\n" \
+    "    vec2 f = p - floor(p);\n" \
+    "    vec2 c = f - vec2(greaterThan(f, vec2(0.5)));\n" \
+    "    vec2 d = clamp(vec2(0.0), c - h, c + h - 1.0 / 64.0);\n" \
+    "    return (p - d) * w;\n" \
     "}\n"
 
 /* Everything around the program body: inputs, the register file, the ILU
@@ -426,6 +450,7 @@ const char *nv2a_gl_vsh_prelude(void)
     "    float w = abs(oPos.w) < 1e-6 ? 1e-6 : oPos.w;\n" \
     "    vec3 s = vec3(oPos.xy * u_aa, oPos.z);\n" \
     "    gl_Position = nv2a_clip(s * w, w);\n" \
+    "    gl_PointSize = 1.0;   /* a point-list pipeline must write it (Vulkan) */\n" \
     "    vD0 = clamp(oD0, 0.0, 1.0); vD1 = clamp(oD1, 0.0, 1.0);\n" \
     "    vT0 = oT0; vT1 = oT1; vT2 = oT2; vT3 = oT3; vFog = oFog.x;\n" \
     "}\n"
@@ -455,6 +480,7 @@ const char *nv2a_gl_vsh_fixed(void)
         "        float w = (v0.w > 0.0) ? 1.0 / v0.w : 1.0;\n"
         "        gl_Position = nv2a_clip(v0.xyz * w, w);\n"
         "    }\n"
+        "    gl_PointSize = 1.0;\n"
         "    vD0 = clamp(v3, 0.0, 1.0); vD1 = clamp(v4, 0.0, 1.0);\n"
         "    vT0 = v9; vT1 = v10; vT2 = v11; vT3 = v12; vFog = 0.0;\n"
         "}\n";

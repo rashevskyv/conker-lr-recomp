@@ -502,6 +502,7 @@ translate:
 /* ======================================================================== */
 
 #include <unistd.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -539,6 +540,12 @@ static void mkdir_p(const char* path)
     }
     if (mkdir(tmp, 0755) != 0 && errno != EEXIST)
         xbox_log(XBOX_LOG_WARN, XBOX_LOG_PATH, "mkdir %s: %s", tmp, strerror(errno));
+}
+
+/* The unpacked disc's host directory (kernel_file.c dates its files). */
+const char *xbox_path_game_dir(void)
+{
+    return s_game_dir;
 }
 
 void xbox_path_init(const char* game_dir, const char* save_dir)
@@ -692,6 +699,32 @@ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, D
         char linked[512];
         if (resolve_symlink(xbox_path, linked, sizeof(linked)))
             return xbox_translate_path(linked, host_path_buf, buf_size);
+    }
+
+    /* RECOMP_FILE_ALIAS="tail=replacement[;tail=replacement]": an Xbox path
+     * ending in `tail` (case-insensitive) opens `replacement` instead. Used to
+     * swap a boot movie for a blank one: a missing movie hangs titles. */
+    {
+        const char *al = getenv("RECOMP_FILE_ALIAS");
+        size_t plen = strlen(xbox_path);
+        while (al && *al) {
+            const char *eq = strchr(al, '='), *end = strchr(al, ';');
+            if (!end) end = al + strlen(al);
+            if (eq && eq < end) {
+                size_t flen = (size_t)(eq - al), tlen = (size_t)(end - eq - 1);
+                char aliased[512];
+                if (flen && flen <= plen && plen - flen + tlen < sizeof aliased
+                        && strncasecmp(xbox_path + plen - flen, al, flen) == 0
+                        && (tlen != flen || strncasecmp(eq + 1, al, flen) != 0)) {
+                    memcpy(aliased, xbox_path, plen - flen);
+                    memcpy(aliased + plen - flen, eq + 1, tlen);
+                    aliased[plen - flen + tlen] = 0;
+                    fprintf(stderr, "  [PATH] alias %s -> %s\n", xbox_path, aliased);
+                    return xbox_translate_path(aliased, host_path_buf, buf_size);
+                }
+            }
+            al = *end ? end + 1 : end;
+        }
     }
 
     /* The request as the title made it; the [FILE] line after the open pairs

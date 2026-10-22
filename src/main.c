@@ -241,6 +241,7 @@ static void fatal(const char *msg)
 #endif
 }
 
+#include "platform/frame_stats.h"
 static int game_main(void);
 void xbox_guest_pin(int interrupt);   /* win32_compat.c: the Xbox's one CPU */
 void xbox_gil_enter(void);             /* kernel_bridge.c: the guest lock */
@@ -294,6 +295,7 @@ int main(int argc, char **argv)
 static int game_main(void)
 {
     xbox_guest_pin(0);     /* the boot thread becomes the title's first thread */
+    fs_thread(FS_T_GAME);  /* RECOMP_FRAME_STATS: "game" in the [ft] line */
     char xbe_path[512];
     const char *game_dir;
     void *xbe_data;
@@ -328,6 +330,46 @@ static int game_main(void)
     /* Every periodic log line flushes to the SD card; keep the log to what
      * matters on a console. RECOMP_QUIET=0 in clx_env.txt brings it back. */
     setenv("RECOMP_QUIET", "1", 0);
+    /* BACK (XINPUT 0x20) opens the Xbox Live sign-up, which cannot work here.
+     * The title's menus use B for cancel (UI word 0x00776238 bit 0x20 is B,
+     * built by 0x001FAB90; START and BACK are not in it) and no game code was
+     * found testing BACK, so the Switch build masks it. RECOMP_PAD_MASK=0 in
+     * clx_env.txt gives it back. */
+    setenv("RECOMP_PAD_MASK", "0x20", 0);
+#endif
+    /* Conker has no 16:9 mode: of XGetVideoFlags (0x0042E5A9) it tests only
+     * 0x08 (480p: D3D's progressive flag, 0x002A6DDB) and 0x40 (PAL 60 Hz,
+     * 0x002A7B0F), never 0x01 (widescreen); the title scene's projection is
+     * the same with the flag on or off (Linux frames, 2026-10-21). The
+     * toolkit's default 16:9 stretched the 4:3 picture by 4/3. 4:3 with side
+     * bars is right; RECOMP_WIDESCREEN=1 in clx_env.txt stretches again.
+     * CLX_ASPECT=16:9 (aspect=16:9 in clx_options.txt) is a real 16:9: the
+     * game's projection is widened (Hor+, recomp_manual.c sub_003FB030) and
+     * presented at 16:9 with square pixels. */
+    {
+        const char *asp = getenv("CLX_ASPECT");
+        setenv("RECOMP_WIDESCREEN", asp && strcmp(asp, "16:9") == 0 ? "1" : "0", 0);
+    }
+    /* CLX_SKIP_INTRO=1 (Switch default): the boot movie, the Microsoft Game
+     * Studios logo and the multiplayer montage in BootIntro.xmv, is swapped
+     * for the disc's blank black.xmv. Deleting the file instead hangs the
+     * boot on the title's fatal screen. CLX_SKIP_INTRO=0 plays it. */
+    {
+        const char *skip = getenv("CLX_SKIP_INTRO");
+#if defined(__SWITCH__)
+        if (!skip || *skip != '0')
+#else
+        if (skip && *skip == '1')
+#endif
+            setenv("RECOMP_FILE_ALIAS",
+                   "dvddata\\fmv\\frontend\\BootIntro.xmv=dvddata\\fmv\\black.xmv", 0);
+    }
+
+#if defined(__SWITCH__)
+    /* The back ends' shader caches (progcache.bin, vk*.bin). Their built-in
+     * Switch folder is FO2's sdmc:/switch/fo2x/, which does not exist here,
+     * so nothing was saved and every boot compiled every program again. */
+    setenv("RECOMP_CACHE_DIR", "sdmc:/switch/clx/", 0);
 #endif
 
     game_dir = getenv("NFSU2_GAME_DIR");

@@ -12,6 +12,7 @@
 #include "kernel.h"
 #include <string.h>
 #include <stdlib.h>
+#include "xbox_eeprom.h"
 
 /* ============================================================================
  * Exported Data Objects
@@ -202,6 +203,19 @@ NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(
             *(PULONG)Value = 0;
             if (Type) *Type = 4;
             if (ResultLength) *ResultLength = sizeof(ULONG);
+        }
+        break;
+
+    case XC_MAX_OS:                     /* 0xFF: the user-settings block */
+    case 0xFFFF:                        /* XC_MAX_ALL: the whole EEPROM */
+        /* The values above in their EEPROM layout (xbox_eeprom.h). Conker
+         * reads its video flags this way; zeros meant no 16:9. */
+        {
+            uint32_t n = xbox_eeprom_query(ValueIndex, (uint8_t *)Value, ValueLength, 1,
+                                           xbox_video_widescreen() ? XC_VIDEO_FLAGS_WIDESCREEN : 0,
+                                           0, -300, 1);
+            if (Type) *Type = 3;        /* REG_BINARY */
+            if (ResultLength) *ResultLength = n < ValueLength ? n : ValueLength;
         }
         break;
 
