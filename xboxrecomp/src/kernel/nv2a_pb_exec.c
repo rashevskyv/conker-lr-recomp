@@ -1178,6 +1178,64 @@ static void current_surface(Nv2aSurface *out)
 
 static int sample_texture(const Texture *t, uint32_t u, uint32_t v, uint32_t *argb);
 
+/* ── Decoded textures: dump and replacement (nv2a_backend.h) ── */
+void (*nv2a_tex_hook)(uint32_t va, uint32_t color, uint32_t w, uint32_t h, uint32_t *argb);
+
+uint64_t nv2a_tex_hash(uint32_t w, uint32_t h, const uint32_t *argb)
+{
+    uint64_t hsh = 0xCBF29CE484222325ull ^ ((uint64_t)w << 32 | h);
+    size_t i, n = (size_t)w * h;
+    for (i = 0; i < n; i++)
+        hsh = (hsh ^ argb[i]) * 0x100000001B3ull;          /* FNV-1a, a texel at a time */
+    return hsh;
+}
+
+static void tex_dump(uint32_t color, uint32_t w, uint32_t h, const uint32_t *argb)
+{
+    static const char *dir;
+    static int init;
+    static uint64_t seen[8192];
+    static unsigned nseen;
+    uint64_t hsh;
+    unsigned i;
+    char path[512];
+    FILE *f;
+
+    if (!init) {
+        init = 1;
+        dir = getenv("RECOMP_TEX_DUMP");
+    }
+    if (!dir || !*dir || nseen >= 8192)
+        return;
+    hsh = nv2a_tex_hash(w, h, argb);
+    for (i = 0; i < nseen; i++)
+        if (seen[i] == hsh)
+            return;
+    seen[nseen++] = hsh;
+    snprintf(path, sizeof path, "%s/%016llx_%ux%u_f%02X.bmp", dir, (unsigned long long)hsh,
+             w, h, color);
+    if ((f = fopen(path, "wb"))) {
+        uint8_t hd[54] = { 'B', 'M' };
+        uint32_t sz = 54 + w * h * 4, y;
+        memcpy(hd + 2, &sz, 4);
+        hd[10] = 54; hd[14] = 40;
+        memcpy(hd + 18, &w, 4);
+        {   int32_t nh = -(int32_t)h; memcpy(hd + 22, &nh, 4); }   /* top-down */
+        hd[26] = 1; hd[28] = 32;
+        fwrite(hd, 1, 54, f);
+        for (y = 0; y < h; y++)
+            fwrite(argb + (size_t)y * w, 4, w, f);
+        fclose(f);
+    }
+}
+
+void nv2a_tex_decoded(uint32_t va, uint32_t color, uint32_t w, uint32_t h, uint32_t *argb)
+{
+    tex_dump(color, w, h, argb);
+    if (nv2a_tex_hook)
+        nv2a_tex_hook(va, color, w, h, argb);
+}
+
 int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out)
 {
     Texture t;

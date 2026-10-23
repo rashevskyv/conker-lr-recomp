@@ -1421,6 +1421,7 @@ static void tex_fill(VkTex *t, uint32_t va, uint32_t layer)
                 LOGE("texture 0x%08X format 0x%02X not decodable\n", va, color);
         }
     }
+    nv2a_tex_decoded(va, color, w, h, px);       /* dump / a port's replacement art */
     tex_copy_from_ring(t, at, 0, layer, 0);
 }
 
@@ -1434,9 +1435,22 @@ static VkImageView tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t h, 
     VkFormat fmt = VK_FORMAT_B8G8R8A8_UNORM;
     uint32_t layers = face ? 6 : 1, f, size;
 
-    if (s_have_bc && color == 0x0C) fmt = VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
-    if (s_have_bc && color == 0x0E) fmt = VK_FORMAT_BC2_UNORM_BLOCK;
-    if (s_have_bc && color == 0x0F) fmt = VK_FORMAT_BC3_UNORM_BLOCK;
+    {
+        /* DXT goes to the GPU compressed, past nv2a_tex_decoded: decoded
+         * instead while RECOMP_TEX_DUMP is set (all of them), and up to
+         * 128x128 when a port replaces textures (its icons). */
+        static int dump = -1;
+        int bc = s_have_bc;
+        if (dump < 0) {
+            const char *e = getenv("RECOMP_TEX_DUMP");
+            dump = e && *e;
+        }
+        if (dump || (nv2a_tex_hook && w <= 128 && h <= 128))
+            bc = 0;
+        if (bc && color == 0x0C) fmt = VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+        if (bc && color == 0x0E) fmt = VK_FORMAT_BC2_UNORM_BLOCK;
+        if (bc && color == 0x0F) fmt = VK_FORMAT_BC3_UNORM_BLOCK;
+    }
 
     for (i = s_tex_head[tex_bucket(va, color, w, h)]; i; i = s_tex_next[i - 1]) {
         VkTex *c = &s_tex[i - 1];

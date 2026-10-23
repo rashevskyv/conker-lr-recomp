@@ -37,6 +37,7 @@ static const Item k_items[] = {
     { "INVERT CAMERA UP/DOWN", &g_clx.cam_invert, 2, { 0, 1 }, { "OFF", "ON" }, 0 },
     { "SUBTITLE BOX", &g_clx.bubble_wide, 2, { 1, 0 }, { "WIDE", "CLASSIC" }, 0 },
     { "FPS COUNTER", &g_clx.fps_osd, 2, { 0, 1 }, { "OFF", "ON" }, 0 },
+    { "BUTTON ICONS", &g_clx.glyphs, 3, { 1, 0, 2 }, { "SWITCH", "XBOX", "PLAYSTATION" }, RESTART },
     { "VOLUME", &g_clx.volume, 6, { 0, 20, 40, 60, 80, 100 }, { 0 }, 0 },
 #if defined(__SWITCH__)
     { "SCALE HANDHELD", &g_clx.scale_handheld, 5, { 100, 125, 150, 175, 200 }, { 0 }, GL_RESTART },

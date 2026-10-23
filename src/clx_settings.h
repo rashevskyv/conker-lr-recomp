@@ -16,6 +16,7 @@ typedef struct {
     volatile int scale_docked;   /* render scale, % (Switch docked) */
     volatile int aniso;          /* 1..16 (Vulkan) */
     volatile int fxaa;           /* (Vulkan) */
+    volatile int glyphs;         /* button icons: 0 Xbox, 1 Switch, 2 PlayStation */
 } ClxSettings;
 
 extern ClxSettings g_clx;
@@ -26,6 +27,10 @@ void clx_options_load(void);
 /* Writes the menu's keys back to clx_options.txt, keeping every other line. */
 int clx_options_save(void);
 const char *clx_options_path(void);
+
+/* Button icons in the chosen style (clx_buttons.c): nv2a_tex_hook. */
+void clx_buttons_hook(unsigned int va, unsigned int color, unsigned int w, unsigned int h,
+                      unsigned int *argb);
 
 /* The in-game menu (clx_menu.c): usb_gamepad_hook. */
 void clx_menu_hook(unsigned char *report, unsigned host_buttons);

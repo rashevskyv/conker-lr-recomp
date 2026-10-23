@@ -191,6 +191,14 @@ void nv2a_backend_register(const Nv2aBackend *backend);
  * Returns 0 if the format is not supported. */
 int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out);
 
+/* After a renderer decoded a texture level (w x h ARGB, row-major) and before
+ * it uploads it: RECOMP_TEX_DUMP=<dir> writes each new image once as
+ * <dir>/<hash>_<w>x<h>.bmp, and a port's nv2a_tex_hook may replace the
+ * pixels (its own art for some textures, found by nv2a_tex_hash). */
+void nv2a_tex_decoded(uint32_t va, uint32_t color, uint32_t w, uint32_t h, uint32_t *argb);
+uint64_t nv2a_tex_hash(uint32_t w, uint32_t h, const uint32_t *argb);
+extern void (*nv2a_tex_hook)(uint32_t va, uint32_t color, uint32_t w, uint32_t h, uint32_t *argb);
+
 /* Where BACK_END_WRITE_SEMAPHORE_RELEASE (0x1D70) values land: the guest VA
  * of the semaphore the title reads GPU progress from (for XDK D3D, the
  * pointer at device+0x30). The executor writes each release there once it

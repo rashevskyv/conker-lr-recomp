@@ -363,6 +363,12 @@ static int game_main(void)
     setenv("RECOMP_PAD_MASK", "0x20", 0);
     usb_gamepad_hook = clx_menu_hook;
 #endif
+    /* button_glyphs (clx_buttons.c): the Xbox icon textures drawn in the
+     * chosen pad's style; nothing hooked for the title's own Xbox icons. */
+    if (g_clx.glyphs) {
+        extern void (*nv2a_tex_hook)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t *);
+        nv2a_tex_hook = clx_buttons_hook;
+    }
     /* Conker has no 16:9 mode: of XGetVideoFlags (0x0042E5A9) it tests only
      * 0x08 (480p: D3D's progressive flag, 0x002A6DDB) and 0x40 (PAL 60 Hz,
      * 0x002A7B0F), never 0x01 (widescreen); the title scene's projection is

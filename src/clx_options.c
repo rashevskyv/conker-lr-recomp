@@ -12,6 +12,7 @@
  *   scale_docked=225           render scale % (Switch docked)
  *   aniso=16                   anisotropic filtering 1/2/4/8/16 (Vulkan)
  *   fxaa=1                     FXAA on the presented frame (Vulkan)
+ *   button_glyphs=switch|xbox|ps   button icons (default switch on the Switch, xbox on a PC)
  *   key_<control>=<key>        PC keyboard: the key for a pad control, SDL key names
  *                              (key_a=Space, key_rs_up=Up; controls in input/sdl_keys.h)
  *
@@ -34,9 +35,9 @@ int xbox_keys_bind(const char *control, const char *key);   /* input/sdl_keys.c 
 
 ClxSettings g_clx = {
 #if defined(__SWITCH__)
-    0, 0, 0, 0, 1, 0, 100, 150, 225, 16, 1
+    0, 0, 0, 0, 1, 0, 100, 150, 225, 16, 1, 1    /* Switch button icons */
 #else
-    0, 0, 0, 0, 1, 0, 100, 100, 225, 16, 1   /* PC: render scale 100% unless set */
+    0, 0, 0, 0, 1, 0, 100, 100, 225, 16, 1, 0    /* PC: render scale 100%, Xbox icons */
 #endif
 };
 
@@ -84,6 +85,8 @@ void clx_options_load(void)
             else if (!strcmp(line, "scale_docked")) g_clx.scale_docked = atoi(v);
             else if (!strcmp(line, "aniso")) g_clx.aniso = atoi(v);
             else if (!strcmp(line, "fxaa")) g_clx.fxaa = atoi(v) != 0;
+            else if (!strcmp(line, "button_glyphs"))
+                g_clx.glyphs = !strcmp(v, "xbox") ? 0 : !strcmp(v, "ps") ? 2 : 1;
 #if !defined(__SWITCH__) && (!defined(_WIN32) || defined(CLX_PC_GL))
             else if (!strncmp(line, "key_", 4) && !xbox_keys_bind(line + 4, v))
                 fprintf(stderr, "[options] unknown key binding %s=%s\n", line, v);
@@ -117,7 +120,7 @@ void clx_options_load(void)
 /* The keys the menu owns; any other line of the file is kept as it was. */
 static const char *const k_keys[] = {
     "aspect", "fps", "camera", "camera_invert_y", "camera_invert", "bubble", "fps_counter",
-    "volume", "scale_handheld", "scale_docked", "aniso", "fxaa",
+    "volume", "scale_handheld", "scale_docked", "aniso", "fxaa", "button_glyphs",
 };
 
 static int owned(const char *line)
@@ -150,11 +153,12 @@ int clx_options_save(void)
         fclose(in);
     }
     fprintf(out, "aspect=%s\nfps=%d\ncamera=%s\ncamera_invert_y=%d\nbubble=%s\nfps_counter=%d\n"
-            "volume=%d\nscale_handheld=%d\nscale_docked=%d\naniso=%d\nfxaa=%d\n",
+            "volume=%d\nscale_handheld=%d\nscale_docked=%d\naniso=%d\nfxaa=%d\nbutton_glyphs=%s\n",
             g_clx.aspect169 ? "16:9" : "4:3", g_clx.fps60 ? 60 : 30,
             g_clx.cam_free ? "free" : "classic", g_clx.cam_invert ? 1 : 0,
             g_clx.bubble_wide ? "wide" : "classic", g_clx.fps_osd ? 1 : 0, g_clx.volume,
-            g_clx.scale_handheld, g_clx.scale_docked, g_clx.aniso, g_clx.fxaa ? 1 : 0);
+            g_clx.scale_handheld, g_clx.scale_docked, g_clx.aniso, g_clx.fxaa ? 1 : 0,
+            g_clx.glyphs == 0 ? "xbox" : g_clx.glyphs == 2 ? "ps" : "switch");
     if (fclose(out) != 0) {
         remove(tmp);
         return 0;
