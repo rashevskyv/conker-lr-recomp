@@ -11,11 +11,11 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-23; NROs FROM main e0b4167: `0.42.e0b416-vk` for `clx-vulkan.nro` (sha1 937c2b7f) and `0.42.e0b4167` for `clx.nro` (7991c216); pushed by a waiting job when the console's FTP is up, SHA-1 read back; grey number under the FPS digits: 42):**
-> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.42.e0b416-vk in hbmenu and the grey 42.
-> 2. Game 1 -> Play; in the field press + (START): the pause board shows Switch buttons by position: B Quit?, A Resume, X Options.
-> 3. Press - (Minus): SETTINGS has BUTTON ICONS (Switch / Xbox / PlayStation, after a restart).
-> 4. Cutscenes sharp, wide subtitles, settings menu as in 0.40; walk the field ~2 min; HOME -> close; say "runs done".
+> **For the user, next console run (2026-10-23; NROs FROM main d8ca791: `0.45.d8ca79-vk` for `clx-vulkan.nro` (sha1 2b3570fc) and `0.45.d8ca791` for `clx.nro` (ca1324ec); pushed by a waiting job when the console's FTP is up, SHA-1 read back; grey number under the FPS digits: 45):**
+> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.45.d8ca79-vk in hbmenu and the grey 45.
+> 2. Game 1 -> Play; in the field press + (START): the pause board shows Switch buttons (B Quit?, A Resume, X Options).
+> 3. Press - (Minus): SETTINGS. The last line is EXIT GAME: A, then A again ("PRESS A AGAIN") saves and quits to hbmenu.
+> 4. Walk the field ~2 min, then quit with EXIT GAME; say "runs done".
 
 - Base: a copy of `antoxa2584x/flatout2-sw` @ 375edee (newest toolkit and game
   layer). FO2's own notes: `docs/donor/flatout2-CLAUDE.md`, `docs/donor/flatout2-README.md`.
@@ -712,6 +712,17 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-10-23 · Menu: CONTROLLER, remaps, RESET CONTROLS, EXIT GAME; PC window close (main 0b85438 + d8ca791, 0.45).**
+  Esc is the only PC menu key. The window close button / Alt+F4 call `recomp_host_quit` (overlay.c: saves the
+  settings if the menu is open, `fflush(NULL)`, `_exit(0)`; Switch `exit(0)` -> `switch_exit_now`). SDL joystick and
+  game-controller subsystems start with the window (Windows listed no pads). Menu scrolls (11 lines); PC lines:
+  CONTROLLER (pad 1's name, left/right cycles), REMAP CONTROLLER / REMAP KEYBOARD (wizards -> `pad_<control>=` /
+  `key_<control>=`, `clx_bind` in clx_options.c), RESET CONTROLS; all platforms: EXIT GAME (A twice). Pad bindings
+  (`xinput_device.c`, button or axis half) apply to every pad. Checks: Linux Vulkan (`menu_run2.sh`: menu over the
+  boot movie, scroll, EXIT GAME exit code 0, key_/pad_ lines kept), Eden GL 0.45 (`[quit] exit from the menu`,
+  `[switch] exit`; frames `E:\conker-data\eden-runs\m45-frames`). Not checked: the remap wizards with a real
+  keyboard/pad. Pitfall: the binding code must also build on the Switch (its SDL fallback path reads `pad_level`;
+  0b85438 failed the Switch build, d8ca791 fixed it).
 - **2026-10-23 · Button icons in the pad's style (main e0b4167, 0.42).** `button_glyphs=switch|xbox|ps` (Switch
   default on the Switch, Xbox on a PC; menu BUTTON ICONS, after a restart). Conker's icons are small DXT5
   textures: A B X Y 32x32 (text tags {A}..{Y} and the pause board), triggers {L} {R} and six {JOYSTICK} frames
