@@ -321,6 +321,7 @@ static void refresh_controllers(void)
         }
     }
 }
+#endif
 
 /* ---- pad bindings (PC): each Xbox control from an SDL input -------------
  *
@@ -459,7 +460,6 @@ int xbox_pad_poll_new(char *out, int n)
     }
     return 1;
 }
-#endif /* !__SWITCH__ */
 
 DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
 {
