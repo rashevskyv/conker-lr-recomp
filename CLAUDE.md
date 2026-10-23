@@ -11,7 +11,7 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-23; NROs FROM main d8ca791: `0.45.d8ca79-vk` for `clx-vulkan.nro` (sha1 2b3570fc) and `0.45.d8ca791` for `clx.nro` (ca1324ec); pushed by a waiting job when the console's FTP is up, SHA-1 read back; grey number under the FPS digits: 45):**
+> **For the user, next console run (2026-10-23; NROs FROM main d8ca791: `0.45.d8ca79-vk` for `clx-vulkan.nro` (sha1 2b3570fc) and `0.45.d8ca791` for `clx.nro` (ca1324ec); on the console since 19:56, SHA-1 read back and matched; grey number under the FPS digits: 45):**
 > 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.45.d8ca79-vk in hbmenu and the grey 45.
 > 2. Game 1 -> Play; in the field press + (START): the pause board shows Switch buttons (B Quit?, A Resume, X Options).
 > 3. Press - (Minus): SETTINGS. The last line is EXIT GAME: A, then A again ("PRESS A AGAIN") saves and quits to hbmenu.
