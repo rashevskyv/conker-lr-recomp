@@ -11,12 +11,11 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run = release gate 2 (2026-10-23; NROs FROM main 4da0035: `0.40.4da003-vk` for `clx-vulkan.nro` (sha1 1ef6d7b5) and `0.40.4da0035` for `clx.nro` (4c28862c); read back and SHA-1 checked; grey number under the FPS digits: 40):**
-> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.40.4da003-vk in hbmenu and the grey 40. Leave the first boot running until the title shows (it may copy sound banks).
-> 2. Game 1 -> Play: the "Oh no!" intro sharp on Conker, the subtitles in the wide box.
-> 3. In the field press **-**: SETTINGS opens, the game stops reacting. Change Aspect, FPS counter, Volume, Scale handheld (Vulkan: at once), FXAA; B or - closes and saves.
-> 4. Walk the field ~2 min; HOME -> close; then the same short check with `clx.nro` (GL).
-> 5. Say "runs done" (logs with `[menu]`, `[options]`, `[ft]` lines are fetched).
+> **For the user, next console run (2026-10-23; NROs FROM main e0b4167: `0.42.e0b416-vk` for `clx-vulkan.nro` (sha1 937c2b7f) and `0.42.e0b4167` for `clx.nro` (7991c216); pushed by a waiting job when the console's FTP is up, SHA-1 read back; grey number under the FPS digits: 42):**
+> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.42.e0b416-vk in hbmenu and the grey 42.
+> 2. Game 1 -> Play; in the field press + (START): the pause board shows Switch buttons by position: B Quit?, A Resume, X Options.
+> 3. Press - (Minus): SETTINGS has BUTTON ICONS (Switch / Xbox / PlayStation, after a restart).
+> 4. Cutscenes sharp, wide subtitles, settings menu as in 0.40; walk the field ~2 min; HOME -> close; say "runs done".
 
 - Base: a copy of `antoxa2584x/flatout2-sw` @ 375edee (newest toolkit and game
   layer). FO2's own notes: `docs/donor/flatout2-CLAUDE.md`, `docs/donor/flatout2-README.md`.
@@ -713,6 +712,23 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-10-23 · Button icons in the pad's style (main e0b4167, 0.42).** `button_glyphs=switch|xbox|ps` (Switch
+  default on the Switch, Xbox on a PC; menu BUTTON ICONS, after a restart). Conker's icons are small DXT5
+  textures: A B X Y 32x32 (text tags {A}..{Y} and the pause board), triggers {L} {R} and six {JOYSTICK} frames
+  64x64. Text tag names: table 0x006B9D98 / codes 0x006B9E28 (A FFA8, B FFA9, X FFBC, Y FFBD, JOYSTICK FFBE, Z
+  FFAE, L FFAF, R FFB0, ARROW_* FFAA-FFAD); drawers 0x001F4760.. pass descriptors (0x0058DC24..) of {name,
+  object} entries (`a_butt`, `b_butt`, `x_butt`, `y_butt`, `l_butt`, `r_butt`, `joystick100..105`, ...) loaded by
+  name via 0x00075E90; the pause board uses the same textures through its own model. Found with the new toolkit
+  dump `RECOMP_TEX_DUMP=<dir>` (every decoded texture once, `hash_WxH_fXX.bmp`; `texsheet.py` contact sheets) in
+  the pause menu and in TrainingLevel string 29 set to every button tag (`tools/caff_text.py set`, overlay
+  `/root/clx/game_ov`). Replacement: toolkit `nv2a_tex_decoded` / `nv2a_tex_hook` after each decoded level in GL
+  and Vulkan; both upload DXT compressed, so they decode textures up to 128x128 while a hook is set (GL's
+  compressed path is Switch-only: Linux GL tests missed it, Eden caught it). `src/clx_buttons.c` matches 12
+  hashes and writes our glyphs by position (Xbox A -> Switch B / PS cross, B -> A / circle, X -> Y / square, Y -> X
+  / triangle, triggers -> ZL ZR / L2 R2, stick). Art: `tools/make_glyphs.py` -> `src/clx_glyphs.h`, preview
+  `docs/glyphs_preview.png`. Checked: Linux Vulkan pause board (Switch and PS) and the tag bubble, Eden GL pause
+  board. Not replaced yet: Z, arrows, Start/Back, white/black icons (not seen in a test), the Xbox controller
+  picture on the pause Options page (256x256 DXT1, hash 4884f6...).
 - **2026-10-23 · A half-copied Z: cache hangs the next boot (Eden; also found by the release session).** Symptom:
   2 frames, then `[WATCHDOG] no frame presented for 20 s`, guest at esp 0x0109FD5C, 0 kernel calls. Cause:
   my Eden test closed the emulator at 85 s while the title was copying packages into `save/Cache`
