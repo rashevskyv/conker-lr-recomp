@@ -11,11 +11,12 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-22, release gate 2: NROs built FROM main 96e7c27: `0.35.96e7c2-vk` for `clx-vulkan.nro` (sha1 9f23917e) and `0.35.96e7c27` for `clx.nro` (0c470d9e); read back and SHA-1 checked; the grey number under the FPS digits is 35 (main's commit count), not 105):**
-> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.35.96e7c2-vk in hbmenu and the grey 35.
-> 2. The loading screen and the hbmenu icon show Conker's art (made from the XBE at build time).
-> 3. Game 1 -> Play: the "Oh no!" intro and Birdy's dialogue sharp on the speaker; subtitles in the wide box.
-> 4. Walk the field ~2 min; HOME -> close; say "runs done" (logs with `[ft]` lines are fetched).
+> **For the user, next console run (2026-10-23; NROs FROM main 3ed4e33: `0.39.3ed4e3-vk` for `clx-vulkan.nro` (sha1 76de931d) and `0.39.3ed4e33` for `clx.nro` (f68d00e2); read back and SHA-1 checked; grey number under the FPS digits: 39):**
+> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.39.3ed4e3-vk in hbmenu and the grey 39.
+> 2. In the field press **-** (Minus): the SETTINGS menu opens, the game stops reacting. Up/down choose, left/right or A change, B or - closes and saves.
+> 3. Try: Aspect 4:3/16:9 (at once), FPS counter, Volume, Scale handheld/docked (Vulkan: at once), FXAA, Subtitle box, Camera, Invert camera.
+> 4. Check that the cutscene speaker is sharp and the wide subtitles still work; walk the field ~2 min; HOME -> close.
+> 5. Say "runs done" (logs with `[menu]`, `[options]` and `[ft]` lines are fetched).
 
 - Base: a copy of `antoxa2584x/flatout2-sw` @ 375edee (newest toolkit and game
   layer). FO2's own notes: `docs/donor/flatout2-CLAUDE.md`, `docs/donor/flatout2-README.md`.
@@ -712,6 +713,19 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-10-23 · In-game settings menu and PC input (main 3ed4e33).** BACK (Switch -, PC Esc/F1) opens a
+  menu drawn through a toolkit overlay (`platform/overlay.c`: 5x7 font, 640x360 RGBA; GL blends a quad after
+  the FPS counter, Vulkan composites it in the present pass, which now always runs with FXAA as a push-constant
+  flag). `usb_gamepad_hook` sees pad 1's report before the title (host buttons before RECOMP_PAD_MASK, script
+  presses included) and zeroes it while the menu is open. Settings live in `g_clx` (`src/clx_options.c`, all
+  platforms; the file wins over env for fps_counter and volume, env wins for the rest); live: aspect
+  (`xbox_widescreen` + Vulkan square pixels per flip; 16:9 -> 4:3 un-widens contexts), camera, invert,
+  subtitles, FPS counter (`ovl_fps_osd`), volume (`xa2_set_master_volume`), Vulkan scale/aniso/FXAA; fps and GL
+  scale after a restart. Save keeps unknown lines. PC: keyboard is pad 1 (`input/sdl_keys.c`, layout in
+  `docs/settings-and-controls.md`, `key_<control>=` bindings), SDL pad hot-plug once a second. Checks: Linux
+  Vulkan menu test (`menu_run.sh`: open, change, save; unknown line kept), Eden GL with Minus (window dumps
+  `_win.bmp`, upside down: GL reads the window bottom-up), `test_sdl_keys.py`, `test_pad_hotplug.py` (SDL
+  virtual controller). Not checked: a real keyboard/pad on a PC (no display in WSL), Windows (_WIN32 untouched).
 - **2026-10-22 · NROs from main (release gate 2).** Built from a fresh clone of main (WSL git refuses the
   Windows-owned repo as "dubious ownership" even with `-c safe.directory`: clone from a `git bundle` made on
   Windows), `/root/clx/build-main-{vk,gl}`, same cmake args as `switch/build.sh`. The clean clone showed
