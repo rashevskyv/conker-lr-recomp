@@ -18,6 +18,7 @@ closes it. Closing saves `clx_options.txt`.
 | Invert camera up/down | off, on | at once |
 | Subtitle box | wide (40 characters x 6 lines), classic (the game's 20 x 4) | at once |
 | FPS counter | off, on | at once |
+| Button icons | Switch, Xbox, PlayStation (default: Switch on the Switch, Xbox on a PC) | after a restart |
 | Volume | 0 to 100 | at once |
 | Scale handheld / docked (Switch), Render scale (PC) | render scale in % | Vulkan at once; OpenGL after a restart |
 | Anisotropic filter | 1, 2, 4, 8, 16 (Vulkan build only) | at once |
@@ -30,6 +31,19 @@ the working directory, or the path in `CLX_OPTIONS`. One `key=value` per line;
 the keys are listed in `src/clx_options.c`. Lines the menu does not own are
 kept when it saves. A variable set in `clx_env.txt` (for example `CLX_ASPECT`)
 wins over the file at start, except `fps_counter` and `volume`.
+
+## Button icons
+
+The game draws Xbox button icons (pause board, speech bubbles, tutorials).
+With `button_glyphs=switch` (or `ps`) they are drawn as the button at the
+same place on the pad in hand: the Xbox bottom button A becomes the Switch's
+B (PlayStation ✕), B becomes A (○), X becomes Y (□), Y becomes X (△); the
+triggers become ZL/ZR (L2/R2) and the stick a plain stick. The glyphs are the
+port's own drawings (`tools/make_glyphs.py`, preview `docs/glyphs_preview.png`),
+matched to the game's icon textures by the hash of their pixels
+(`src/clx_buttons.c`). Not replaced yet: the Xbox controller picture on the
+pause menu's Options page, and icons that have not been seen in a test (Z,
+the arrows, Start/Back, white/black).
 
 ## PC controls
 

@@ -766,12 +766,14 @@ static GLuint tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t h,
         for (y = 0; y < h; y++)
             for (x = 0; x < w; x++)
                 s_decode[(size_t)y * w + x] = src[swizzle_index(x, y, w, h)] | fill;
+        nv2a_tex_decoded(va, color, w, h, s_decode);   /* dump / a port's replacement art */
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)w, (GLsizei)h, 0,
                      GL_BGRA, GL_UNSIGNED_BYTE, s_decode);
         tex_account(t, w * h * 4);
         gl_step_done("texture upload");
     } else if (s_decode && (color == 0x0B ? decode_indexed(va, w, h, s_decode)
                                     : nv2a_backend_decode_texture(&nt, s_decode))) {
+        nv2a_tex_decoded(va, color, w, h, s_decode);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)w, (GLsizei)h, 0,
                      GL_BGRA, GL_UNSIGNED_BYTE, s_decode);
         tex_account(t, w * h * 4);
