@@ -3,7 +3,7 @@
 ## In-game settings menu
 
 Open and close it with **Back**: on the Switch the **−** (Minus) button, on an
-Xbox-style pad **Back/View**, on a PC keyboard **Esc** or **F1**. The game never
+Xbox-style pad **Back/View**, on a PC keyboard **Esc**. The game never
 sees this button (on the Xbox it only opened the Xbox Live sign-up).
 
 While the menu is open the game gets no input; it keeps running (a cutscene
@@ -12,6 +12,7 @@ closes it. Closing saves `clx_options.txt`.
 
 | Line | Values | Takes effect |
 |---|---|---|
+| Controller (PC) | pad 1's name, or NONE ("plug in or pair a pad"); left/right make the next pad pad 1 | at once |
 | Aspect | 4:3, 16:9 (Hor+: a wider view; HUD stretched) | at once |
 | Frame rate | 30, 60 (60 is experimental) | after a restart |
 | Camera | classic, free (no swing back behind Conker) | at once |
@@ -23,6 +24,13 @@ closes it. Closing saves `clx_options.txt`.
 | Scale handheld / docked (Switch), Render scale (PC) | render scale in % | Vulkan at once; OpenGL after a restart |
 | Anisotropic filter | 1, 2, 4, 8, 16 (Vulkan build only) | at once |
 | FXAA | off, on (Vulkan build only) | at once |
+| Remap controller (PC) | A: press the input for each control in turn (A B X Y, white, black, triggers, Start, stick clicks, d-pad); Back cancels, the ones done stay | at once, saved as `pad_<control>=` |
+| Remap keyboard (PC) | the same for keys, plus the two sticks' directions; Esc cancels | at once, saved as `key_<control>=` |
+| Reset controls (PC) | A: default keys and pad buttons, the `key_`/`pad_` lines removed | at once |
+| Exit game | A, then A again ("PRESS A AGAIN"): saves and quits | — |
+
+The list scrolls (about 11 lines at once). On a PC the window's close button
+and Alt+F4 also quit (the settings are saved if the menu is open).
 
 ## clx_options.txt
 
@@ -62,7 +70,7 @@ pad 1, together with a pad there.
 | Z / X | white / black |
 | Left Shift / Left Ctrl | left / right trigger |
 | Enter | Start |
-| Esc, F1 | Back (the settings menu) |
+| Esc | Back (the settings menu) |
 | C / V | left / right stick click |
 | 1 2 3 4 | d-pad up / down / left / right |
 
@@ -72,4 +80,10 @@ left right start back lthumb rthumb a b x y black white lt rt ls_up ls_down
 ls_left ls_right rs_up rs_down rs_left rs_right`. A binding replaces both
 default keys of that control.
 
-Not yet: mouse look, rebinding inside the menu, a window-size setting.
+Pad buttons work the same way: `pad_<control>=<SDL game-controller input>`,
+for example `pad_a=b`, `pad_lt=leftshoulder`, `pad_black=+righty` (an axis
+half: `+` or `-` and the axis name). Controls: `up down left right start
+lthumb rthumb a b x y black white lt rt`; Back stays the menu button. The
+menu's Remap lines write these lines; Reset controls removes them.
+
+Not yet: mouse look, a window-size setting.

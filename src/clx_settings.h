@@ -4,6 +4,13 @@
 #ifndef CLX_SETTINGS_H
 #define CLX_SETTINGS_H
 
+/* SDL keyboard and pads: Linux and the Windows GL build. */
+#if !defined(__SWITCH__) && (!defined(_WIN32) || defined(CLX_PC_GL))
+#define CLX_PC_INPUT 1
+#else
+#define CLX_PC_INPUT 0
+#endif
+
 typedef struct {
     volatile int aspect169;      /* 1 = Hor+ 16:9 */
     volatile int fps60;          /* 1 = 60 Hz (applied at the next start) */
@@ -27,6 +34,10 @@ void clx_options_load(void);
 /* Writes the menu's keys back to clx_options.txt, keeping every other line. */
 int clx_options_save(void);
 const char *clx_options_path(void);
+/* PC: bind "key_<control>" or "pad_<control>" (sdl_keys.h names) and keep
+ * it for the next save; reset: default keys and pad buttons, none saved. */
+int clx_bind(const char *name, const char *value);
+void clx_bind_reset(void);
 
 /* Button icons in the chosen style (clx_buttons.c): nv2a_tex_hook. */
 void clx_buttons_hook(unsigned int va, unsigned int color, unsigned int w, unsigned int h,

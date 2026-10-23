@@ -1,9 +1,11 @@
-/* In-game settings menu: BACK (Switch: -, PC: Esc or F1) opens and closes
+/* In-game settings menu: BACK (Switch: -, PC: Esc) opens and closes
  * it. While it is open the title gets no input (the game keeps running:
  * cutscenes go on); up/down pick a line, left/right or A change it, B or
  * BACK close it, and closing saves clx_options.txt. Drawn through the
  * renderers' overlay (xboxrecomp platform/overlay.h). The title never sees
- * BACK: it only opened the Xbox Live sign-up (main.c, RECOMP_PAD_MASK). */
+ * BACK: it only opened the Xbox Live sign-up (main.c, RECOMP_PAD_MASK).
+ * On a PC it also picks pad 1 and remaps the pad and the keyboard; on every
+ * platform its last line quits the game. */
 #include "clx_settings.h"
 #include "platform/overlay.h"
 
@@ -11,6 +13,11 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+
+#if CLX_PC_INPUT
+#include "input/sdl_keys.h"
+#include <SDL_keyboard.h>
+#endif
 
 #if defined(NFSU2_VULKAN)
 extern volatile int nv2a_vk_fxaa, nv2a_vk_aniso;
@@ -20,6 +27,7 @@ void xa2_set_master_volume(float v);                 /* apu_xaudio2.c */
 void clx_scale_apply(void);                          /* switch_nx.c / here */
 
 enum { RESTART = 1, VK_ONLY = 2, SWITCH_ONLY = 4, GL_RESTART = 8 };
+enum { VALUE, PAD, REMAP_PAD, REMAP_KEYS, RESET, EXIT };
 
 typedef struct {
     const char *label;
@@ -28,9 +36,13 @@ typedef struct {
     int v[8];
     const char *name[8];         /* NULL: the number itself (with % for scales) */
     int flags;
+    int kind;
 } Item;
 
 static const Item k_items[] = {
+#if CLX_PC_INPUT
+    { "CONTROLLER", NULL, 0, { 0 }, { 0 }, 0, PAD },
+#endif
     { "ASPECT", &g_clx.aspect169, 2, { 0, 1 }, { "4:3", "16:9" }, 0 },
     { "FRAME RATE", &g_clx.fps60, 2, { 0, 1 }, { "30", "60" }, RESTART },
     { "CAMERA", &g_clx.cam_free, 2, { 0, 1 }, { "CLASSIC", "FREE" }, 0 },
@@ -49,10 +61,50 @@ static const Item k_items[] = {
     { "ANISOTROPIC FILTER", &g_clx.aniso, 5, { 1, 2, 4, 8, 16 }, { 0 }, 0 },
     { "FXAA", &g_clx.fxaa, 2, { 0, 1 }, { "OFF", "ON" }, 0 },
 #endif
+#if CLX_PC_INPUT
+    { "REMAP CONTROLLER", NULL, 0, { 0 }, { 0 }, 0, REMAP_PAD },
+    { "REMAP KEYBOARD", NULL, 0, { 0 }, { 0 }, 0, REMAP_KEYS },
+    { "RESET CONTROLS", NULL, 0, { 0 }, { 0 }, 0, RESET },
+#endif
+    { "EXIT GAME", NULL, 0, { 0 }, { 0 }, 0, EXIT },
 };
 #define NITEMS ((int)(sizeof k_items / sizeof k_items[0]))
+#define VIS 11                   /* lines shown at once; the list scrolls */
 
-static int s_open, s_sel, s_restart_note;
+static int s_open, s_sel, s_top, s_restart_note, s_armed, s_done;
+
+#if CLX_PC_INPUT
+/* The remap wizard: one control after the other. The pad walks the first
+ * 15 (BACK stays the menu button), the keyboard all 23 (Esc stays). */
+static const char *const k_ctl[][2] = {
+    { "a", "A" }, { "b", "B" }, { "x", "X" }, { "y", "Y" },
+    { "white", "WHITE" }, { "black", "BLACK" },
+    { "lt", "LEFT TRIGGER" }, { "rt", "RIGHT TRIGGER" }, { "start", "START" },
+    { "lthumb", "LEFT STICK CLICK" }, { "rthumb", "RIGHT STICK CLICK" },
+    { "up", "D-PAD UP" }, { "down", "D-PAD DOWN" }, { "left", "D-PAD LEFT" },
+    { "right", "D-PAD RIGHT" },
+    { "ls_up", "MOVE UP" }, { "ls_down", "MOVE DOWN" }, { "ls_left", "MOVE LEFT" },
+    { "ls_right", "MOVE RIGHT" }, { "rs_up", "CAMERA UP" }, { "rs_down", "CAMERA DOWN" },
+    { "rs_left", "CAMERA LEFT" }, { "rs_right", "CAMERA RIGHT" },
+};
+static int s_wiz, s_wiz_i;       /* REMAP_PAD / REMAP_KEYS, control index */
+
+static int wiz_count(void)
+{
+    return s_wiz == REMAP_PAD ? 15 : 23;
+}
+
+/* A newly pressed pad input or key, by SDL name. */
+static int wiz_poll(char *out, int n)
+{
+    int nk;
+    const uint8_t *ks;
+    if (s_wiz == REMAP_PAD)
+        return xbox_pad_poll_new(out, n);
+    ks = SDL_GetKeyboardState(&nk);
+    return ks && xbox_keys_poll_new(ks, nk, out, n);
+}
+#endif
 
 static unsigned now_ms(void)
 {
@@ -103,50 +155,171 @@ static void step(int dir)
     apply(it);
 }
 
+static void close_menu(void)
+{
+    s_open = 0;
+    ovl_publish(0);
+    clx_options_save();
+    printf("[menu] closed\n");
+}
+
+/* The window's close button and Alt+F4 (recomp_quit_hook). */
+static void quit_hook(void)
+{
+    if (s_open)
+        clx_options_save();
+}
+
+static const char *pad_name(void)
+{
+#if CLX_PC_INPUT
+    return xbox_pad_name();
+#else
+    return NULL;
+#endif
+}
+
+/* The text right of a line's label. */
+static void value_text(const Item *it, char *val, int len)
+{
+    const char *p;
+    int k;
+    val[0] = 0;
+    switch (it->kind) {
+    case VALUE:
+        snprintf(val, (size_t)len, "%d%s", *it->val,
+                 it->val == &g_clx.scale_handheld || it->val == &g_clx.scale_docked ? "%" : "");
+        for (k = 0; k < it->n; k++)
+            if (it->v[k] == *it->val && it->name[k])
+                snprintf(val, (size_t)len, "%s", it->name[k]);
+        break;
+    case PAD:
+        p = pad_name();
+        snprintf(val, (size_t)len, "%.18s", p ? p : "NONE");
+        break;
+    case REMAP_PAD:
+        if (!pad_name())
+            snprintf(val, (size_t)len, "NO PAD");
+        break;
+    case RESET:
+        if (s_done)
+            snprintf(val, (size_t)len, "DONE");
+        break;
+    case EXIT:
+        if (s_armed)
+            snprintf(val, (size_t)len, "PRESS A AGAIN");
+        break;
+    }
+}
+
 static void paint(void)
 {
     const int sc = 2, lh = 22, w = 470, x0 = (OVL_W - w) / 2;
-    const int h = 46 + NITEMS * lh + 40, y0 = (OVL_H - h) / 2;
+    const int rows = NITEMS < VIS ? NITEMS : VIS;
+    const int h = 46 + rows * lh + 40, y0 = (OVL_H - h) / 2;
     const uint32_t white = OVL_RGBA(235, 235, 235, 255), grey = OVL_RGBA(150, 150, 160, 255);
     const uint32_t gold = OVL_RGBA(255, 210, 60, 255);
-    char val[24], shown[32];
+    char val[32], shown[40];
     int i;
 
     ovl_begin();
     ovl_rect(x0, y0, w, h, OVL_RGBA(14, 16, 24, 225));
     ovl_rect(x0, y0, w, 2, gold);
+#if CLX_PC_INPUT
+    if (s_wiz) {
+        const char *t = s_wiz == REMAP_PAD ? "REMAP CONTROLLER" : "REMAP KEYBOARD";
+        const char *c = k_ctl[s_wiz_i][1];
+        snprintf(shown, sizeof shown, "%d / %d", s_wiz_i + 1, wiz_count());
+        ovl_text(x0 + (w - ovl_text_width(3, t)) / 2, y0 + 10, 3, gold, t);
+        ovl_text(x0 + (w - ovl_text_width(2, "PRESS THE INPUT FOR")) / 2, y0 + 90, 2, white,
+                 "PRESS THE INPUT FOR");
+        ovl_text(x0 + (w - ovl_text_width(3, c)) / 2, y0 + 130, 3, gold, c);
+        ovl_text(x0 + (w - ovl_text_width(2, shown)) / 2, y0 + 180, 2, grey, shown);
+        t = s_wiz == REMAP_PAD ? "BACK: CANCEL (SAVED SO FAR STAYS)" : "ESC: CANCEL (SAVED SO FAR STAYS)";
+        ovl_text(x0 + 16, y0 + h - 20, 1, grey, t);
+        ovl_publish(1);
+        return;
+    }
+#endif
+    if (s_sel < s_top)
+        s_top = s_sel;
+    if (s_sel >= s_top + rows)
+        s_top = s_sel - rows + 1;
     ovl_text(x0 + (w - ovl_text_width(3, "SETTINGS")) / 2, y0 + 10, 3, gold, "SETTINGS");
-    for (i = 0; i < NITEMS; i++) {
+    if (s_top > 0)
+        ovl_text(x0 + w - 28, y0 + 22, 2, grey, "^");
+    if (s_top + rows < NITEMS)
+        ovl_text(x0 + w - 28, y0 + 46 + rows * lh - 6, 2, grey, "v");
+    for (i = s_top; i < s_top + rows; i++) {
         const Item *it = &k_items[i];
-        int y = y0 + 46 + i * lh, k;
+        int y = y0 + 46 + (i - s_top) * lh;
         uint32_t c = i == s_sel ? gold : white;
         if (i == s_sel)
             ovl_rect(x0 + 6, y - 4, w - 12, lh, OVL_RGBA(60, 64, 96, 255));
         ovl_text(x0 + 16, y, sc, c, it->label);
-        snprintf(val, sizeof val, "%d", *it->val);
-        for (k = 0; k < it->n; k++)
-            if (it->v[k] == *it->val && it->name[k])
-                snprintf(val, sizeof val, "%s", it->name[k]);
-        snprintf(shown, sizeof shown, i == s_sel ? "< %s%s%s >" : "%s%s%s", val,
-                 it->val == &g_clx.scale_handheld || it->val == &g_clx.scale_docked ? "%" : "",
-                 restart_needed(it) ? "*" : "");
-        ovl_text(x0 + w - 16 - ovl_text_width(sc, shown), y, sc, c, shown);
+        value_text(it, val, sizeof val);
+        snprintf(shown, sizeof shown, i == s_sel && (it->kind == VALUE || it->kind == PAD)
+                 ? "< %s%s >" : "%s%s", val, it->kind == VALUE && restart_needed(it) ? "*" : "");
+        ovl_text(x0 + w - 40 - ovl_text_width(sc, shown), y, sc, c, shown);
     }
     ovl_text(x0 + 16, y0 + h - 34, 1, grey, "UP/DOWN CHOOSE   LEFT/RIGHT/A CHANGE   B CLOSE AND SAVE");
-    ovl_text(x0 + 16, y0 + h - 20, 1, s_restart_note ? gold : grey,
-             "* TAKES EFFECT AFTER A RESTART");
+    if ((k_items[s_sel].kind == PAD || k_items[s_sel].kind == REMAP_PAD) && !pad_name())
+        ovl_text(x0 + 16, y0 + h - 20, 1, gold, "PLUG IN OR PAIR A PAD");
+    else
+        ovl_text(x0 + 16, y0 + h - 20, 1, s_restart_note ? gold : grey,
+                 "* TAKES EFFECT AFTER A RESTART");
     ovl_publish(1);
+}
+
+/* A on a line that is an action, not a value. */
+static void act(const Item *it)
+{
+    switch (it->kind) {
+#if CLX_PC_INPUT
+    case PAD:
+        xbox_pad_cycle();
+        break;
+    case REMAP_PAD:
+    case REMAP_KEYS: {
+        char tmp[48];
+        if (it->kind == REMAP_PAD && !pad_name())
+            break;
+        s_wiz = it->kind;
+        s_wiz_i = 0;
+        wiz_poll(tmp, sizeof tmp);          /* forget what is held now (A) */
+        printf("[menu] %s\n", it->label);
+        break;
+    }
+    case RESET:
+        clx_bind_reset();
+        clx_options_save();
+        s_done = 1;
+        printf("[menu] controls reset\n");
+        break;
+#endif
+    case EXIT:
+        if (!s_armed) {
+            s_armed = 1;
+            break;
+        }
+        s_open = 0;
+        clx_options_save();
+        recomp_host_quit("exit from the menu");
+        break;
+    }
 }
 
 void clx_menu_hook(unsigned char *r, unsigned host)
 {
-    static unsigned prev, rep_at;
+    static unsigned prev, rep_at, painted_at;
     int swallow = s_open;
     unsigned b = host | r[2] | (unsigned)r[3] << 8, now = now_ms(), edge;
     int16_t ly = (int16_t)(r[14] | r[15] << 8), lx = (int16_t)(r[12] | r[13] << 8);
     int16_t ry = (int16_t)(r[18] | r[19] << 8), rx = (int16_t)(r[16] | r[17] << 8);
-    int dir = 0;
+    int dir = 0, sel = s_sel;
 
+    if (!recomp_quit_hook)
+        recomp_quit_hook = quit_hook;
     /* Pseudo-buttons from both sticks (a PC's arrow keys are the right
      * stick), A (analog 0) and B (analog 1). */
     if (ly > 16000 || ry > 16000) b |= 0x01;
@@ -159,18 +332,39 @@ void clx_menu_hook(unsigned char *r, unsigned host)
     prev = b;
     r[2] &= (unsigned char)~0x20;           /* BACK belongs to the menu */
 
+#if CLX_PC_INPUT
+    if (s_wiz) {
+        char in[48], name[24];
+        if (edge & 0x20) {                  /* BACK / Esc: stop here */
+            s_wiz = 0;
+            clx_options_save();
+            paint();
+        } else if (wiz_poll(in, sizeof in) && strcmp(in, "back") && strcmp(in, "Escape")) {
+            snprintf(name, sizeof name, "%s_%s", s_wiz == REMAP_PAD ? "pad" : "key", k_ctl[s_wiz_i][0]);
+            if (clx_bind(name, in))
+                printf("[menu] %s=%s\n", name, in);
+            if (++s_wiz_i == wiz_count()) {
+                s_wiz = 0;
+                clx_options_save();
+            }
+            paint();
+        }
+        memset(r + 2, 0, 18);
+        return;
+    }
+#endif
     if (edge & 0x20) {
         s_open = !s_open;
         if (s_open) {
-            s_restart_note = 0;
+            s_restart_note = s_armed = s_done = 0;
             paint();
+            painted_at = now;
             printf("[menu] open\n");
         } else {
-            ovl_publish(0);
-            clx_options_save();
-            printf("[menu] closed\n");
+            close_menu();
         }
     } else if (s_open) {
+        const Item *it;
         /* Directions repeat while held: first after 350 ms, then every 120 ms. */
         if (edge & 0x0F) {
             rep_at = now + 350;
@@ -180,17 +374,20 @@ void clx_menu_hook(unsigned char *r, unsigned host)
         }
         if (edge & 0x01) s_sel = (s_sel + NITEMS - 1) % NITEMS;
         if (edge & 0x02) s_sel = (s_sel + 1) % NITEMS;
+        if (s_sel != sel)
+            s_armed = s_done = 0;
+        it = &k_items[s_sel];
         if (edge & 0x04) dir = -1;
         if (edge & (0x08 | 0x10000 | 0x10)) dir = 1;
-        if (dir)
+        if (dir && it->kind == VALUE)
             step(dir);
+        else if (dir && (it->kind == PAD || (edge & (0x10000 | 0x10))))
+            act(it);
         if (edge & 0x20000) {
-            s_open = 0;
-            ovl_publish(0);
-            clx_options_save();
-            printf("[menu] closed\n");
-        } else if (edge & (0x0F | 0x10 | 0x10000)) {
-            paint();
+            close_menu();
+        } else if ((edge & (0x0F | 0x10 | 0x10000)) || (int)(now - painted_at) >= 500) {
+            paint();                        /* also twice a second: pads come and go */
+            painted_at = now;
         }
     }
     if (swallow || s_open)
