@@ -959,6 +959,10 @@ static GLuint depth_as_color(const GlDepth *d, uint32_t fmt)
 
 /* The port's overlay (platform/overlay.h, a settings menu) over the whole
  * window, straight alpha; uploaded only when it changed. */
+#ifndef GL_SRC_ALPHA
+#define GL_SRC_ALPHA           0x0302
+#define GL_ONE_MINUS_SRC_ALPHA 0x0303
+#endif
 static void ovl_draw(int ww, int wh)
 {
     static GLuint tex, prog, vao;
