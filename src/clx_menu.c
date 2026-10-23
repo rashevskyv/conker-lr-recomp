@@ -143,13 +143,15 @@ void clx_menu_hook(unsigned char *r, unsigned host)
     int swallow = s_open;
     unsigned b = host | r[2] | (unsigned)r[3] << 8, now = now_ms(), edge;
     int16_t ly = (int16_t)(r[14] | r[15] << 8), lx = (int16_t)(r[12] | r[13] << 8);
+    int16_t ry = (int16_t)(r[18] | r[19] << 8), rx = (int16_t)(r[16] | r[17] << 8);
     int dir = 0;
 
-    /* Pseudo-buttons from the left stick, A (analog 0) and B (analog 1). */
-    if (ly > 16000) b |= 0x01;
-    if (ly < -16000) b |= 0x02;
-    if (lx < -16000) b |= 0x04;
-    if (lx > 16000) b |= 0x08;
+    /* Pseudo-buttons from both sticks (a PC's arrow keys are the right
+     * stick), A (analog 0) and B (analog 1). */
+    if (ly > 16000 || ry > 16000) b |= 0x01;
+    if (ly < -16000 || ry < -16000) b |= 0x02;
+    if (lx < -16000 || rx < -16000) b |= 0x04;
+    if (lx > 16000 || rx > 16000) b |= 0x08;
     if (r[4] > 0x80) b |= 0x10000;
     if (r[5] > 0x80) b |= 0x20000;
     edge = b & ~prev;

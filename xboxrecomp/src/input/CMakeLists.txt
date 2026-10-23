@@ -14,6 +14,7 @@ if(WIN32)
     target_link_libraries(xbox_input PUBLIC platform xinput)
 else()
     find_package(SDL2 REQUIRED)
+    target_sources(xbox_input PRIVATE sdl_keys.c)   # keyboard as pad 1 (PC)
     target_link_libraries(xbox_input PUBLIC platform SDL2::SDL2)
 endif()
 

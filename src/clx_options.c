@@ -12,6 +12,8 @@
  *   scale_docked=225           render scale % (Switch docked)
  *   aniso=16                   anisotropic filtering 1/2/4/8/16 (Vulkan)
  *   fxaa=1                     FXAA on the presented frame (Vulkan)
+ *   key_<control>=<key>        PC keyboard: the key for a pad control, SDL key names
+ *                              (key_a=Space, key_rs_up=Up; controls in input/sdl_keys.h)
  *
  * Where: sdmc:/switch/clx/clx_options.txt on the Switch; elsewhere
  * CLX_OPTIONS or ./clx_options.txt. The same variable set in clx_env.txt or
@@ -22,6 +24,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+int xbox_keys_bind(const char *control, const char *key);   /* input/sdl_keys.c */
 
 ClxSettings g_clx = {
 #if defined(__SWITCH__)
@@ -75,6 +79,10 @@ void clx_options_load(void)
             else if (!strcmp(line, "scale_docked")) g_clx.scale_docked = atoi(v);
             else if (!strcmp(line, "aniso")) g_clx.aniso = atoi(v);
             else if (!strcmp(line, "fxaa")) g_clx.fxaa = atoi(v) != 0;
+#if !defined(__SWITCH__) && !defined(_WIN32)
+            else if (!strncmp(line, "key_", 4) && !xbox_keys_bind(line + 4, v))
+                fprintf(stderr, "[options] unknown key binding %s=%s\n", line, v);
+#endif
         }
         fclose(f);
     }
