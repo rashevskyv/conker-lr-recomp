@@ -252,6 +252,10 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
 /* ======================================================================== */
 
 #include <SDL.h>
+#include <stdio.h>
+#if !defined(__SWITCH__)
+#include "sdl_keys.h"
+#endif
 
 static SDL_GameController *g_pads[XBOX_MAX_CONTROLLERS];
 static BOOL  g_controller_connected[XBOX_MAX_CONTROLLERS];
@@ -281,6 +285,42 @@ void xbox_InputInit(void)
 
 #if defined(__SWITCH__)
 #include "xinput_nx.h"
+#else
+/* Hot-plug, once a second: a pad pulled out is closed, a new one (any SDL
+ * game controller: XInput, DirectInput, Switch Pro, DualShock) takes the
+ * first free slot. SDL_GameControllerUpdate() before this has refreshed
+ * the device list. */
+static void refresh_controllers(void)
+{
+    int i, j, slot;
+    for (slot = 0; slot < XBOX_MAX_CONTROLLERS; slot++)
+        if (g_pads[slot] && !SDL_GameControllerGetAttached(g_pads[slot])) {
+            fprintf(stderr, "  [PAD] controller %d removed\n", slot + 1);
+            SDL_GameControllerClose(g_pads[slot]);
+            g_pads[slot] = NULL;
+            g_controller_connected[slot] = FALSE;
+        }
+    for (i = 0; i < SDL_NumJoysticks(); i++) {
+        SDL_JoystickID id;
+        int open = 0;
+        if (!SDL_IsGameController(i))
+            continue;
+        id = SDL_JoystickGetDeviceInstanceID(i);
+        for (j = 0; j < XBOX_MAX_CONTROLLERS; j++)
+            if (g_pads[j] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[j])) == id)
+                open = 1;
+        if (open)
+            continue;
+        for (slot = 0; slot < XBOX_MAX_CONTROLLERS && g_pads[slot]; slot++) { }
+        if (slot == XBOX_MAX_CONTROLLERS)
+            break;
+        if ((g_pads[slot] = SDL_GameControllerOpen(i))) {
+            g_controller_connected[slot] = TRUE;
+            fprintf(stderr, "  [PAD] controller %d: %s\n", slot + 1,
+                    SDL_GameControllerName(g_pads[slot]));
+        }
+    }
+}
 #endif
 
 DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
@@ -314,16 +354,37 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     }
 #endif
 
+    SDL_GameControllerUpdate();
+#if !defined(__SWITCH__)
+    if (dwPort == 0) {
+        static Uint32 last;
+        Uint32 now = SDL_GetTicks();
+        if (!last || now - last > 1000) {
+            last = now;
+            refresh_controllers();
+        }
+    }
+#endif
     SDL_GameController *c = g_pads[dwPort];
+    memset(pState, 0, sizeof(XBOX_INPUT_STATE));
     if (!c || !SDL_GameControllerGetAttached(c)) {
+#if !defined(__SWITCH__)
+        /* On a PC the keyboard is pad 1 (sdl_keys.h), with or without a pad. */
+        if (dwPort == 0) {
+            int n = 0;
+            const Uint8 *ks = SDL_GetKeyboardState(&n);
+            if (ks)
+                xbox_keys_apply(ks, n, pState);
+            g_controller_connected[0] = TRUE;
+            pState->dwPacketNumber = ++g_packet[0];
+            return ERROR_SUCCESS;
+        }
+#endif
         g_controller_connected[dwPort] = FALSE;
         return ERROR_DEVICE_NOT_CONNECTED;
     }
 
-    SDL_GameControllerUpdate();
     g_controller_connected[dwPort] = TRUE;
-
-    memset(pState, 0, sizeof(XBOX_INPUT_STATE));
     pState->dwPacketNumber = ++g_packet[dwPort];
 
     WORD btn = 0;
@@ -364,6 +425,14 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     pState->Gamepad.sThumbRX = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTX);
     pState->Gamepad.sThumbRY =
         (SHORT)(-1 - SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTY));
+#if !defined(__SWITCH__)
+    if (dwPort == 0) {                  /* the keyboard, on top of pad 1 */
+        int n = 0;
+        const Uint8 *ks = SDL_GetKeyboardState(&n);
+        if (ks)
+            xbox_keys_apply(ks, n, pState);
+    }
+#endif
 
     return ERROR_SUCCESS;
 }

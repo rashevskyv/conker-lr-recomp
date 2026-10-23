@@ -1,0 +1,61 @@
+# Settings menu and controls
+
+## In-game settings menu
+
+Open and close it with **Back**: on the Switch the **−** (Minus) button, on an
+Xbox-style pad **Back/View**, on a PC keyboard **Esc** or **F1**. The game never
+sees this button (on the Xbox it only opened the Xbox Live sign-up).
+
+While the menu is open the game gets no input; it keeps running (a cutscene
+goes on). Up/down choose a line, left/right or A change it, **B** or **Back**
+closes it. Closing saves `clx_options.txt`.
+
+| Line | Values | Takes effect |
+|---|---|---|
+| Aspect | 4:3, 16:9 (Hor+: a wider view; HUD stretched) | at once |
+| Frame rate | 30, 60 (60 is experimental) | after a restart |
+| Camera | classic, free (no swing back behind Conker) | at once |
+| Invert camera up/down | off, on | at once |
+| Subtitle box | wide (40 characters x 6 lines), classic (the game's 20 x 4) | at once |
+| FPS counter | off, on | at once |
+| Volume | 0 to 100 | at once |
+| Scale handheld / docked (Switch), Render scale (PC) | render scale in % | Vulkan at once; OpenGL after a restart |
+| Anisotropic filter | 1, 2, 4, 8, 16 (Vulkan build only) | at once |
+| FXAA | off, on (Vulkan build only) | at once |
+
+## clx_options.txt
+
+On the Switch: `sdmc:/switch/clx/clx_options.txt`. On a PC: `clx_options.txt` in
+the working directory, or the path in `CLX_OPTIONS`. One `key=value` per line;
+the keys are listed in `src/clx_options.c`. Lines the menu does not own are
+kept when it saves. A variable set in `clx_env.txt` (for example `CLX_ASPECT`)
+wins over the file at start, except `fps_counter` and `volume`.
+
+## PC controls
+
+Any SDL2 game controller works (XInput, DirectInput, Switch Pro, DualShock);
+pads can be plugged in and out while the game runs. The keyboard is always
+pad 1, together with a pad there.
+
+| Keys | Xbox pad |
+|---|---|
+| W A S D | left stick (move) |
+| arrows, I J K L | right stick (camera) |
+| Space | A |
+| E | B |
+| Q | X |
+| R | Y |
+| Z / X | white / black |
+| Left Shift / Left Ctrl | left / right trigger |
+| Enter | Start |
+| Esc, F1 | Back (the settings menu) |
+| C / V | left / right stick click |
+| 1 2 3 4 | d-pad up / down / left / right |
+
+Change a key in `clx_options.txt` with `key_<control>=<key name>`, for example
+`key_a=Return` or `key_rs_up=Keypad 8` (SDL key names). Controls: `up down
+left right start back lthumb rthumb a b x y black white lt rt ls_up ls_down
+ls_left ls_right rs_up rs_down rs_left rs_right`. A binding replaces both
+default keys of that control.
+
+Not yet: mouse look, rebinding inside the menu, a window-size setting.
