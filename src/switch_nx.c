@@ -15,6 +15,7 @@
  *   crashes   libnx's CPU exception hook prints the host and guest state
  */
 #ifdef __SWITCH__
+#include "clx_settings.h"
 #include <switch.h>
 
 #include <fcntl.h>
@@ -1069,68 +1070,28 @@ static void clk_hook(AppletHookType hook, void *param)
  * unset boosts to the same rates while docked only and leaves handheld at
  * the system's clocks (the system resets them itself on undock).
  *
- * The picture follows the mode too, from sdmc:/switch/clx/clx_options.txt
- * (KEY=VALUE, all optional):
- *   scale_docked=225     render scale in % (640x480 x2.25 = 1440x1080, the 1080p TV)
- *   scale_handheld=150   (x1.5 = 960x720, the 720-line handheld panel)
- *   aniso=16             anisotropic filtering 1/2/4/8/16
- *   fxaa=1               FXAA on the presented frame
- *   aspect=4:3           4:3 with side bars; aspect=16:9 = Hor+ 16:9 (wider view,
- *                        the game's projection widened; HUD stretched). CLX_ASPECT
- *                        in clx_env.txt wins.
- *   fps=60               ask the game for 60 Hz (default 30; experimental)
- *   camera=free          no automatic swing of the camera behind Conker
- *   camera_invert_y=1    flip the right stick's vertical axis, free and normal camera
- *                        (off: the game's own, stick down raises the view; camera_invert=1 too)
- *   bubble=wide          subtitle box 40 characters x 6 lines, height 240 (default);
- *                        bubble=classic: the game's 20 x 4, height 160 (CLX_BUBBLE)
- *   bubble_wrap=20       subtitle box: characters per line (CLX_BUBBLE_WRAP)
- *   bubble_lines=4       subtitle box: lines before the fixed height (CLX_BUBBLE_LINES)
- *   bubble_height=160    subtitle box: fixed height above that many lines (CLX_BUBBLE_HEIGHT)
- * RECOMP_GL_SCALE in clx_env.txt, when set, overrides both scales. */
-#define CLX_OPTIONS_FILE "sdmc:/switch/clx/clx_options.txt"
+ * The picture follows the mode too: scale_docked / scale_handheld from
+ * sdmc:/switch/clx/clx_options.txt (all keys: src/clx_options.c; the in-game
+ * menu, src/clx_menu.c, changes and saves them). RECOMP_GL_SCALE in
+ * clx_env.txt, when set, overrides both scales. */
 static int s_dock_only;                    /* clocks set while docked only */
-static int s_scale_docked = 225, s_scale_handheld = 150, s_scale_env;
+static int s_scale_env;
 #ifdef NFSU2_VULKAN
 extern volatile int nv2a_vk_scale_pct, nv2a_vk_fxaa, nv2a_vk_aniso;
 #endif
 
+/* clx_options.c reads the file (the menu changes and saves it); here the
+ * renderer settings it holds are handed on. */
 static void options_load(void)
 {
-    FILE *f = fopen(CLX_OPTIONS_FILE, "r");
-    char line[96];
-    int fxaa = 1, aniso = 16;
-    if (f) {
-        while (fgets(line, sizeof line, f)) {
-            if (!strncmp(line, "scale_docked=", 13)) s_scale_docked = atoi(line + 13);
-            else if (!strncmp(line, "scale_handheld=", 15)) s_scale_handheld = atoi(line + 15);
-            else if (!strncmp(line, "aniso=", 6)) aniso = atoi(line + 6);
-            else if (!strncmp(line, "fxaa=", 5)) fxaa = atoi(line + 5) != 0;
-            else if (!strncmp(line, "aspect=16:9", 11)) setenv("CLX_ASPECT", "16:9", 0);
-            else if (!strncmp(line, "aspect=4:3", 10)) setenv("CLX_ASPECT", "4:3", 0);
-            else if (!strncmp(line, "fps=60", 6)) setenv("CLX_FPS", "60", 0);
-            else if (!strncmp(line, "camera=free", 11)) setenv("CLX_CAM_FREE", "1", 0);
-            else if (!strncmp(line, "camera_invert_y=1", 17)
-                     || !strncmp(line, "camera_invert=1", 15)) setenv("CLX_CAM_INVERT_Y", "1", 0);
-            else if (!strncmp(line, "bubble=", 7)) setenv("CLX_BUBBLE", line + 7, 0);
-            else if (!strncmp(line, "bubble_wrap=", 12)) setenv("CLX_BUBBLE_WRAP", line + 12, 0);
-            else if (!strncmp(line, "bubble_lines=", 13)) setenv("CLX_BUBBLE_LINES", line + 13, 0);
-            else if (!strncmp(line, "bubble_height=", 14)) setenv("CLX_BUBBLE_HEIGHT", line + 14, 0);
-        }
-        fclose(f);
-    }
-    if (s_scale_docked < 50 || s_scale_docked > 400) s_scale_docked = 225;
-    if (s_scale_handheld < 50 || s_scale_handheld > 400) s_scale_handheld = 150;
-    if (aniso < 1) aniso = 1;
-    if (aniso > 16) aniso = 16;
+    clx_options_load();
     s_scale_env = getenv("RECOMP_GL_SCALE") && *getenv("RECOMP_GL_SCALE");
 #ifdef NFSU2_VULKAN
-    nv2a_vk_fxaa = fxaa;
-    nv2a_vk_aniso = aniso;
+    nv2a_vk_fxaa = g_clx.fxaa;
+    nv2a_vk_aniso = g_clx.aniso;
 #endif
-    printf("[options] scale docked %d%% handheld %d%%%s, anisotropic %dx, FXAA %s\n",
-           s_scale_docked, s_scale_handheld, s_scale_env ? " (RECOMP_GL_SCALE wins)" : "",
-           aniso, fxaa ? "on" : "off");
+    if (s_scale_env)
+        printf("[options] render scale from RECOMP_GL_SCALE\n");
 }
 
 static int is_docked(void)
@@ -1140,16 +1101,17 @@ static int is_docked(void)
 
 /* The render scale for the current mode (applied by the renderer at the next
  * flip, surfaces rescaled with their pixels). */
+static int s_mode_last = -1;
+
 static void mode_apply(void)
 {
-    static int last = -1;
     int docked = is_docked();
-    if (docked == last)
+    if (docked == s_mode_last)
         return;
-    last = docked;
+    s_mode_last = docked;
 #ifdef NFSU2_VULKAN
     if (!s_scale_env)
-        nv2a_vk_scale_pct = docked ? s_scale_docked : s_scale_handheld;
+        nv2a_vk_scale_pct = docked ? g_clx.scale_docked : g_clx.scale_handheld;
 #else
     /* GL reads its scale once, from RECOMP_GL_SCALE, when the renderer starts
      * (after this first call): hand it this mode's. It cannot rescale later,
@@ -1157,14 +1119,20 @@ static void mode_apply(void)
      * Before 2026-10-21 GL ignored clx_options.txt and drew at 1x. */
     if (!s_scale_env) {
         char k[16];
-        snprintf(k, sizeof k, "%.2f", (docked ? s_scale_docked : s_scale_handheld) / 100.0);
+        snprintf(k, sizeof k, "%.2f", (docked ? g_clx.scale_docked : g_clx.scale_handheld) / 100.0);
         setenv("RECOMP_GL_SCALE", k, 1);
         s_scale_env = 1;
     }
 #endif
     printf("[mode] %s: render scale %d%%%s\n", docked ? "docked" : "handheld",
-           docked ? s_scale_docked : s_scale_handheld,
+           docked ? g_clx.scale_docked : g_clx.scale_handheld,
            s_dock_only ? (docked ? ", clocks boosted" : ", system clocks") : "");
+}
+
+void clx_scale_apply(void)
+{
+    s_mode_last = -1;
+    mode_apply();
 }
 
 static void clk_keeper(void *arg)

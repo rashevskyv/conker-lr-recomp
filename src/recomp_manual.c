@@ -31,6 +31,7 @@
 #define RECOMP_GENERATED_CODE
 #include "recomp_funcs.h"
 #include "platform/frame_stats.h"
+#include "clx_settings.h"
 
 /* ── ICALL trace ring buffer ───────────────────────────────── */
 
@@ -924,7 +925,7 @@ extern void sub_002F99A0_gen(void);
 void sub_002F99A0(void)
 {
     static float k = -1.0f;
-    static int free_cam = -1, invert_y = 0;
+    int free_cam = g_clx.cam_free, invert_y = g_clx.cam_invert;   /* the menu changes them */
     uint32_t cam = ecx, cfg, inp = eax;
     int32_t ry = 0;
     float saved = 0.0f, follow = 0.0f;
@@ -938,12 +939,9 @@ void sub_002F99A0(void)
 #endif
         if (!(k > 0.0f && k <= 8.0f))
             k = 1.0f;
-        e = getenv("CLX_CAM_FREE");
-        free_cam = e && *e == '1';
-        e = getenv("CLX_CAM_INVERT_Y");
-        /* Off by default, with camera=free too (the user's choice,
-         * 2026-10-22): camera_invert_y=1 in clx_options.txt turns it on. */
-        invert_y = e && *e == '1';
+        /* camera / camera_invert_y (clx_options.c; CLX_CAM_FREE /
+         * CLX_CAM_INVERT_Y win at boot). The inversion is off by default, with
+         * camera=free too (the user's choice, 2026-10-22). */
         if (invert_y)
             fprintf(stderr, "[cam] vertical axis inverted (CLX_CAM_INVERT_Y)\n");
         fprintf(stderr, "[cam] pitch speed x%g (CLX_CAM_PITCH), auto-follow %s (CLX_CAM_FREE)\n",
@@ -1014,9 +1012,8 @@ void sub_002A78D0(void)
 {
     static int fps60 = -1;
     if (fps60 < 0) {
-        const char *e = getenv("CLX_FPS");
-        fps60 = e && atoi(e) == 60;
-        fprintf(stderr, "[fps] %s\n", fps60 ? "60 Hz requested (CLX_FPS=60)" : "the title's 30 Hz");
+        fps60 = g_clx.fps60;          /* fps= in clx_options.txt, CLX_FPS */
+        fprintf(stderr, "[fps] %s\n", fps60 ? "60 Hz requested (fps=60)" : "the title's 30 Hz");
     }
     if (fps60 && (edx & 0xFF) == 2) {
         fprintf(stderr, "[fps] presentation interval 2 -> 1\n");
@@ -1047,17 +1044,31 @@ extern void sub_003FB030_gen(void);
 
 void sub_003FB030(void)
 {
-    static int horplus = -1, persist = 1;
+    static int shown = -1, persist = -1;
+    static struct { uint32_t ctx; float mine; } tab[16];
+    int horplus = g_clx.aspect169;      /* aspect= / CLX_ASPECT; the menu changes it */
     uint32_t c = ecx;
     float a;
 
-    if (horplus < 0) {
-        const char *e = getenv("CLX_ASPECT");
-        horplus = e && strcmp(e, "16:9") == 0;
-        e = getenv("CLX_HORPLUS_PERSIST");
+    if (persist < 0) {
+        const char *e = getenv("CLX_HORPLUS_PERSIST");
         persist = !(e && *e == '0');
-        fprintf(stderr, "[aspect] %s\n", horplus ? "16:9 Hor+ (CLX_ASPECT=16:9)"
-                                                 : "4:3 (CLX_ASPECT=16:9 for Hor+ 16:9)");
+    }
+    if (shown != horplus) {
+        shown = horplus;
+        fprintf(stderr, "[aspect] %s\n", horplus ? "16:9 Hor+" : "4:3");
+    }
+    if (!horplus && c && persist) {
+        /* Back to 4:3: a context this wrapper widened gets the game's aspect
+         * again (the value it holds is still ours), and leaves the table. */
+        int i;
+        for (i = 0; i < 16; i++)
+            if (tab[i].ctx == c) {
+                if (MEMF(c + 0x108) == tab[i].mine)
+                    MEMF(c + 0x108) = tab[i].mine * 0.75f;
+                tab[i].ctx = 0;
+                break;
+            }
     }
     if (!horplus || !c || (MEM8(c + 8) & 3)
             || MEMF(c + 0xDC) != 640.0f || MEMF(c + 0xE0) != 480.0f) {
@@ -1068,7 +1079,6 @@ void sub_003FB030(void)
         /* Keep the widened aspect in the context, so code that reads it
          * outside this call (culling) sees 16:9 too. A small table of the
          * values we wrote: widen only an aspect the game set itself. */
-        static struct { uint32_t ctx; float mine; } tab[16];
         int i, slot = -1;
         a = MEMF(c + 0x108);
         for (i = 0; i < 16; i++)
@@ -1105,45 +1115,43 @@ void sub_003FB030(void)
  * _HEIGHT (bubble_wrap=, bubble_lines=, bubble_height=) override either.
  * Limits: wrap 1..255 characters, lines 1..127 (a signed 8-bit compare),
  * height > 0 pixels. */
-static int s_bubble_ready;
+static int s_bubble_ready = -1;        /* the g_clx.bubble_wide it was read for */
 static int32_t s_bubble_wrap = 40, s_bubble_lines = 6;
 static float s_bubble_height = 240.0f;
 
 static void bubble_load(void)
 {
     const char *w = getenv("CLX_BUBBLE_WRAP"), *l = getenv("CLX_BUBBLE_LINES"),
-               *h = getenv("CLX_BUBBLE_HEIGHT"), *m = getenv("CLX_BUBBLE");
-    int wv = w ? atoi(w) : 0, lv = l ? atoi(l) : 0;
+               *h = getenv("CLX_BUBBLE_HEIGHT");
+    int wv = w ? atoi(w) : 0, lv = l ? atoi(l) : 0, wide = g_clx.bubble_wide;
     float hv = h ? (float)atof(h) : 0.0f;
 
-    if (m && !strncmp(m, "classic", 7)) {
-        s_bubble_wrap = 20;
-        s_bubble_lines = 4;
-        s_bubble_height = MEMF(0x00649428u);  /* 160.0, the title's own */
-    }
+    s_bubble_wrap = wide ? 40 : 20;
+    s_bubble_lines = wide ? 6 : 4;
+    s_bubble_height = wide ? 240.0f : MEMF(0x00649428u);   /* 160.0, the title's own */
     if (wv >= 1 && wv <= 255) s_bubble_wrap = wv;
     if (lv >= 1 && lv <= 127) s_bubble_lines = lv;
     if (hv > 0.0f && hv <= 2000.0f) s_bubble_height = hv;
     fprintf(stderr, "[bubble] subtitle box: wrap %d, lines %d, height %g (bubble=%s)\n",
             (int)s_bubble_wrap, (int)s_bubble_lines, (double)s_bubble_height,
-            m && !strncmp(m, "classic", 7) ? "classic" : "wide");
-    s_bubble_ready = 1;
+            wide ? "wide" : "classic");
+    s_bubble_ready = wide;
 }
 
 int32_t clx_bubble_wrap(void)
 {
-    if (!s_bubble_ready) bubble_load();
+    if (s_bubble_ready != g_clx.bubble_wide) bubble_load();
     return s_bubble_wrap;
 }
 
 int32_t clx_bubble_line_limit(void)
 {
-    if (!s_bubble_ready) bubble_load();
+    if (s_bubble_ready != g_clx.bubble_wide) bubble_load();
     return s_bubble_lines;
 }
 
 float clx_bubble_height(void)
 {
-    if (!s_bubble_ready) bubble_load();
+    if (s_bubble_ready != g_clx.bubble_wide) bubble_load();
     return s_bubble_height;
 }

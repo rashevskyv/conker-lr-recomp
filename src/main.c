@@ -242,7 +242,20 @@ static void fatal(const char *msg)
 }
 
 #include "platform/frame_stats.h"
+#include "clx_settings.h"
+#include "usb/usb_gamepad.h"
 static int game_main(void);
+
+#if !defined(__SWITCH__)
+/* The menu's render scale on a PC: Vulkan rescales at once, GL at the next start. */
+void clx_scale_apply(void)
+{
+#if defined(NFSU2_VULKAN)
+    extern volatile int nv2a_vk_scale_pct;
+    nv2a_vk_scale_pct = g_clx.scale_handheld;
+#endif
+}
+#endif
 void xbox_guest_pin(int interrupt);   /* win32_compat.c: the Xbox's one CPU */
 void xbox_gil_enter(void);             /* kernel_bridge.c: the guest lock */
 void xbox_gil_leave(void);
@@ -330,12 +343,25 @@ static int game_main(void)
     /* Every periodic log line flushes to the SD card; keep the log to what
      * matters on a console. RECOMP_QUIET=0 in clx_env.txt brings it back. */
     setenv("RECOMP_QUIET", "1", 0);
-    /* BACK (XINPUT 0x20) opens the Xbox Live sign-up, which cannot work here.
-     * The title's menus use B for cancel (UI word 0x00776238 bit 0x20 is B,
-     * built by 0x001FAB90; START and BACK are not in it) and no game code was
-     * found testing BACK, so the Switch build masks it. RECOMP_PAD_MASK=0 in
-     * clx_env.txt gives it back. */
+#else
+    /* clx_options.txt (on the Switch read earlier, by switch_nx.c's boot);
+     * the render scale goes to the renderer that starts later. */
+    clx_options_load();
+    if (!getenv("RECOMP_GL_SCALE") && g_clx.scale_handheld != 100) {
+        char k[16];
+        snprintf(k, sizeof k, "%.2f", g_clx.scale_handheld / 100.0);
+        setenv("RECOMP_GL_SCALE", k, 0);
+    }
+#endif
+#ifndef _WIN32
+    /* BACK (XINPUT 0x20) opened the Xbox Live sign-up, which cannot work
+     * here. The title's menus use B for cancel (UI word 0x00776238 bit 0x20
+     * is B, built by 0x001FAB90; START and BACK are not in it) and no game
+     * code was found testing BACK. It opens the port's settings menu instead
+     * (clx_menu.c, which also keeps it from the title); RECOMP_PAD_MASK=0
+     * would give it back to the title. */
     setenv("RECOMP_PAD_MASK", "0x20", 0);
+    usb_gamepad_hook = clx_menu_hook;
 #endif
     /* Conker has no 16:9 mode: of XGetVideoFlags (0x0042E5A9) it tests only
      * 0x08 (480p: D3D's progressive flag, 0x002A6DDB) and 0x40 (PAL 60 Hz,

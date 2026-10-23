@@ -34,6 +34,7 @@
  *                                    per zeta address (the old behaviour)
  */
 #include "../platform/frame_stats.h"
+#include "../platform/overlay.h"
 #include "nv2a_gl.h"
 #include "gl_api.h"
 #include "gl_psh.h"
@@ -151,10 +152,12 @@ static void osd_fps(int ww, int wh)
     if (on < 0) {
         const char *e = getenv("RECOMP_FPS_OSD");
         on = e && *e == '1';
+        if (ovl_fps_osd < 0)
+            ovl_fps_osd = on;
         tag = getenv("RECOMP_OSD_TAG");
         t0 = now;
     }
-    if (!on)
+    if (!ovl_fps_osd)
         return;
     frames++;
     if (now - t0 >= 1000000000ull) {
@@ -952,6 +955,91 @@ static GLuint depth_as_color(const GlDepth *d, uint32_t fmt)
     tex_bind_forget();
     state_dirty();
     return s_zc_tex;
+}
+
+/* The port's overlay (platform/overlay.h, a settings menu) over the whole
+ * window, straight alpha; uploaded only when it changed. */
+static void ovl_draw(int ww, int wh)
+{
+    static GLuint tex, prog, vao;
+    static unsigned gen;
+    static uint8_t *px;
+    static int failed;
+    GLint old_prog = 0;
+    int st;
+
+    if (failed)
+        return;
+    if (!px && !(px = (uint8_t *)malloc(OVL_W * OVL_H * 4)))
+        return;
+    st = ovl_take(&gen, px);
+    if (!st)
+        return;
+    if (!prog) {
+        static const char *vs[1] = {
+            "#version 330 core\n"
+            "out vec2 uv;\n"
+            "void main() {\n"
+            "    vec2 p = vec2(float((gl_VertexID & 1) << 2), float((gl_VertexID & 2) << 1));\n"
+            "    uv = vec2(p.x * 0.5, 1.0 - p.y * 0.5);\n"
+            "    gl_Position = vec4(p - 1.0, 0.0, 1.0);\n"
+            "}\n" };
+        static const char *fs[1] = {
+            "#version 330 core\n"
+            "uniform sampler2D t;\n"
+            "in vec2 uv;\n"
+            "out vec4 o;\n"
+            "void main() { o = texture(t, uv); }\n" };
+        GLuint v = compile(GL_VERTEX_SHADER, vs, 1), f = compile(GL_FRAGMENT_SHADER, fs, 1);
+        GLint ok = 0;
+        if (v && f) {
+            prog = glCreateProgram();
+            glAttachShader(prog, v);
+            glAttachShader(prog, f);
+            glLinkProgram(prog);
+            glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+        }
+        if (v) glDeleteShader(v);
+        if (f) glDeleteShader(f);
+        if (!ok) {
+            fprintf(stderr, "  [GL] overlay program did not link: no menu drawn\n");
+            failed = 1;
+            return;
+        }
+        glGenVertexArrays(1, &vao);
+        glGenTextures(1, &tex);
+        tex_param_forget(tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, OVL_W, OVL_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        st = 2;
+    }
+    glGetIntegerv(GL_CURRENT_PROGRAM, &old_prog);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    if (st == 2)
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, OVL_W, OVL_H, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    glViewport(0, 0, ww, wh);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_CULL_FACE);
+    glColorMask(1, 1, 1, 1);
+    glEnable(GL_BLEND);
+    glBlendEquation(GL_FUNC_ADD);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glUseProgram(prog);
+    glUniform1i(glGetUniformLocation(prog, "t"), 0);
+    glBindVertexArray(vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(s_vao);
+    glDisable(GL_BLEND);
+    glUseProgram((GLuint)old_prog);
+    tex_bind_forget();
+    state_dirty();
 }
 
 static void bind_stage(const uint32_t *regs, int i, float scale[2])
@@ -2495,6 +2583,7 @@ static void gl_flip(void)
         glDisable(GL_SCISSOR_TEST);
     }
     osd_fps(ww, wh);
+    ovl_draw(ww, wh);
 swap:
     gl_step_done("present");
     SDL_GL_SwapWindow(s_win);

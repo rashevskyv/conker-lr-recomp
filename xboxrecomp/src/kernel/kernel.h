@@ -1069,6 +1069,7 @@ NTSTATUS __stdcall xbox_ExSaveNonVolatileSetting(ULONG ValueIndex, ULONG Type, P
  * A title that honours it renders 640x480 anamorphic, and the presenter
  * stretches it to 16:9. */
 int xbox_video_widescreen(void);
+extern volatile int xbox_widescreen;   /* -1 until first read; 0/1, settable at run time */
 
 /* Unknown ordinals - stub */
 VOID    __stdcall xbox_Unknown_8(void);

@@ -506,11 +506,16 @@ int usb_gamepad_connected(int dev)
         || xbox_InputGetState((DWORD)dev, &state) == 0;
 }
 
+/* A port's overlay menu (usb_gamepad.h): sees every report of pad 1 before
+ * the title and may change it. */
+void (*usb_gamepad_hook)(uint8_t *report, unsigned host_buttons);
+
 int usb_gamepad_report(int dev, uint8_t *out, int max)
 {
     XBOX_INPUT_STATE state;
     const XBOX_GAMEPAD *g;
     uint8_t synth = dev ? 0 : synthetic_buttons();
+    unsigned host = 0;
     int i;
 
     if (max < 20)
@@ -562,6 +567,7 @@ int usb_gamepad_report(int dev, uint8_t *out, int max)
     }
 
     g = &state.Gamepad;
+    host = g->wButtons;
     {
         /* RECOMP_PAD_MASK=<hex>: digital buttons (XINPUT bits: 0x10 START,
          * 0x20 BACK, ...) the title never sees -- a port's way to switch
@@ -592,6 +598,8 @@ int usb_gamepad_report(int dev, uint8_t *out, int max)
     out[19] = (uint8_t)((g->sThumbRY >> 8) & 0xFF);
     pad_script(dev, out);
 done:
+    if (dev == 0 && usb_gamepad_hook)
+        usb_gamepad_hook(out, host);
     if (dev == 0) {                 /* RECOMP_LAT_TRACE: a change starts a measurement */
         static uint8_t last[20];
         if (memcmp(last + 2, out + 2, 18)) {

@@ -41,6 +41,13 @@ int usb_gamepad_control(int dev, const UsbSetup *setup, uint8_t *out, int max);
 /* Fill in the 20-byte input report. Returns the byte count written. */
 int usb_gamepad_report(int dev, uint8_t *out, int max);
 
+/* Set by a port to see pad 1's 20-byte report (bytes 2-3 digital buttons,
+ * 4-11 analog buttons, 12-19 thumbs) before the title does, and change it:
+ * an overlay menu swallows the input while it is open. host_buttons are the
+ * pad's own digital buttons before RECOMP_PAD_MASK (a masked button can open
+ * the menu); a RECOMP_PAD_SCRIPT press is already in the report. */
+extern void (*usb_gamepad_hook)(uint8_t *report, unsigned host_buttons);
+
 /* An output report from the host: the 6-byte rumble report
  * (id 0, length 6, left and right motor speeds as little-endian words),
  * from interrupt endpoint 2 or a class SET_REPORT. Forwarded to the host
