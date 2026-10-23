@@ -11,12 +11,12 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-23; NROs FROM main 3ed4e33: `0.39.3ed4e3-vk` for `clx-vulkan.nro` (sha1 76de931d) and `0.39.3ed4e33` for `clx.nro` (f68d00e2); read back and SHA-1 checked; grey number under the FPS digits: 39):**
-> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.39.3ed4e3-vk in hbmenu and the grey 39.
-> 2. In the field press **-** (Minus): the SETTINGS menu opens, the game stops reacting. Up/down choose, left/right or A change, B or - closes and saves.
-> 3. Try: Aspect 4:3/16:9 (at once), FPS counter, Volume, Scale handheld/docked (Vulkan: at once), FXAA, Subtitle box, Camera, Invert camera.
-> 4. Check that the cutscene speaker is sharp and the wide subtitles still work; walk the field ~2 min; HOME -> close.
-> 5. Say "runs done" (logs with `[menu]`, `[options]` and `[ft]` lines are fetched).
+> **For the user, next console run = release gate 2 (2026-10-23; NROs FROM main 4da0035: `0.40.4da003-vk` for `clx-vulkan.nro` (sha1 1ef6d7b5) and `0.40.4da0035` for `clx.nro` (4c28862c); read back and SHA-1 checked; grey number under the FPS digits: 40):**
+> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.40.4da003-vk in hbmenu and the grey 40. Leave the first boot running until the title shows (it may copy sound banks).
+> 2. Game 1 -> Play: the "Oh no!" intro sharp on Conker, the subtitles in the wide box.
+> 3. In the field press **-**: SETTINGS opens, the game stops reacting. Change Aspect, FPS counter, Volume, Scale handheld (Vulkan: at once), FXAA; B or - closes and saves.
+> 4. Walk the field ~2 min; HOME -> close; then the same short check with `clx.nro` (GL).
+> 5. Say "runs done" (logs with `[menu]`, `[options]`, `[ft]` lines are fetched).
 
 - Base: a copy of `antoxa2584x/flatout2-sw` @ 375edee (newest toolkit and game
   layer). FO2's own notes: `docs/donor/flatout2-CLAUDE.md`, `docs/donor/flatout2-README.md`.
@@ -713,6 +713,13 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-10-23 · A half-copied Z: cache hangs the next boot (Eden; also found by the release session).** Symptom:
+  2 frames, then `[WATCHDOG] no frame presented for 20 s`, guest at esp 0x0109FD5C, 0 kernel calls. Cause:
+  my Eden test closed the emulator at 85 s while the title was copying packages into `save/Cache`
+  (`package/Characters/MultiFrontend/...`, 09:08:48); a partly written copy has a new time, so the next boot
+  takes it as current. 0.39 and 0.40 both hung on that folder. Fix there: `save/Cache` moved to
+  `E:\conker-data\eden-runs\cache-bak-1023`, one 200 s warm-up boot rebuilt it (363 MB), then the test passed.
+  Open for users: closing the game during that copy (first boot) has the same effect on the console.
 - **2026-10-23 · In-game settings menu and PC input (main 3ed4e33).** BACK (Switch -, PC Esc/F1) opens a
   menu drawn through a toolkit overlay (`platform/overlay.c`: 5x7 font, 640x360 RGBA; GL blends a quad after
   the FPS counter, Vulkan composites it in the present pass, which now always runs with FXAA as a push-constant
