@@ -963,7 +963,7 @@ static GLuint depth_as_color(const GlDepth *d, uint32_t fmt)
 #define GL_SRC_ALPHA           0x0302
 #define GL_ONE_MINUS_SRC_ALPHA 0x0303
 #endif
-static void ovl_draw(int ww, int wh)
+static int ovl_draw(int ww, int wh)
 {
     static GLuint tex, prog, vao;
     static unsigned gen;
@@ -973,12 +973,12 @@ static void ovl_draw(int ww, int wh)
     int st;
 
     if (failed)
-        return;
+        return 0;
     if (!px && !(px = (uint8_t *)malloc(OVL_W * OVL_H * 4)))
-        return;
+        return 0;
     st = ovl_take(&gen, px);
     if (!st)
-        return;
+        return 0;
     if (!prog) {
         static const char *vs[1] = {
             "#version 330 core\n"
@@ -1008,7 +1008,7 @@ static void ovl_draw(int ww, int wh)
         if (!ok) {
             fprintf(stderr, "  [GL] overlay program did not link: no menu drawn\n");
             failed = 1;
-            return;
+            return 0;
         }
         glGenVertexArrays(1, &vao);
         glGenTextures(1, &tex);
@@ -1044,6 +1044,7 @@ static void ovl_draw(int ww, int wh)
     glUseProgram((GLuint)old_prog);
     tex_bind_forget();
     state_dirty();
+    return 1;
 }
 
 static void bind_stage(const uint32_t *regs, int i, float scale[2])
@@ -2587,7 +2588,23 @@ static void gl_flip(void)
         glDisable(GL_SCISSOR_TEST);
     }
     osd_fps(ww, wh);
-    ovl_draw(ww, wh);
+    if (ovl_draw(ww, wh) && dump_every && (s_frame % (uint32_t)dump_every) == 0) {
+        /* RECOMP_GL_DUMP: with the overlay on, the window too (<prefix>NNNNN_win.bmp). */
+        size_t need = (size_t)ww * wh * 4;
+        if (need > pix_cap) {
+            free(pix);
+            pix_cap = need;
+            pix = (uint8_t *)malloc(pix_cap);
+        }
+        if (pix) {
+            char path[320];
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+            glPixelStorei(GL_PACK_ALIGNMENT, 4);
+            glReadPixels(0, 0, ww, wh, GL_BGRA, GL_UNSIGNED_BYTE, pix);
+            snprintf(path, sizeof path, "%s%05u_win.bmp", dump_prefix, s_frame);
+            dump_bmp(path, pix, (uint32_t)ww, (uint32_t)wh);
+        }
+    }
 swap:
     gl_step_done("present");
     SDL_GL_SwapWindow(s_win);
