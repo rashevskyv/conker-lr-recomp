@@ -6,7 +6,7 @@
  * (analog buttons as bytes, separate trigger channels) and the host
  * (digital face buttons, trigger axes).
  *
- *   _WIN32 -> Windows XInput
+ *   _WIN32 -> Windows XInput (SDL2 with XBOXRECOMP_SDL_INPUT: an SDL window build)
  *   POSIX  -> SDL2 GameController
  */
 
@@ -15,7 +15,7 @@
 #include <string.h>
 
 /* ======================================================================== */
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(XBOXRECOMP_SDL_INPUT)
 /* ====================  XInput backend  ================================== */
 /* ======================================================================== */
 
@@ -247,7 +247,7 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
 }
 
 /* ======================================================================== */
-#else /* !_WIN32 */
+#else /* !_WIN32 or XBOXRECOMP_SDL_INPUT */
 /* ====================  SDL2 GameController backend  ===================== */
 /* ======================================================================== */
 
@@ -480,4 +480,4 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
     return ERROR_SUCCESS;
 }
 
-#endif /* _WIN32 */
+#endif /* _WIN32 && !XBOXRECOMP_SDL_INPUT */

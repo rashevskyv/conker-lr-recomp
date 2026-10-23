@@ -27,6 +27,11 @@
 
 int xbox_keys_bind(const char *control, const char *key);   /* input/sdl_keys.c */
 
+#if defined(_WIN32) && !defined(setenv)
+/* MinGW has no setenv. */
+#define setenv(k, v, overwrite) ((overwrite) || !getenv(k) ? _putenv_s((k), (v)) : 0)
+#endif
+
 ClxSettings g_clx = {
 #if defined(__SWITCH__)
     0, 0, 0, 0, 1, 0, 100, 150, 225, 16, 1
@@ -79,7 +84,7 @@ void clx_options_load(void)
             else if (!strcmp(line, "scale_docked")) g_clx.scale_docked = atoi(v);
             else if (!strcmp(line, "aniso")) g_clx.aniso = atoi(v);
             else if (!strcmp(line, "fxaa")) g_clx.fxaa = atoi(v) != 0;
-#if !defined(__SWITCH__) && !defined(_WIN32)
+#if !defined(__SWITCH__) && (!defined(_WIN32) || defined(CLX_PC_GL))
             else if (!strncmp(line, "key_", 4) && !xbox_keys_bind(line + 4, v))
                 fprintf(stderr, "[options] unknown key binding %s=%s\n", line, v);
 #endif

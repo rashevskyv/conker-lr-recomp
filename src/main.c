@@ -353,7 +353,7 @@ static int game_main(void)
         setenv("RECOMP_GL_SCALE", k, 0);
     }
 #endif
-#ifndef _WIN32
+#if !defined(_WIN32) || defined(CLX_PC_GL)
     /* BACK (XINPUT 0x20) opened the Xbox Live sign-up, which cannot work
      * here. The title's menus use B for cancel (UI word 0x00776238 bit 0x20
      * is B, built by 0x001FAB90; START and BACK are not in it) and no game
