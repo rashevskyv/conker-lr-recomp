@@ -2,7 +2,7 @@
 
 src/input/sdl_keys.c maps keys held (an SDL keyboard state, indexed by
 scancode) onto an XBOX_INPUT_STATE: WASD the left stick, arrows/IJKL the
-right stick, Space A, E B, Esc and F1 BACK, and so on (sdl_keys.h). The test
+right stick, Space A, E B, Esc BACK, and so on (sdl_keys.h). The test
 compiles it against SDL2's headers with SDL_GetScancodeFromName stubbed, so
 no window or SDL library is needed.
 
@@ -27,6 +27,11 @@ PROG = r'''
 SDL_Scancode SDL_GetScancodeFromName(const char *name)
 {
     return !strcmp(name, "Return") ? SDL_SCANCODE_RETURN : SDL_SCANCODE_UNKNOWN;
+}
+
+const char *SDL_GetScancodeName(SDL_Scancode sc)
+{
+    return sc == SDL_SCANCODE_F ? "F" : "?";
 }
 
 static int bad;
@@ -68,6 +73,23 @@ int main(void)
     memset(&s, 0, sizeof s);
     xbox_keys_apply(ks, SDL_NUM_SCANCODES, &s);
     CHECK(s.Gamepad.bAnalogButtons[XBOX_BUTTON_A] == 255);
+
+    /* Reset: Space is A again. */
+    xbox_keys_reset();
+    ks[SDL_SCANCODE_RETURN] = 0;
+    memset(&s, 0, sizeof s);
+    xbox_keys_apply(ks, SDL_NUM_SCANCODES, &s);
+    CHECK(s.Gamepad.bAnalogButtons[XBOX_BUTTON_A] == 255);
+
+    /* Remap poll: keys held at the first call are not new; F pressed after is. */
+    {
+        char name[16];
+        xbox_keys_poll_new(ks, SDL_NUM_SCANCODES, name, sizeof name);
+        CHECK(xbox_keys_poll_new(ks, SDL_NUM_SCANCODES, name, sizeof name) == 0);
+        ks[SDL_SCANCODE_F] = 1;
+        CHECK(xbox_keys_poll_new(ks, SDL_NUM_SCANCODES, name, sizeof name) == 1 && !strcmp(name, "F"));
+        CHECK(xbox_keys_poll_new(ks, SDL_NUM_SCANCODES, name, sizeof name) == 0);
+    }
     return bad;
 }
 '''

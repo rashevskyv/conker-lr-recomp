@@ -1500,7 +1500,13 @@ static int ready(void)
             return 0;
         }
     } else {
+        /* Pads with the window: SDL finds game controllers on the thread
+         * that pumps events (Windows lists none otherwise; release kit). */
+#if defined(__SWITCH__)
         if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
+#else
+        if (SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) != 0) {
+#endif
             fprintf(stderr, "  [GL] SDL video: %s\n", SDL_GetError());
             return 0;
         }
@@ -2621,7 +2627,10 @@ swap:
     tex_bind_forget();
     {
         SDL_Event e;
-        while (SDL_PollEvent(&e)) { }
+        while (SDL_PollEvent(&e))       /* the window's close button, Alt+F4 */
+            if (e.type == SDL_QUIT
+                || (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_CLOSE))
+                recomp_host_quit("window closed");
     }
 }
 

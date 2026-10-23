@@ -29,4 +29,11 @@ int ovl_take(unsigned *gen, void *dst);
  * 0/1, changed at run time by a menu. */
 extern volatile int ovl_fps_osd;
 
+/* Leave the game now (window closed, a menu's EXIT): the port's
+ * recomp_quit_hook first (save its settings), then stdio flushed and the
+ * process ended -- the title's host threads would keep a plain return alive.
+ * On the Switch through exit() (its atexit handler ends the applet cleanly). */
+extern void (*recomp_quit_hook)(void);
+void recomp_host_quit(const char *why);
+
 #endif

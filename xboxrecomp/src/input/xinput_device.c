@@ -321,7 +321,145 @@ static void refresh_controllers(void)
         }
     }
 }
-#endif
+
+/* ---- pad bindings (PC): each Xbox control from an SDL input -------------
+ *
+ * Controls in the order of sdl_keys.c: up down left right start back lthumb
+ * rthumb a b x y black white lt rt. An input is an SDL game-controller
+ * button (>= 0) or the positive / negative half of an axis (< 0:
+ * -(axis * 2 + negative + 1)). */
+static const char *const k_pad_ctl[16] = {
+    "up", "down", "left", "right", "start", "back", "lthumb", "rthumb",
+    "a", "b", "x", "y", "black", "white", "lt", "rt",
+};
+#define PAD_AXIS(a, neg) (-((a) * 2 + (neg) + 1))
+static const int k_pad_default[16] = {
+    SDL_CONTROLLER_BUTTON_DPAD_UP, SDL_CONTROLLER_BUTTON_DPAD_DOWN,
+    SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
+    SDL_CONTROLLER_BUTTON_START, SDL_CONTROLLER_BUTTON_BACK,
+    SDL_CONTROLLER_BUTTON_LEFTSTICK, SDL_CONTROLLER_BUTTON_RIGHTSTICK,
+    SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B, SDL_CONTROLLER_BUTTON_X,
+    SDL_CONTROLLER_BUTTON_Y, SDL_CONTROLLER_BUTTON_LEFTSHOULDER, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,
+    PAD_AXIS(SDL_CONTROLLER_AXIS_TRIGGERLEFT, 0), PAD_AXIS(SDL_CONTROLLER_AXIS_TRIGGERRIGHT, 0),
+};
+static int s_pad_bind[16] = {
+    SDL_CONTROLLER_BUTTON_DPAD_UP, SDL_CONTROLLER_BUTTON_DPAD_DOWN,
+    SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
+    SDL_CONTROLLER_BUTTON_START, SDL_CONTROLLER_BUTTON_BACK,
+    SDL_CONTROLLER_BUTTON_LEFTSTICK, SDL_CONTROLLER_BUTTON_RIGHTSTICK,
+    SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B, SDL_CONTROLLER_BUTTON_X,
+    SDL_CONTROLLER_BUTTON_Y, SDL_CONTROLLER_BUTTON_LEFTSHOULDER, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,
+    PAD_AXIS(SDL_CONTROLLER_AXIS_TRIGGERLEFT, 0), PAD_AXIS(SDL_CONTROLLER_AXIS_TRIGGERRIGHT, 0),
+};
+
+/* 0..255: how far control k is pressed. */
+static int pad_level(SDL_GameController *c, int k)
+{
+    int b = s_pad_bind[k], v;
+    if (b >= 0)
+        return SDL_GameControllerGetButton(c, (SDL_GameControllerButton)b) ? 255 : 0;
+    b = -b - 1;
+    v = SDL_GameControllerGetAxis(c, (SDL_GameControllerAxis)(b / 2));
+    if (b & 1)
+        v = -1 - v;                     /* the negative half */
+    return v > 0 ? v >> 7 : 0;
+}
+
+/* "a", "leftshoulder", "lefttrigger", "+leftx", "-lefty" (SDL's names). */
+static int pad_input_from_name(const char *s)
+{
+    int neg = 0;
+    SDL_GameControllerButton b;
+    SDL_GameControllerAxis a;
+    if (*s == '+' || *s == '-')
+        neg = *s++ == '-';
+    b = SDL_GameControllerGetButtonFromString(s);
+    if (b != SDL_CONTROLLER_BUTTON_INVALID && !neg)
+        return b;
+    a = SDL_GameControllerGetAxisFromString(s);
+    if (a != SDL_CONTROLLER_AXIS_INVALID)
+        return PAD_AXIS(a, neg);
+    return 1000;                        /* unknown */
+}
+
+int xbox_pad_bind(const char *control, const char *input)
+{
+    int i, in = pad_input_from_name(input);
+    if (in == 1000)
+        return 0;
+    for (i = 0; i < 16; i++)
+        if (!strcmp(control, k_pad_ctl[i])) {
+            s_pad_bind[i] = in;
+            return 1;
+        }
+    return 0;
+}
+
+void xbox_pad_reset(void)
+{
+    memcpy(s_pad_bind, k_pad_default, sizeof s_pad_bind);
+}
+
+/* Pad 1's name (NULL: none), how many are attached, and the next one as pad 1. */
+const char *xbox_pad_name(void)
+{
+    SDL_GameController *c = g_pads[0];
+    return c && SDL_GameControllerGetAttached(c) ? SDL_GameControllerName(c) : NULL;
+}
+
+int xbox_pad_count(void)
+{
+    int i, n = 0;
+    for (i = 0; i < XBOX_MAX_CONTROLLERS; i++)
+        n += g_pads[i] && SDL_GameControllerGetAttached(g_pads[i]);
+    return n;
+}
+
+void xbox_pad_cycle(void)
+{
+    SDL_GameController *first = g_pads[0];
+    int i, last = 0;
+    for (i = 1; i < XBOX_MAX_CONTROLLERS; i++)
+        if (g_pads[i]) {
+            g_pads[last] = g_pads[i];
+            last = i;
+        }
+    g_pads[last] = first;
+}
+
+/* For a remap screen: an SDL input newly pressed on pad 1 since the last
+ * call (a button, or an axis past 60%), by its SDL name; 1 if there is one. */
+int xbox_pad_poll_new(char *out, int n)
+{
+    static int prev[SDL_CONTROLLER_BUTTON_MAX + 2 * SDL_CONTROLLER_AXIS_MAX];
+    SDL_GameController *c = g_pads[0];
+    int i, found = -1;
+    if (!c || !SDL_GameControllerGetAttached(c))
+        return 0;
+    for (i = 0; i < SDL_CONTROLLER_BUTTON_MAX + 2 * SDL_CONTROLLER_AXIS_MAX; i++) {
+        int now;
+        if (i < SDL_CONTROLLER_BUTTON_MAX) {
+            now = SDL_GameControllerGetButton(c, (SDL_GameControllerButton)i);
+        } else {
+            int a = (i - SDL_CONTROLLER_BUTTON_MAX) / 2, v = SDL_GameControllerGetAxis(c, (SDL_GameControllerAxis)a);
+            now = (i - SDL_CONTROLLER_BUTTON_MAX) & 1 ? v < -20000 : v > 20000;
+        }
+        if (now && !prev[i] && found < 0)
+            found = i;
+        prev[i] = now;
+    }
+    if (found < 0)
+        return 0;
+    if (found < SDL_CONTROLLER_BUTTON_MAX) {
+        snprintf(out, (size_t)n, "%s", SDL_GameControllerGetStringForButton((SDL_GameControllerButton)found));
+    } else {
+        int a = (found - SDL_CONTROLLER_BUTTON_MAX) / 2;
+        snprintf(out, (size_t)n, "%s%s", (found - SDL_CONTROLLER_BUTTON_MAX) & 1 ? "-" : "",
+                 SDL_GameControllerGetStringForAxis((SDL_GameControllerAxis)a));
+    }
+    return 1;
+}
+#endif /* !__SWITCH__ */
 
 DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
 {
@@ -387,35 +525,23 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     g_controller_connected[dwPort] = TRUE;
     pState->dwPacketNumber = ++g_packet[dwPort];
 
-    WORD btn = 0;
-    if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_UP))    btn |= XBOX_GAMEPAD_DPAD_UP;
-    if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_DOWN))  btn |= XBOX_GAMEPAD_DPAD_DOWN;
-    if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_LEFT))  btn |= XBOX_GAMEPAD_DPAD_LEFT;
-    if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) btn |= XBOX_GAMEPAD_DPAD_RIGHT;
-    if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_START))      btn |= XBOX_GAMEPAD_START;
-    if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_BACK))       btn |= XBOX_GAMEPAD_BACK;
-    if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSTICK))  btn |= XBOX_GAMEPAD_LEFT_THUMB;
-    if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_RIGHTSTICK)) btn |= XBOX_GAMEPAD_RIGHT_THUMB;
-    pState->Gamepad.wButtons = btn;
-
-    pState->Gamepad.bAnalogButtons[XBOX_BUTTON_A] =
-        SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_A) ? 255 : 0;
-    pState->Gamepad.bAnalogButtons[XBOX_BUTTON_B] =
-        SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_B) ? 255 : 0;
-    pState->Gamepad.bAnalogButtons[XBOX_BUTTON_X] =
-        SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_X) ? 255 : 0;
-    pState->Gamepad.bAnalogButtons[XBOX_BUTTON_Y] =
-        SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_Y) ? 255 : 0;
-    pState->Gamepad.bAnalogButtons[XBOX_BUTTON_BLACK] =
-        SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSHOULDER) ? 255 : 0;
-    pState->Gamepad.bAnalogButtons[XBOX_BUTTON_WHITE] =
-        SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) ? 255 : 0;
-
-    /* SDL trigger axes are 0..32767 -> Xbox analog button 0..255 */
-    pState->Gamepad.bAnalogButtons[XBOX_BUTTON_LTRIGGER] =
-        (BYTE)(SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERLEFT) >> 7);
-    pState->Gamepad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] =
-        (BYTE)(SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >> 7);
+    {
+        /* Each control from its bound SDL input (pad_bind_*: the defaults
+         * below unless the port rebinds them, xbox_pad_bind). */
+        static const WORD dig[8] = {
+            XBOX_GAMEPAD_DPAD_UP, XBOX_GAMEPAD_DPAD_DOWN, XBOX_GAMEPAD_DPAD_LEFT,
+            XBOX_GAMEPAD_DPAD_RIGHT, XBOX_GAMEPAD_START, XBOX_GAMEPAD_BACK,
+            XBOX_GAMEPAD_LEFT_THUMB, XBOX_GAMEPAD_RIGHT_THUMB,
+        };
+        WORD btn = 0;
+        int k;
+        for (k = 0; k < 8; k++)
+            if (pad_level(c, k) > 127)
+                btn |= dig[k];
+        pState->Gamepad.wButtons = btn;
+        for (k = 0; k < 8; k++)         /* A B X Y black white LT RT: analog 0..7 */
+            pState->Gamepad.bAnalogButtons[k] = (BYTE)pad_level(c, 8 + k);
+    }
 
     /* SDL Y axis points down; the Xbox Y axis points up -- invert.
      * Use (-1 - v) so v = -32768 does not overflow SHORT. */

@@ -26,7 +26,39 @@
 #include <stdlib.h>
 #include <string.h>
 
-int xbox_keys_bind(const char *control, const char *key);   /* input/sdl_keys.c */
+#if CLX_PC_INPUT
+#include "input/sdl_keys.h"
+
+/* Key and pad bindings set from the file or the menu, as file lines
+ * ("key_a=Return", "pad_a=b"): written back on save, cleared on reset. */
+static char s_bind[64][48];
+static int s_nbind;
+
+int clx_bind(const char *name, const char *v)
+{
+    int i, ok = !strncmp(name, "key_", 4) ? xbox_keys_bind(name + 4, v)
+              : !strncmp(name, "pad_", 4) ? xbox_pad_bind(name + 4, v) : 0;
+    size_t n = strlen(name);
+    if (!ok)
+        return 0;
+    for (i = 0; i < s_nbind; i++)
+        if (!strncmp(s_bind[i], name, n) && s_bind[i][n] == '=')
+            break;
+    if (i < 64) {
+        snprintf(s_bind[i], sizeof s_bind[i], "%s=%s", name, v);
+        if (i == s_nbind)
+            s_nbind++;
+    }
+    return 1;
+}
+
+void clx_bind_reset(void)
+{
+    s_nbind = 0;
+    xbox_keys_reset();
+    xbox_pad_reset();
+}
+#endif
 
 #if defined(_WIN32) && !defined(setenv)
 /* MinGW has no setenv. */
@@ -87,9 +119,9 @@ void clx_options_load(void)
             else if (!strcmp(line, "fxaa")) g_clx.fxaa = atoi(v) != 0;
             else if (!strcmp(line, "button_glyphs"))
                 g_clx.glyphs = !strcmp(v, "xbox") ? 0 : !strcmp(v, "ps") ? 2 : 1;
-#if !defined(__SWITCH__) && (!defined(_WIN32) || defined(CLX_PC_GL))
-            else if (!strncmp(line, "key_", 4) && !xbox_keys_bind(line + 4, v))
-                fprintf(stderr, "[options] unknown key binding %s=%s\n", line, v);
+#if CLX_PC_INPUT
+            else if ((!strncmp(line, "key_", 4) || !strncmp(line, "pad_", 4)) && !clx_bind(line, v))
+                fprintf(stderr, "[options] unknown binding %s=%s\n", line, v);
 #endif
         }
         fclose(f);
@@ -131,6 +163,10 @@ static int owned(const char *line)
         if (!strncmp(line, k_keys[i], n) && line[n] == '=')
             return 1;
     }
+#if CLX_PC_INPUT
+    if (!strncmp(line, "key_", 4) || !strncmp(line, "pad_", 4))
+        return 1;
+#endif
     return 0;
 }
 
@@ -159,6 +195,13 @@ int clx_options_save(void)
             g_clx.bubble_wide ? "wide" : "classic", g_clx.fps_osd ? 1 : 0, g_clx.volume,
             g_clx.scale_handheld, g_clx.scale_docked, g_clx.aniso, g_clx.fxaa ? 1 : 0,
             g_clx.glyphs == 0 ? "xbox" : g_clx.glyphs == 2 ? "ps" : "switch");
+#if CLX_PC_INPUT
+    {
+        int i;
+        for (i = 0; i < s_nbind; i++)
+            fprintf(out, "%s\n", s_bind[i]);
+    }
+#endif
     if (fclose(out) != 0) {
         remove(tmp);
         return 0;

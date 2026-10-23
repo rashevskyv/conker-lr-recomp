@@ -2,13 +2,35 @@
 #include "overlay.h"
 
 #include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#if !defined(__SWITCH__)
+#include <unistd.h>
+#endif
 
 static uint32_t s_back[OVL_W * OVL_H], s_front[OVL_W * OVL_H];
 static pthread_mutex_t s_lock = PTHREAD_MUTEX_INITIALIZER;
 static unsigned s_gen;
 static int s_visible;
 volatile int ovl_fps_osd = -1;
+void (*recomp_quit_hook)(void);
+
+void recomp_host_quit(const char *why)
+{
+    static volatile int once;
+    if (once++)
+        return;
+    fprintf(stderr, "[quit] %s\n", why);
+    if (recomp_quit_hook)
+        recomp_quit_hook();
+    fflush(NULL);
+#if defined(__SWITCH__)
+    exit(0);
+#else
+    _exit(0);
+#endif
+}
 
 /* 5x7 glyphs for ' '..'_' (the HD44780 character shapes), one byte per row,
  * bit 4 the left column. */

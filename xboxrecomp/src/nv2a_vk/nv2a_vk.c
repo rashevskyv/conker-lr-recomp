@@ -3076,7 +3076,9 @@ static int ready(void)
         const char *drv = getenv("SDL_VIDEODRIVER");
         s_headless = (e && *e == '1') || (drv && !strcmp(drv, "offscreen"));
         if (!s_headless) {
-            if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
+            /* Pads with the window: SDL finds game controllers on the thread
+             * that pumps events (Windows lists none otherwise). */
+            if (SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) != 0) {
                 s_headless = 1;
             } else {
                 s_win = SDL_CreateWindow("NV2A (Vulkan)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
@@ -5699,7 +5701,10 @@ static void vk_flip(void)
 #if !defined(__SWITCH__)
     if (s_win) {
         SDL_Event e;
-        while (SDL_PollEvent(&e)) { }
+        while (SDL_PollEvent(&e))       /* the window's close button, Alt+F4 */
+            if (e.type == SDL_QUIT
+                || (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_CLOSE))
+                recomp_host_quit("window closed");
     }
 #endif
 }
