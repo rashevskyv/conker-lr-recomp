@@ -127,14 +127,16 @@ NTSTATUS __stdcall xbox_XeUnloadSection(PXBE_SECTION_HEADER Section)
  *   - DVD Region: Region 1 (North America)
  * ============================================================================ */
 
+/* -1 until first read (RECOMP_WIDESCREEN); a port's menu may set 0/1 later. */
+volatile int xbox_widescreen = -1;
+
 int xbox_video_widescreen(void)
 {
-    static int ws = -1;
-    if (ws < 0) {
+    if (xbox_widescreen < 0) {
         const char *e = getenv("RECOMP_WIDESCREEN");
-        ws = !(e && e[0] == '0');
+        xbox_widescreen = !(e && e[0] == '0');
     }
-    return ws;
+    return xbox_widescreen;
 }
 
 NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(

@@ -44,6 +44,8 @@ set(GAME_SOURCES
     src/recomp_manual.c
     src/switch_nx.c
     src/switch_saltynx.c
+    src/clx_options.c
+    src/clx_menu.c
 )
 
 if(WIN32)

@@ -1,0 +1,33 @@
+/* Conker port settings: clx_options.txt, read at boot and changed at run
+ * time by the in-game menu (clx_menu.c). Consumers read the fields each
+ * time, so a menu change takes effect at once where the game allows it. */
+#ifndef CLX_SETTINGS_H
+#define CLX_SETTINGS_H
+
+typedef struct {
+    volatile int aspect169;      /* 1 = Hor+ 16:9 */
+    volatile int fps60;          /* 1 = 60 Hz (applied at the next start) */
+    volatile int cam_free;       /* 1 = no swing back behind Conker */
+    volatile int cam_invert;     /* 1 = right stick's vertical axis flipped */
+    volatile int bubble_wide;    /* 1 = 40 x 6 subtitle box, 0 = the game's */
+    volatile int fps_osd;        /* FPS counter */
+    volatile int volume;         /* 0..100 */
+    volatile int scale_handheld; /* render scale, % (Switch handheld; PC: the scale) */
+    volatile int scale_docked;   /* render scale, % (Switch docked) */
+    volatile int aniso;          /* 1..16 (Vulkan) */
+    volatile int fxaa;           /* (Vulkan) */
+} ClxSettings;
+
+extern ClxSettings g_clx;
+
+/* clx_options.txt, then the CLX_* / RECOMP_* environment (clx_env.txt) over
+ * it, into g_clx; also sets the environment the boot code reads. */
+void clx_options_load(void);
+/* Writes the menu's keys back to clx_options.txt, keeping every other line. */
+int clx_options_save(void);
+const char *clx_options_path(void);
+
+/* The in-game menu (clx_menu.c): usb_gamepad_hook. */
+void clx_menu_hook(unsigned char *report, unsigned host_buttons);
+
+#endif

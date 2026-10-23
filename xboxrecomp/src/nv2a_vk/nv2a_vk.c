@@ -47,6 +47,7 @@
 #include "../nv2a_gl/gl_vsh.h"
 #include "../kernel/nv2a_backend.h"
 #include "../platform/frame_stats.h"
+#include "../platform/overlay.h"
 
 #if defined(__SWITCH__)
 #include <switch.h>
@@ -3126,12 +3127,12 @@ static int ready(void)
         if (!(k > 0.0)) k = 1.0;                    /* unset, 0 or garbage */
         s_scale = k < 0.5 ? 0.5 : k > 4.0 ? 4.0 : k;
         e = getenv("RECOMP_VK_SQUARE");
-        s_square_env = xbox_video_widescreen() && !(e && *e == '0');
+        s_square_env = !(e && *e == '0');      /* allowed; widescreen decides per flip */
         e = getenv("RECOMP_GL_SCALE_X");
         k = e ? strtod(e, NULL) : 0.0;
         if (k > 0.0)
             s_square_env = 0;
-        s_square = s_square_env && nv2a_vk_square;
+        s_square = s_square_env && xbox_video_widescreen() && nv2a_vk_square;
         if (k > 0.0)
             s_xratio = (k < 0.5 ? 0.5 : k > 4.0 * 4.0 / 3.0 ? 4.0 * 4.0 / 3.0 : k) / s_scale;
         s_scale_x = s_scale * s_xratio;
@@ -4782,13 +4783,14 @@ static const char s_pp_vs[] =
 static const char s_pp_fs[] =
     "#version 450\n"
     "layout(set = 0, binding = 0) uniform sampler2D src;\n"
+    "layout(set = 0, binding = 1) uniform sampler2D ovl;\n"
     "layout(push_constant) uniform P { vec4 rect; vec4 rcp; } pc;\n"
     "layout(location = 0) out vec4 o;\n"
     "float L(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }\n"
     "float Lat(vec2 uv) { return L(textureLod(src, uv, 0.0).rgb); }\n"
     "#define LO(x, y) L(textureLodOffset(src, uv, 0.0, ivec2(x, y)).rgb)\n"
     "const float Q[8] = float[](1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 4.0, 8.0);\n"
-    "void main() {\n"
+    "vec4 fx() {\n"
     "    vec2 uv = (gl_FragCoord.xy - pc.rect.xy) / pc.rect.zw;\n"
     "    vec2 r = pc.rcp.xy;\n"
     "    vec4 cM = textureLod(src, uv, 0.0);\n"
@@ -4796,7 +4798,7 @@ static const char s_pp_fs[] =
     "    float mx = max(lM, max(max(lD, lU), max(lL, lR)));\n"
     "    float mn = min(lM, min(min(lD, lU), min(lL, lR)));\n"
     "    float range = mx - mn;\n"
-    "    if (range < max(0.0312, mx * 0.125)) { o = vec4(cM.rgb, 1.0); return; }\n"
+    "    if (range < max(0.0312, mx * 0.125)) return vec4(cM.rgb, 1.0);\n"
     "    float lDL = LO(-1, 1), lUR = LO(1, -1), lUL = LO(-1, -1), lDR = LO(1, 1);\n"
     "    float lDU = lD + lU, lLR = lL + lR;\n"
     "    float lLc = lDL + lUL, lDc = lDL + lDR, lRc = lDR + lUR, lUc = lUR + lUL;\n"
@@ -4835,7 +4837,13 @@ static const char s_pp_fs[] =
     "    float s2 = (-2.0 * s1 + 3.0) * s1 * s1;\n"
     "    fin = max(fin, s2 * s2 * 0.75);\n"
     "    if (hor) uv.y += fin * step; else uv.x += fin * step;\n"
-    "    o = vec4(textureLod(src, uv, 0.0).rgb, 1.0);\n"
+    "    return vec4(textureLod(src, uv, 0.0).rgb, 1.0);\n"
+    "}\n"
+    "void main() {\n"
+    "    vec2 uv = (gl_FragCoord.xy - pc.rect.xy) / pc.rect.zw;\n"
+    "    vec4 c = pc.rcp.w > 0.5 ? fx() : vec4(textureLod(src, uv, 0.0).rgb, 1.0);\n"
+    "    if (pc.rcp.z > 0.5) { vec4 v = textureLod(ovl, uv, 0.0); c.rgb = mix(c.rgb, v.rgb, v.a); }\n"
+    "    o = c;\n"
     "}\n";
 
 static int fxaa_on(void)
@@ -4869,15 +4877,16 @@ static VkPipeline pp_pipe(VkFormat fmt)
         if (s_pp[i].pipe && s_pp[i].fmt == fmt)
             return s_pp[i].pipe;
     if (!s_pp_layout) {
-        VkDescriptorSetLayoutBinding b = { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
-                                           VK_SHADER_STAGE_FRAGMENT_BIT, NULL };
+        VkDescriptorSetLayoutBinding b[2] = {
+            { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL },
+            { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL } };
         VkDescriptorSetLayoutCreateInfo lci = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
         VkPushConstantRange pr = { VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32 };
         VkPipelineLayoutCreateInfo pli = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
         VkSamplerCreateInfo sci = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
         lci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-        lci.bindingCount = 1;
-        lci.pBindings = &b;
+        lci.bindingCount = 2;
+        lci.pBindings = b;
         if (vkCreateDescriptorSetLayout(s_dev, &lci, NULL, &s_pp_dsl) != VK_SUCCESS)
             return VK_NULL_HANDLE;
         pli.setLayoutCount = 1;
@@ -5025,12 +5034,14 @@ static void osd_fps(VkExtent2D ext)
     if (on < 0) {
         const char *e = getenv("RECOMP_FPS_OSD");
         on = e && *e == '1';
+        if (ovl_fps_osd < 0)
+            ovl_fps_osd = on;
         tag = getenv("RECOMP_OSD_TAG");
         if (tag && !digits_in(tag))
             tag = NULL;
         t0 = now;
     }
-    if (!on)
+    if (!ovl_fps_osd)
         return;
     frames++;
     if (now - t0 >= 1000000000ull) {
@@ -5056,6 +5067,63 @@ static void osd_fps(VkExtent2D ext)
 /* Surface s, FXAA'd and scaled into the rectangle (dx, dy, dw, dh) of dst
  * (cleared to black around it), left in layout `final`. Recorded outside
  * rendering; 0 = not recorded (use the blit). */
+/* The port's overlay (platform/overlay.h): its image, uploaded through the
+ * frame ring when it changed. Returns its view, or VK_NULL_HANDLE when hidden.
+ * Recorded outside rendering. */
+static VkImageView ovl_view(void)
+{
+    static VkImage img;
+    static VkImageView view;
+    static VkDeviceMemory mem;
+    static unsigned gen;
+    static uint8_t *px;
+    static int failed;
+    VkBufferImageCopy rg;
+    VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    VkDeviceSize at;
+    void *dst;
+    int st;
+
+    if (failed || (!px && !(px = (uint8_t *)malloc(OVL_W * OVL_H * 4))))
+        return VK_NULL_HANDLE;
+    st = ovl_take(&gen, px);
+    if (!st)
+        return VK_NULL_HANDLE;
+    if (!img) {
+        if (!make_image(OVL_W, OVL_H, VK_FORMAT_R8G8B8A8_UNORM,
+                        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                        VK_IMAGE_ASPECT_COLOR_BIT, &img, &view, &mem)) {
+            failed = 1;
+            return VK_NULL_HANDLE;
+        }
+        st = 2;
+    }
+    if (st == 2) {
+        at = ring_alloc(OVL_W * OVL_H * 4, 16, &dst);
+        if (!dst)
+            return VK_NULL_HANDLE;
+        memcpy(dst, px, OVL_W * OVL_H * 4);
+        memset(&rg, 0, sizeof rg);
+        rg.bufferOffset = at;
+        rg.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        rg.imageSubresource.layerCount = 1;
+        rg.imageExtent.width = OVL_W;
+        rg.imageExtent.height = OVL_H;
+        rg.imageExtent.depth = 1;
+        end_rendering();
+        mb.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(s_cb, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 1, &mb, 0, NULL, 0, NULL);
+        vkCmdCopyBufferToImage(s_cb, s_f->ring, img, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(s_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             0, 1, &mb, 0, NULL, 0, NULL);
+    }
+    return view;
+}
+
 static int present_fxaa(VkSurf *s, VkImage dst, VkImageView dview, VkFormat fmt, VkExtent2D ext,
                         int dx, int dy, int dw, int dh, VkImageLayout final,
                         VkPipelineStageFlags final_stage)
@@ -5066,13 +5134,16 @@ static int present_fxaa(VkSurf *s, VkImage dst, VkImageView dview, VkFormat fmt,
     VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
     VkViewport vp = { (float)dx, (float)dy, (float)dw, (float)dh, 0.0f, 1.0f };
     VkRect2D sc = { { dx, dy }, { (uint32_t)dw, (uint32_t)dh } };
-    VkDescriptorImageInfo ii;
-    VkWriteDescriptorSet wr = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    VkDescriptorImageInfo ii, oi;
+    VkWriteDescriptorSet wr[2] = { { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET },
+                                   { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET } };
+    VkImageView ov;
     float pc[8];
 
     if (!pipe || !dview)
         return 0;
     end_rendering();
+    ov = ovl_view();
     b.srcAccessMask = 0;
     b.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -5100,14 +5171,21 @@ static int present_fxaa(VkSurf *s, VkImage dst, VkImageView dview, VkFormat fmt,
     ii.sampler = s_pp_sampler;
     ii.imageView = s->view;
     ii.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-    wr.dstBinding = 0;
-    wr.descriptorCount = 1;
-    wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    wr.pImageInfo = &ii;
-    p_push_desc(s_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pp_layout, 0, 1, &wr);
+    oi = ii;
+    oi.imageView = ov ? ov : s_dummy_view;
+    wr[0].dstBinding = 0;
+    wr[0].descriptorCount = 1;
+    wr[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    wr[0].pImageInfo = &ii;
+    wr[1] = wr[0];
+    wr[1].dstBinding = 1;
+    wr[1].pImageInfo = &oi;
+    p_push_desc(s_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pp_layout, 0, 2, wr);
     s_desc_cb_gen = 0;                  /* s_layout's pushed set is disturbed */
     pc[0] = (float)dx; pc[1] = (float)dy; pc[2] = (float)dw; pc[3] = (float)dh;
-    pc[4] = 1.0f / (float)s->pw; pc[5] = 1.0f / (float)s->ph; pc[6] = pc[7] = 0.0f;
+    pc[4] = 1.0f / (float)s->pw; pc[5] = 1.0f / (float)s->ph;
+    pc[6] = ov ? 1.0f : 0.0f;           /* overlay */
+    pc[7] = nv2a_vk_fxaa ? 1.0f : 0.0f; /* FXAA, or a plain copy */
     vkCmdPushConstants(s_cb, s_pp_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, pc);
     vkCmdDraw(s_cb, 3, 1, 0, 0);
     if (final == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
@@ -5406,7 +5484,7 @@ static void vk_flip(void)
     {
         int pct = nv2a_vk_scale_pct;
         double k = pct < 50 ? 0.0 : pct > 400 ? 4.0 : pct / 100.0;
-        int sq = s_square_env && nv2a_vk_square;
+        int sq = s_square_env && xbox_video_widescreen() && nv2a_vk_square;
         if (!(k > 0.0))
             k = s_scale;
         if (k != s_scale || sq != s_square) {
@@ -5498,7 +5576,8 @@ static void vk_flip(void)
                 dw = (int)(lw * scale); dh = (int)(lh * scale);
                 dx = ((int)ww - dw) / 2; dy = ((int)wh - dh) / 2;
             }
-            if (dw > 0 && dh > 0 && fxaa_on()
+            (void)fxaa_on();                    /* RECOMP_VK_FXAA=0: the blit, no overlay */
+            if (dw > 0 && dh > 0 && s_fxaa
                 && present_fxaa(s, dst, s_sc_views[idx], s_sc_format, s_sc_extent, dx, dy, dw, dh,
                                 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                                 VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT))
