@@ -729,8 +729,13 @@ static GLuint tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t h,
         if (s3tc < 0) {
             const char *e = getenv("RECOMP_GL_DXT");
             s3tc = !(e && *e == '0');
+            e = getenv("RECOMP_TEX_DUMP");
+            if (e && *e)
+                s3tc = 0;                       /* decoded: nv2a_tex_decoded dumps it */
         }
-        if (s3tc) {
+        /* A port that replaces textures (nv2a_tex_hook, its icons) sees the
+         * small ones decoded, as on Vulkan. */
+        if (s3tc && !(nv2a_tex_hook && w <= 128 && h <= 128)) {
             GLenum fmt = color == 0x0C ? GL_COMPRESSED_RGBA_S3TC_DXT1_EXT
                        : color == 0x0E ? GL_COMPRESSED_RGBA_S3TC_DXT3_EXT
                                        : GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
