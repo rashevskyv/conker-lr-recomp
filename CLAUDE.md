@@ -11,8 +11,8 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-24; NROs FROM main 4936cf6: `0.47.4936cf-vk` for `clx-vulkan.nro` (sha1 f2f8631d) and `0.47.4936cf6` for `clx.nro` (2bd0a789); on the console, SHA-1 read back and matched; grey number under the FPS digits: 47). Tests the 0.62 slingshot and crash fixes:**
-> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.47.4936cf-vk in hbmenu and the grey 47.
+> **For the user, next console run (2026-10-24; NROs FROM main cc24152: `0.48.cc2415-vk` for `clx-vulkan.nro` (sha1 0e59effd) and `0.48.cc24152` for `clx.nro` (959fab77); on the console, SHA-1 read back and matched; grey number under the FPS digits: 48). Tests the slingshot (camera invert no longer flips the aim) and the 0.62 crash fixes:**
+> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.48.cc2415-vk in hbmenu and the grey 48.
 > 2. Load the same save as before and play to the slingshot spot after the intro. Take out the slingshot as the game's hint says, aim with the stick and fire at the target. Expected: the aim moves at the game's own speed (not doubled) and hits where it points.
 > 3. Cutscenes the game marks unskippable now play to the end (+, A or L does nothing there); the others still skip.
 > 4. Play on past that spot for about 10 minutes, then quit with - (Minus) -> EXIT GAME -> A, A.
