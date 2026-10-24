@@ -669,26 +669,33 @@ void sub_00045730(void)
  * set = all watched), never one the script marks unskippable (0x007655F7),
  * in scene 0x1D only cutscene 5, in scene 0x18 never cutscene 1 (the
  * opening's throne room), and in scene 0x21 only START after 5 s. The
- * wrapper lifts all of them for the call: every cutscene skips with L, START
- * or A, as the N64 port's "Skip Cutscenes: All".
- *   CLX_SKIP_CUTSCENES unset or =press: skip on a press (Switch default;
- *     unset is off elsewhere)
- *   CLX_SKIP_CUTSCENES=1: every cutscene ends as soon as it starts
+ * wrapper lifts the rest for the call: a cutscene skips with L, START or A.
+ * The unskippable mark stays unless asked (as the N64 mod's default): the
+ * script sets it for cutscenes that set up the game, and skipping one in the
+ * opening left a node with a garbage link (crash in 0x00355430, 0.62).
+ *   CLX_SKIP_CUTSCENES unset or =press: skip on a press, not the marked ones
+ *     (Switch default; unset is off elsewhere)
+ *   CLX_SKIP_CUTSCENES=all: skip on a press, the marked ones too
+ *   CLX_SKIP_CUTSCENES=1: every cutscene ends as soon as it starts (marked too)
  *   CLX_SKIP_CUTSCENES=0: the title's own rules */
 extern void sub_0004FF00_gen(void);
 
 void sub_0004FF00(void)
 {
     static int on = -1;                         /* 0 off, 1 on a press, 2 always */
+    static int lift;                            /* also the unskippable ones */
+    static uint32_t told = ~0u;
     uint32_t pad, l, scene;
     uint8_t seen, blocked;
 
     if (on < 0) {
         const char *e = getenv("CLX_SKIP_CUTSCENES");
         if (e && *e == '1')
-            on = 2;
+            on = 2, lift = 1;
         else if (e && *e == '0')
             on = 0;
+        else if (e && strcmp(e, "all") == 0)
+            on = 1, lift = 1;
         else if (e && strcmp(e, "press") == 0)
             on = 1;
         else
@@ -697,8 +704,9 @@ void sub_0004FF00(void)
 #else
             on = 0;
 #endif
-        fprintf(stderr, "[skip] cutscenes: %s\n", on == 2 ? "skipped at once (CLX_SKIP_CUTSCENES=1)"
-                : on ? "L, START or A skips" : "the title's own rules");
+        fprintf(stderr, "[skip] cutscenes: %s%s\n", on == 2 ? "skipped at once (CLX_SKIP_CUTSCENES=1)"
+                : on ? "L, START or A skips" : "the title's own rules",
+                on && !lift ? ", not the ones the script marks unskippable" : "");
     }
     if (!on) {
         sub_0004FF00_gen();
@@ -711,16 +719,23 @@ void sub_0004FF00(void)
     blocked = MEM8(0x007655F7u);
     /* The player's raw pressed bits (START 0x10, A 0x100, L 0x4000):
      * 0x0004D320 copies L to pad+0xA0 only while 0x008471A0 is clear. */
-    if (on == 2 || (MEM32(MEM32(MEM32(0x008470FCu) + 8) + 8) & 0x4110))
+    if (on == 2 || (MEM32(MEM32(MEM32(0x008470FCu) + 8) + 8) & 0x4110)) {
         MEM32(pad + 0xA0) = l | 0x4000;
+        if (blocked && !lift && told != (scene << 8 | MEM8(0x0076F0DCu + edi))) {
+            told = scene << 8 | MEM8(0x0076F0DCu + edi);
+            fprintf(stderr, "[skip] cutscene %u in scene 0x%X is marked unskippable: it plays on\n",
+                    MEM8(0x0076F0DCu + edi), scene);
+        }
+    }
     MEM8(0x007655E9u) = 1;
-    MEM8(0x007655F7u) = 0;
+    if (lift)
+        MEM8(0x007655F7u) = 0;
     if ((scene == 0x1D && !MEM8(0x008497F9u)) || scene == 0x21 || scene == 0x18)
         MEM32(0x007FA1F8u) = 0;
     sub_0004FF00_gen();
     if (eax)
-        fprintf(stderr, "[skip] cutscene %u (slot %u) in scene 0x%X skipped\n",
-                MEM8(0x0076F0DCu + edi), edi, scene);
+        fprintf(stderr, "[skip] cutscene %u (slot %u) in scene 0x%X skipped%s\n",
+                MEM8(0x0076F0DCu + edi), edi, scene, blocked ? " (marked unskippable)" : "");
     MEM32(0x007FA1F8u) = scene;
     MEM8(0x007655F7u) = blocked;
     MEM8(0x007655E9u) = seen;
@@ -928,7 +943,7 @@ void sub_002F99A0(void)
     int free_cam = g_clx.cam_free, invert_y = g_clx.cam_invert;   /* the menu changes them */
     uint32_t cam = ecx, cfg, inp = eax;
     int32_t ry = 0;
-    float saved = 0.0f, follow = 0.0f;
+    float saved = 0.0f, follow = 0.0f, kk;
 
     if (k < 0.0f) {
         const char *e = getenv("CLX_CAM_PITCH");
@@ -947,8 +962,20 @@ void sub_002F99A0(void)
         fprintf(stderr, "[cam] pitch speed x%g (CLX_CAM_PITCH), auto-follow %s (CLX_CAM_FREE)\n",
                 (double)k, free_cam ? "off" : "on");
     }
+    kk = k;
     cfg = cam ? MEM32(cam) : 0;
-    if (cfg < 0x00010000u || cfg >= 0x04000000u || (k == 1.0f && !free_cam && !invert_y)) {
+    /* Speed and free camera only for the player camera (0x0003CB17): the
+     * slingshot's aim (0x002BBB4F) and the vehicles share this function and
+     * keep the title's tuning (0.62: the slingshot aimed wrong). */
+    if (MEM32(esp) != 0x0003CB1Cu) {
+        free_cam = 0, kk = 1.0f;
+    } else {
+        static int seen;
+        if (!seen++)
+            fprintf(stderr, "[cam] player camera (0x0003CB17): pitch x%g, auto-follow %s\n",
+                    (double)k, free_cam ? "off" : "on");
+    }
+    if (cfg < 0x00010000u || cfg >= 0x04000000u || (kk == 1.0f && !free_cam && !invert_y)) {
         sub_002F99A0_gen();
         return;
     }
@@ -981,7 +1008,7 @@ void sub_002F99A0(void)
             if (hi > 0.0f && hi < 70.0f) MEMF(cfg + 0x1C) = hi + 10.0f;
         }
         saved = MEMF(cfg);
-        MEMF(cfg) = saved * k;
+        MEMF(cfg) = saved * kk;
         sub_002F99A0_gen();
         MEMF(cfg) = saved;
         if (free_cam) {
