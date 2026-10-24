@@ -1021,7 +1021,7 @@ void sub_002F99A0(void)
     }
     kk = k;
     cfg = cam ? MEM32(cam) : 0;
-    /* Speed and free camera only for the player camera (0x0003CB17): the
+    /* Speed, free camera and invert only for the player camera (0x0003CB17): the
      * slingshot's aim (0x002BBB4F) and the vehicles share this function and
      * keep the title's tuning (0.62: the slingshot aimed wrong). */
     {
@@ -1042,7 +1042,10 @@ void sub_002F99A0(void)
         other = ret == 0x0003CB1Cu ? 0 : ret;
     }
     if (MEM32(esp) != 0x0003CB1Cu) {
-        free_cam = 0, kk = 1.0f;
+        /* Invert too: the slingshot's aim has the game's own "Invert Aim"
+         * (pause Options). Flipping it here sent shots the other way
+         * (user report, 0.45 with camera_invert_y=1). */
+        free_cam = 0, kk = 1.0f, invert_y = 0;
     } else {
         static int seen;
         if (!seen++)
