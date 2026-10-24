@@ -787,7 +787,7 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
   checks it against `sample_texture`), used by the GL and Vulkan pack passes. Before/after:
   `E:\conker-data\dof_before_after.png`; Linux GL `field_trgl.png`, Vulkan `field_tr2.png`.
 - **2026-10-22 · Camera vertical axis:** off by default again (also with `camera=free`); `camera_invert_y=1`
-  (or `camera_invert=1`) in clx_options.txt flips it for every user of 0x002F99A0.
+  (or `camera_invert=1`) in clx_options.txt flips it for the player camera only (since 0.48; it had flipped the slingshot aim too, and shots went the other way).
 - **2026-10-22 · Eden folders are shared:** `E:\conker-data\release\eden-test\eden.exe` (another session) uses
   `E:\Switch\Eden\user\sdmc\switch\clx` too. Check for any eden.exe, not only ours, before staging files there.
 - **2026-10-22 · Whole picture blurred at context-pad dialogues (Vulkan; fixed in 0.100).** User screenshots
