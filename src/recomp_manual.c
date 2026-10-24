@@ -742,6 +742,63 @@ void sub_0004FF00(void)
     MEM32(pad + 0xA0) = l;
 }
 
+/* ── Diagnostics for 0.62's crash: a tree node with a garbage link ───────
+ *
+ * 0x00355430 (cdecl: node, value) reads [node+0x10] and then [that+0x100];
+ * its caller (0x00355C40..0x00355C9D) walks a tree with 0x00354610. On the
+ * console a link of 0x0B7D1D84 faulted (on the Xbox and Linux that address is
+ * a RAM mirror and reads garbage). The wrapper keeps the last 64 calls
+ * (caller, node, link) and, when a link is outside RAM, logs the node's
+ * words, the calls and the stack before the call goes on (and faults). */
+extern void sub_00355430_gen(void);
+
+static int guest_ram(uint32_t a)
+{
+    return (a >= 0x00010000u && a < 0x04000000u) || (a >= 0x80000000u && a < 0x84000000u);
+}
+
+void sub_00355430(void)
+{
+    static uint32_t ring[64][3];
+    static unsigned n, told;
+    uint32_t ret = MEM32(esp), node = MEM32(esp + 4), link = 0, i, k;
+
+    if (guest_ram(node) && guest_ram(node + 0x3C))
+        link = MEM32(node + 0x10);
+    ring[n & 63][0] = ret;
+    ring[n & 63][1] = node;
+    ring[n & 63][2] = link;
+    n++;
+    if ((!guest_ram(link) || !guest_ram(link + 0x100)) && told < 3) {
+        told++;
+        fprintf(stderr, "[node] 0x00355430 from 0x%08X: node 0x%08X link 0x%08X (not RAM), call %u\n",
+                ret, node, link, n);
+        if (guest_ram(node - 0x20) && guest_ram(node + 0x40)) {
+            for (i = 0; i < 24; i += 8) {
+                fprintf(stderr, "[node]   0x%08X:", node - 0x20 + i * 4);
+                for (k = 0; k < 8; k++)
+                    fprintf(stderr, " %08X", MEM32(node - 0x20 + (i + k) * 4));
+                fprintf(stderr, "\n");
+            }
+        }
+        fprintf(stderr, "[node]   last calls (caller node link), oldest first:\n");
+        for (i = n > 64 ? n - 64 : 0; i < n; i++)
+            fprintf(stderr, "[node]     %08X %08X %08X\n", ring[i & 63][0], ring[i & 63][1],
+                    ring[i & 63][2]);
+        fprintf(stderr, "[node]   stack (code addresses from esp):");
+        for (i = 0, k = 0; i < 256 && k < 24; i++) {
+            uint32_t w = MEM32(esp + i * 4);
+            if (w >= 0x00011000u && w < 0x0048D000u) {
+                fprintf(stderr, " %08X", w);
+                k++;
+            }
+        }
+        fprintf(stderr, "\n");
+        fflush(stderr);
+    }
+    sub_00355430_gen();
+}
+
 /* ── Debug probe: failed async reads (CLX_IO_PROBE=1) ─────────
  *
  * 0x002AA990 (stdcall, 1 arg) walks the title's list of pending reads:
@@ -967,6 +1024,23 @@ void sub_002F99A0(void)
     /* Speed and free camera only for the player camera (0x0003CB17): the
      * slingshot's aim (0x002BBB4F) and the vehicles share this function and
      * keep the title's tuning (0.62: the slingshot aimed wrong). */
+    {
+        /* Which camera user runs: a line when another one (the slingshot's
+         * aim returns to 0x002BBB54, vehicles elsewhere) takes over and when
+         * the player camera comes back; 400 lines at most. */
+        static uint32_t other;
+        static int lines;
+        uint32_t ret = MEM32(esp);
+        if (ret != 0x0003CB1Cu && ret != other && lines < 400) {
+            lines++;
+            fprintf(stderr, "[cam] camera user 0x%08X%s starts\n", ret - 5,
+                    ret == 0x002BBB54u ? " (aim)" : "");
+        } else if (ret == 0x0003CB1Cu && other && lines < 400) {
+            lines++;
+            fprintf(stderr, "[cam] player camera again (after 0x%08X)\n", other - 5);
+        }
+        other = ret == 0x0003CB1Cu ? 0 : ret;
+    }
     if (MEM32(esp) != 0x0003CB1Cu) {
         free_cam = 0, kk = 1.0f;
     } else {
