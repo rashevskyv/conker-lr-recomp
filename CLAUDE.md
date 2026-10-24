@@ -11,11 +11,12 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-23; NROs FROM main d8ca791: `0.45.d8ca79-vk` for `clx-vulkan.nro` (sha1 2b3570fc) and `0.45.d8ca791` for `clx.nro` (ca1324ec); on the console since 19:56, SHA-1 read back and matched; grey number under the FPS digits: 45):**
-> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.45.d8ca79-vk in hbmenu and the grey 45.
-> 2. Game 1 -> Play; in the field press + (START): the pause board shows Switch buttons (B Quit?, A Resume, X Options).
-> 3. Press - (Minus): SETTINGS. The last line is EXIT GAME: A, then A again ("PRESS A AGAIN") saves and quits to hbmenu.
-> 4. Walk the field ~2 min, then quit with EXIT GAME; say "runs done".
+> **For the user, next console run (2026-10-24; NROs FROM main 4936cf6: `0.47.4936cf-vk` for `clx-vulkan.nro` (sha1 f2f8631d) and `0.47.4936cf6` for `clx.nro` (2bd0a789); on the console, SHA-1 read back and matched; grey number under the FPS digits: 47). Tests the 0.62 slingshot and crash fixes:**
+> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.47.4936cf-vk in hbmenu and the grey 47.
+> 2. Load the same save as before and play to the slingshot spot after the intro. Take out the slingshot as the game's hint says, aim with the stick and fire at the target. Expected: the aim moves at the game's own speed (not doubled) and hits where it points.
+> 3. Cutscenes the game marks unskippable now play to the end (+, A or L does nothing there); the others still skip.
+> 4. Play on past that spot for about 10 minutes, then quit with - (Minus) -> EXIT GAME -> A, A.
+> 5. Send back: `sdmc:/switch/clx/clx_log_vk.txt`; if it crashed, also the folder `sdmc:/switch/clx/game/UDATA/4d530051/` and what you were doing.
 
 - Base: a copy of `antoxa2584x/flatout2-sw` @ 375edee (newest toolkit and game
   layer). FO2's own notes: `docs/donor/flatout2-CLAUDE.md`, `docs/donor/flatout2-README.md`.
