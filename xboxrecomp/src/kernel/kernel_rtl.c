@@ -527,12 +527,26 @@ void xbox_cs_dump(void)
                     (unsigned long long)(now - g_cs_waiters[k].since));
 }
 
+/* Guest locks taken while the thread is at DISPATCH or above: not done on the
+ * console (it cannot wait there), and the symptom of a guest that was shown
+ * IRQL 0 (see irql_mirror in kernel_hal.c). Counted and the first few named. */
+static volatile LONG g_cs_enters_raised;
+LONG xbox_cs_enters_raised(void) { return g_cs_enters_raised; }
+
 VOID __stdcall xbox_RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
 {
     CRITICAL_SECTION* cs = xbox_cs_shadow(CriticalSection);
+    extern KIRQL xbox_CurrentIrql(void);
     if (!cs)
         return;
     InterlockedIncrement(&g_cs_enters);
+    if (xbox_CurrentIrql() >= DISPATCH_LEVEL && InterlockedIncrement(&g_cs_enters_raised) <= 6) {
+        fprintf(stderr, "  [CS] guest lock 0x%08X taken at IRQL %d, thread %lu\n",
+                (uint32_t)((uintptr_t)CriticalSection - (uintptr_t)g_xbox_mem_offset),
+                (int)xbox_CurrentIrql(), (unsigned long)GetCurrentThreadId());
+        xbox_guest_backtrace(6);
+        fflush(stderr);
+    }
     crt_lock_trace("take", CriticalSection);
     if (TryEnterCriticalSection(cs)) {
         xbox_cs_note_owner(cs);
