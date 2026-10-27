@@ -11,12 +11,13 @@ Burnout 3 ports.
 
 ## State (2026-10-16, updated)
 
-> **For the user, next console run (2026-10-24; NROs FROM main cc24152: `0.48.cc2415-vk` for `clx-vulkan.nro` (sha1 0e59effd) and `0.48.cc24152` for `clx.nro` (959fab77); on the console, SHA-1 read back and matched; grey number under the FPS digits: 48). Tests the slingshot (camera invert no longer flips the aim) and the 0.62 crash fixes:**
-> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.48.cc2415-vk in hbmenu and the grey 48.
-> 2. Load the same save as before and play to the slingshot spot after the intro. Take out the slingshot as the game's hint says, aim with the stick and fire at the target. Expected: the aim moves at the game's own speed (not doubled) and hits where it points.
-> 3. Cutscenes the game marks unskippable now play to the end (+, A or L does nothing there); the others still skip.
-> 4. Play on past that spot for about 10 minutes, then quit with - (Minus) -> EXIT GAME -> A, A.
-> 5. Send back: `sdmc:/switch/clx/clx_log_vk.txt`; if it crashed, also the folder `sdmc:/switch/clx/game/UDATA/4d530051/` and what you were doing.
+> **For the user, next console run (2026-10-27; NROs FROM main e141789: `0.51.e14178-vk` for `clx-vulkan.nro` (sha1 4ae1c054) and `0.51.e141789` for `clx.nro` (c6cbb12c); on the console, SHA-1 read back; grey number under the FPS digits: 51). Tests the freeze fix (the guest now sees its IRQL), the skip confirmation and the new hang report:**
+> 1. Launch `clx-vulkan.nro` (hold R on a game). Check 0.51.e14178-vk in hbmenu and the grey 51.
+> 2. Same save, same settings as in your report (FXAA on). Play 10-15 minutes through the Queen Bee bridge and the worm hill.
+> 3. A, + or L on a cutscene shows "SKIP THIS CUTSCENE? PRESS AGAIN"; the next press within 3 s skips. The boot movie asks the same.
+> 4. Slingshot and baseball bat: try them once with the menu set to Aspect 4:3 and Frame rate 30 (frame rate applies after a restart). If the problem is gone at 4:3/30, it comes from 16:9 or 60 fps.
+> 5. If the game freezes: wait 10 seconds (it writes a report after 3-6 s), close it with HOME, start it again. Then send `sdmc:/switch/clx/clx_log_vk.prev.txt` (the frozen run) and `clx_log_vk.txt`. After a crash also the newest file in `sdmc:/atmosphere/crash_reports/`, and the folder `sdmc:/switch/clx/game/UDATA/4d530051/`.
+> 6. If sound or anything else got worse, add the line `RECOMP_IRQL_MIRROR=0` to `sdmc:/switch/clx/clx_env.txt` (undoes only the freeze fix) and say so.
 
 - Base: a copy of `antoxa2584x/flatout2-sw` @ 375edee (newest toolkit and game
   layer). FO2's own notes: `docs/donor/flatout2-CLAUDE.md`, `docs/donor/flatout2-README.md`.
@@ -713,6 +714,47 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-10-27 · Console freeze after 4-5 min: the guest never saw its IRQL (fix in 0.51 (main e141789), not yet seen on the console).**
+  User report (0.48, 16:9, fps 60, FXAA on): "crash at the Queen Bee bridge, FXAA off bypasses it, then a crash on the
+  worm hill; the game froze". The console log (`E:\conker-data\hub-logs\r1027\clx_log_vk.txt`; the boot overwrote the
+  bridge-crash log, so only the last run existed) ends in a freeze, not a crash: 280.2 s a cutscene skipped (scene 0x6),
+  280.8 s autosave, 281.9 s and 284.6 s `[CS] thread 1007 waiting on guest lock 0x004E1674 (held by thread 0)`, holder
+  thread 1006 "took it at guest 0x004C38D8 (depth 1)", the waiter's stack XACT (0x54E4B2, 0x55172F) -> DSOUND (0x4C4CBD),
+  286.6 s `[OHCI0] guest IRQL never dropped (depth 2)`, `[PB] NOP(1165) trap still pending after 2 s`, frames to 0 by 303 s.
+  Profile (`prof_vk.bin`, `E:\conker-data\hub-logs\r1027\profhang.py` = samples of one time window per slot, ELF
+  `/root/clx/elf/clx-main-1-0e59effd.elf`): after 284.7 s no thread is busy; the main thread (slot 0) sits in
+  `EnterCriticalSection` (host mutex, outside the guest lock: kernel calls release it). No new Conker crash report on the
+  console (the two fresh Atmosphère ones are `cvhd`).
+  Cause (found by reading the lifted code, reproduced in kind on Linux): DirectSound's lock helper 0x004C38BE is
+  `if (fs:[0x24] != 0) return 0; EnterCriticalSection(0x4E1674); return 1` and its raise helper 0x004C36B0 raises "if
+  fs:[0x24] < 2". fs:[0x24] is KPCR.Irql; the XDK libraries read it inline (12 sites: XAPI 0x42C2AC/0x42C2D4/0x42DFDA, CRT
+  0x479B32/0x479C7D, DSOUND 0x4C36B0/0x4C38BE/0x4C8FB0, XACT 0x54AFA0/0x54B17B/0x54DD93/0x554BAA). The runtime kept IRQL
+  only in a host thread-local (kernel_hal.c) and never wrote the guest byte, so every guest thread read 0: DirectSound and
+  XACT took their locks at DISPATCH and in DPCs, where the console skips them. The dispatch lock (a raised thread holds it
+  until it lowers) then gives an ABBA: a raised thread waits for the DSOUND lock while its owner waits to raise ("depth 2"
+  = one holder of the dispatch lock plus one thread counted by `irql_track` before it blocks in `irql_transition`).
+  Linux, field, mirror off: the main thread takes XACT's lock 0x00555758 at IRQL 2 (6+ events in 100 s).
+  Fix: `irql_mirror()` in kernel_hal.c writes the new level to the calling thread's TIB +0x24 after each
+  KfRaiseIrql / KfLowerIrql / KeRaiseIrqlToDpcLevel; new worker TIBs start at 0. `RECOMP_IRQL_MIRROR=0` reverts. With it on,
+  no guest lock is taken at IRQL 2 and the user's save plays in the Queen Bee area (Linux).
+  Also added: the stall dump now covers every thread that runs guest code (`[threads]`: name, last kernel call, guest lock
+  held, code addresses on its guest stack; `[locks]`: held and awaited guest locks), fires at 3 s of a lock wait or 6 s
+  without frames (was 20 s), and the boot keeps the last run's log as `clx_log_vk.prev.txt`.
+  Threads on the console: tid 1005 USB (OHCI ISR), 1007 main, 1008 timer/DPC; the holder 1006 is one of the guest-running
+  threads (the next dump names it). Conker creates no guest threads itself (one PsCreateSystemThreadEx: the main thread).
+  Pitfalls: Git Bash and heredocs turn `\n` in C strings into real newlines (use the Write/Edit tool); WSL stopped
+  answering at load 37 / 0 GB free when other sessions built too (`-j4` here); a `kill -9` of a Linux run during the Z:
+  cache copy poisons the next boot there as on the console (move `~/.local/share/xboxrecomp/Cache` aside).
+- **2026-10-27 · Skip asks first.** A, START or L on a cutscene shows "SKIP THIS CUTSCENE? PRESS AGAIN" (3 s) and the
+  second press skips; movies (XMV, A or START in the title) the same ("SKIP THIS MOVIE?"): `xbox_movie_state()`
+  (kernel_file.c) = the last *.xmv opened and its reads, a movie plays while it was read in the last 6 s (Conker never closes
+  its boot movie). `clx_prompt()` is the overlay line. Cutscenes marked unskippable by the script play on. Checked on
+  Linux (frames `E:\conker-data\skipconf*.png`, `movieconf2.png`).
+- **2026-10-27 · Slingshot, bat run, bridge: not reproduced (open).** The aim camera is the caller 0x002FBC0B of 0x002F99A0
+  (input block in ebx), not 0x002BBB4F; the 0.48 wrapper leaves it alone (user log: aim sessions at 133 s and 178 s). The
+  remaining port-made suspects for "shots go sideways" are Hor+ 16:9 and fps=60 (uneven 1-2 vblank steps, 28-46 fps in the
+  log); the discriminating test is the same save at `aspect=4:3`, `fps=30`. The user's save slot 1950 (Queen Bee area,
+  16:36 play time) is in `E:\conker-data\hub-logs\r1027\save` and loads on Linux (scratch `loadsave.sh`: Game 1, A, A, A).
 - **2026-10-23 · Menu: CONTROLLER, remaps, RESET CONTROLS, EXIT GAME; PC window close (main 0b85438 + d8ca791, 0.45).**
   Esc is the only PC menu key. The window close button / Alt+F4 call `recomp_host_quit` (overlay.c: saves the
   settings if the menu is open, `fflush(NULL)`, `_exit(0)`; Switch `exit(0)` -> `switch_exit_now`). SDL joystick and
