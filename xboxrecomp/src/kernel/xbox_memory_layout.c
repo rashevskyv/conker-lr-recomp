@@ -1315,8 +1315,11 @@ static void pvideo_tick(volatile uint32_t *regs)
     }
 }
 
+void xbox_thread_name(const char *name);     /* kernel_bridge.c: the stall dump */
+
 static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 {
+    xbox_thread_name("GPU executor");
     extern void xbox_nx_pin_executor(void);   /* win32_compat.c: core 1 (Switch) */
     volatile uint32_t *regs = (volatile uint32_t *)param;
     xbox_nx_pin_executor();
@@ -2156,6 +2159,10 @@ static void watchdog_dump(const char *why)
         if (a < XBOX_STACK_BASE || a >= XBOX_STACK_TOP) break;
         fprintf(stderr, "    GS %08X %08X\n", a,
                 *(const uint32_t *)(mem + a));
+    }
+    {
+        void xbox_threads_dump(void);          /* kernel_bridge.c */
+        xbox_threads_dump();
     }
     fflush(stderr);
 }
