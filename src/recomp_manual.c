@@ -685,6 +685,10 @@ void sub_0004FF00(void)
     static int on = -1;                         /* 0 off, 1 on a press, 2 always */
     static int lift;                            /* also the unskippable ones */
     static uint32_t told = ~0u;
+    static unsigned armed_at;
+    static int armed;
+    unsigned t;
+    int go;
     uint32_t pad, l, scene;
     uint8_t seen, blocked;
 
@@ -719,14 +723,33 @@ void sub_0004FF00(void)
     blocked = MEM8(0x007655F7u);
     /* The player's raw pressed bits (START 0x10, A 0x100, L 0x4000):
      * 0x0004D320 copies L to pad+0xA0 only while 0x008471A0 is clear. */
-    if (on == 2 || (MEM32(MEM32(MEM32(0x008470FCu) + 8) + 8) & 0x4110)) {
-        MEM32(pad + 0xA0) = l | 0x4000;
-        if (blocked && !lift && told != (scene << 8 | MEM8(0x0076F0DCu + edi))) {
-            told = scene << 8 | MEM8(0x0076F0DCu + edi);
-            fprintf(stderr, "[skip] cutscene %u in scene 0x%X is marked unskippable: it plays on\n",
+    /* A press asks first ("SKIP THIS CUTSCENE? PRESS AGAIN", 3 s); the
+     * next press within that time skips (a stray A no longer ends one). */
+    go = on == 2;
+    if (on == 1 && (MEM32(MEM32(MEM32(0x008470FCu) + 8) + 8) & 0x4110)) {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        t = (unsigned)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+        if (blocked && !lift) {
+            if (told != (scene << 8 | MEM8(0x0076F0DCu + edi))) {
+                told = scene << 8 | MEM8(0x0076F0DCu + edi);
+                fprintf(stderr, "[skip] cutscene %u in scene 0x%X is marked unskippable: it plays on\n",
+                        MEM8(0x0076F0DCu + edi), scene);
+            }
+        } else if (armed && (int)(t - armed_at) < 3000) {
+            go = 1;
+            armed = 0;
+            clx_prompt(NULL, 0);
+        } else {
+            armed = 1;
+            armed_at = t;
+            clx_prompt("SKIP THIS CUTSCENE?  PRESS AGAIN", 3000);
+            fprintf(stderr, "[skip] cutscene %u in scene 0x%X: asked (press again to skip)\n",
                     MEM8(0x0076F0DCu + edi), scene);
         }
     }
+    if (go)
+        MEM32(pad + 0xA0) = l | 0x4000;
     MEM8(0x007655E9u) = 1;
     if (lift)
         MEM8(0x007655F7u) = 0;

@@ -32,6 +32,16 @@ closes it. Closing saves `clx_options.txt`.
 The list scrolls (about 11 lines at once). On a PC the window's close button
 and Alt+F4 also quit (the settings are saved if the menu is open).
 
+## Skipping movies and cutscenes
+
+A, START (+) or L skips a cutscene, also one seen for the first time; the
+first press only shows "SKIP THIS CUTSCENE? PRESS AGAIN", and a second press
+within 3 seconds skips it. Cutscenes the game marks unskippable play to the
+end. The boot movie and other movies work the same way with A or START
+("SKIP THIS MOVIE? PRESS AGAIN"). `CLX_SKIP_CUTSCENES` in `clx_env.txt`:
+`press` (default), `all` (also the unskippable ones), `1` (every cutscene
+ends at once), `0` (the game's own rules).
+
 ## clx_options.txt
 
 On the Switch: `sdmc:/switch/clx/clx_options.txt`. On a PC: `clx_options.txt` in
