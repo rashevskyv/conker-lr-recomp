@@ -32,6 +32,8 @@
 #include "recomp_funcs.h"
 #include "platform/frame_stats.h"
 #include "clx_settings.h"
+#include "clx_mouse.h"
+
 
 /* ── ICALL trace ring buffer ───────────────────────────────── */
 
@@ -1015,15 +1017,52 @@ void recomp_unimpl(const char *text, uint32_t va)
  * (about the yaw speed), 1 = the title's own. Found: memory snapshots while
  * the right stick was held (pitch at camera+0x8C ran to the -45 limit),
  * a gdb write watchpoint on it, then the disassembly. */
+/* The camera's right-stick response curve (0x002F9E50 reads this table at
+ * 0x00747798: six (input, output) pairs). Its first segment is a deadzone:
+ * input below 0.4 gives 0, so a small mouse pulse did nothing. While the
+ * mouse is captured, replace it with a straight line; restore the game's
+ * table when the mouse is released, so a real pad keeps its own feel. */
+void clx_camera_curve_mouse(int on)
+{
+    static float original[6][2];
+    static int saved;
+    static const float linear[6][2] = {
+        { 0.0f, 0.0f }, { 0.2f, 0.2f }, { 0.4f, 0.4f },
+        { 0.6f, 0.6f }, { 0.8f, 0.8f }, { 1.0f, 1.0f },
+    };
+    int i;
+    if (on) {
+        if (!saved) {
+            for (i = 0; i < 6; i++) {
+                original[i][0] = MEMF(0x00747798u + (unsigned)i * 8);
+                original[i][1] = MEMF(0x0074779Cu + (unsigned)i * 8);
+            }
+            saved = 1;
+        }
+        for (i = 0; i < 6; i++) {
+            MEMF(0x00747798u + (unsigned)i * 8) = linear[i][0];
+            MEMF(0x0074779Cu + (unsigned)i * 8) = linear[i][1];
+        }
+    } else if (saved) {
+        for (i = 0; i < 6; i++) {
+            MEMF(0x00747798u + (unsigned)i * 8) = original[i][0];
+            MEMF(0x0074779Cu + (unsigned)i * 8) = original[i][1];
+        }
+        saved = 0;
+    }
+}
+
 extern void sub_002F99A0_gen(void);
 
 void sub_002F99A0(void)
 {
     static float k = -1.0f;
     int free_cam = g_clx.cam_free, invert_y = g_clx.cam_invert;   /* the menu changes them */
-    uint32_t cam = ecx, cfg, inp = eax;
+    uint32_t cam = ecx, cfg, inp = eax, ret = MEM32(esp);
     int32_t ry = 0;
     float saved = 0.0f, follow = 0.0f, kk;
+    float mouse_yaw = 0.0f, mouse_pitch = 0.0f;
+    int mouse_on = 0;
 
     if (k < 0.0f) {
         const char *e = getenv("CLX_CAM_PITCH");
@@ -1053,27 +1092,48 @@ void sub_002F99A0(void)
          * the player camera comes back; 400 lines at most. */
         static uint32_t other;
         static int lines;
-        uint32_t ret = MEM32(esp);
         if (ret != 0x0003CB1Cu && ret != other && lines < 400) {
             lines++;
             fprintf(stderr, "[cam] camera user 0x%08X%s starts\n", ret - 5,
-                    ret == 0x002BBB54u ? " (aim)" : "");
+                    ret == 0x002BBB54u ? " (aim)" :
+                    ret == 0x002FBC10u ? " (pan)" : "");
         } else if (ret == 0x0003CB1Cu && other && lines < 400) {
             lines++;
             fprintf(stderr, "[cam] player camera again (after 0x%08X)\n", other - 5);
         }
         other = ret == 0x0003CB1Cu ? 0 : ret;
     }
-    if (MEM32(esp) != 0x0003CB1Cu) {
+    if (ret != 0x0003CB1Cu && ret != 0x002FBC10u) {
         /* Invert too: the slingshot's aim has the game's own "Invert Aim"
          * (pause Options). Flipping it here sent shots the other way
-         * (user report, 0.45 with camera_invert_y=1). */
+         * (user report, 0.45 with camera_invert_y=1). Vehicles keep the
+         * title's tuning as well. */
         free_cam = 0, kk = 1.0f, invert_y = 0;
+        clx_mouse_set_mode(0);
     } else {
-        static int seen;
-        if (!seen++)
-            fprintf(stderr, "[cam] player camera (0x0003CB17): pitch x%g, auto-follow %s\n",
-                    (double)k, free_cam ? "off" : "on");
+        int pan = ret == 0x002FBC10u;   /* frying pan / first-person aim */
+        clx_mouse_set_mode(pan ? 2 : 1);
+        if (!pan) {
+            static int seen;
+            if (!seen++)
+                fprintf(stderr, "[cam] player camera (0x0003CB17): pitch x%g, auto-follow %s\n",
+                        (double)k, free_cam ? "off" : "on");
+        } else {
+            /* The pan's aim camera keeps the title's tuning; only the mouse
+             * stick is fed into it. */
+            free_cam = 0, kk = 1.0f, invert_y = 0;
+        }
+        /* clx_mouse.c adds the mouse deflection to the pad report itself, so
+         * every camera/aim user sees it exactly like the right stick. This
+         * wrapper only tracks that the mouse is driving the camera (for the
+         * free camera and the capture timeout). */
+        if (cam >= 0x10000u && cam < 0x03FFF000u &&
+            cfg >= 0x10000u && cfg < 0x03FFF000u &&
+            (pan || !MEM32(cam + 0x80))) {
+            mouse_on = clx_mouse_take(cam, &mouse_yaw, &mouse_pitch);
+            if (mouse_on && !pan)
+                free_cam = 1;                /* no swing-back while the mouse drives it */
+        }
     }
     if (cfg < 0x00010000u || cfg >= 0x04000000u || (kk == 1.0f && !free_cam && !invert_y)) {
         sub_002F99A0_gen();

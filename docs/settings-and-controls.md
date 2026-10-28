@@ -49,6 +49,8 @@ the working directory, or the path in `CLX_OPTIONS`. One `key=value` per line;
 the keys are listed in `src/clx_options.c`. Lines the menu does not own are
 kept when it saves. A variable set in `clx_env.txt` (for example `CLX_ASPECT`)
 wins over the file at start, except `fps_counter` and `volume`.
+PC only: `fullscreen=borderless|window` (Alt+Enter or F11 toggles) and `mouse=0|1`
+(native mouse camera, default on; F8 releases/captures it).
 
 ## Button icons
 
@@ -96,4 +98,33 @@ half: `+` or `-` and the axis name). Controls: `up down left right start
 lthumb rthumb a b x y black white lt rt`; Back stays the menu button. The
 menu's Remap lines write these lines; Reset controls removes them.
 
-Not yet: mouse look, a window-size setting.
+### PC mouse camera and fullscreen
+
+The PC build reads relative mouse motion and feeds it through the game's own
+right-stick input, so the camera follows the mouse with the game's normal
+camera logic. It uses the free camera, so the view stays where you point it.
+
+| Input | Action |
+|---|---|
+| Mouse | camera |
+| F8 | release / capture the mouse |
+| Esc | settings menu (the mouse is released while it is open) |
+| Alt+Enter, F11 | borderless fullscreen on / off |
+
+The mouse is captured only while the game has focus and the in-game camera is
+active, so the title screen and menus use a normal pointer.
+
+Settings live in `clx_mouse_options.txt` next to the executable:
+
+| Key | Meaning |
+|---|---|
+| `sensitivity` | degrees of rotation per mouse pixel (default 0.06) |
+| `sensitivity_y` | the same vertically (0 or absent: use `sensitivity`) |
+| `invert_x` | `1` reverses left/right |
+| `invert_y` | `1` = mouse up looks up (the shipped default); `0` = inverted |
+
+Start the Windows build with `clx.bat` (`clx.sh` on Linux). Mouse and borderless
+fullscreen are enabled from `clx_options.txt` with `mouse=1` and
+`fullscreen=borderless`; both are in the shipped PC options file.
+
+Not available yet: key rebinding inside the menu, a window-size setting.
