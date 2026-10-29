@@ -714,6 +714,7 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-10-29 · PC mouse camera + borderless fullscreen merged (blackn0x, PRs #3 and #5 of `conker-lr-recomp`, remote `recomp`).** Cherry-picked dc55bfe, 884cb37 (authorship kept; PC-only scripts `pc/clx.ps1`, `build_from_xbe.sh` left out, they do not exist here). `clx_mouse.c` adds the mouse to pad 1's report (`usb_gamepad_mouse_hook`), main.c sets it under `!_WIN32 || CLX_PC_GL`; `sub_002F99A0` is now the PR's version (caller 0x002FBC10 = weapon aim camera, mouse mode 2). Compiled: Linux objects (WSL) and the Switch `clx_mouse.c` syntax check; not run. Open (issues #2, #4, same on Windows/Linux/Switch 0.62): crash in 0x00355430 (return 0x00355C91, garbage tree link) at the first worm; the user's 0.62 logs predate the `[node]` probe, so a newer build must reproduce it. Issues #1, #4 slingshot: see the 0.48 camera-invert fix; retest at 4:3/30.
 - **2026-10-27 · Console freeze after 4-5 min: the guest never saw its IRQL (fix in 0.51 (main e141789), not yet seen on the console).**
   User report (0.48, 16:9, fps 60, FXAA on): "crash at the Queen Bee bridge, FXAA off bypasses it, then a crash on the
   worm hill; the game froze". The console log (`E:\conker-data\hub-logs\r1027\clx_log_vk.txt`; the boot overwrote the
