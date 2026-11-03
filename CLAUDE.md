@@ -714,6 +714,34 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-11-03 · Issue #17 (gbatemp, v0.55.0) worked through on branch `gbatemp17` (worktree `.claude/worktrees/audio-footsteps`, base `recomp/main` 10dbf49; commits 4df954f, 634d4e6; not pushed).**
+  Comment posted and item 8 ticked in the issue. Test NROs in `out/`: `clx-vulkan-0.56.1-g17.nro` (sha1 018655d7, ELF
+  `/root/clx/elf/clx-vulkan-018655d7.elf`), `clx-0.56.1-g17.nro` (sha1 7b49d053, ELF `/root/clx/elf/clx-7b49d053.elf`);
+  builds `/root/clx/build-g17-{vk,gl}` from the source copy `/root/clx/g17-src` and gen `/root/clx/gen-056`. Not on the console yet.
+  - **8 pause-menu icons (fixed):** `clx_buttons.c` drew the glyphs by position (Xbox A -> Switch B) while the Switch buttons act by
+    name, so the board said B for the button that is A. Glyphs now follow the name (`RECOMP_PAD_LAYOUT=position` keeps the old
+    mapping). Eden GL 0.56.1-g17: the pause board shows "(A) Quit? (B) Resume (Y) Options" with Switch glyphs; log `[buttons] ... (by name)`.
+    Frames `E:\conker-data\gbatemp17\eden_pause_frames.png`.
+  - **2 motion aim (option added, not played):** the port reads no gyro; the reporter's motion aim is a mapper on the console. New
+    `aim_speed` 25-400 % (menu AIM SPEED 50-300 %, `CLX_AIM_SPEED`) scales the aim camera (`sub_002F99A0` wrapper, pitch and yaw
+    settings for the call) for every stick-driven user. The menu line renders in Eden (`eden_win_2220.png`); no run aimed a weapon
+    with a value other than 100.
+  - **4/5 transition freezes, frame drops (two changes):** `nv2a_vk.c` wrote `vkpipecache.bin` (2.5-4.5 MB) from the recording
+    thread every 20 s (0.5 s stalls in the reporter's log); now a copy is written on its own thread. The `[hitch]` line itemises
+    `vkCreateGraphicsPipelines` count and ms. The reporter's run compiled 334 programs: the release zip ships no shader cache. Next
+    release: warm `vk*.bin` from the console. Reporter runs the CPU at 1224 MHz; asked to try `NFSU2_CPU_MHZ=1785`.
+  - **6 depth of field (the game's own):** the reporter's "mosaic" at 4x zoom is bilinear magnification of the game's 128x128 blur
+    (10x at 1280x720). Our lavapipe frame at the same settings matches (`6_crop_ul.png`, `dof169b_crop_ul.png`). Left as is.
+  - **3 shadow flicker (not reproduced):** the videos (`3.mp4` furnace, `3.1.mp4` title candle) at 30 fps show only small
+    changes per frame (`jumpmap.py`: median of pixels jumping >40 = 0.16 % after the camera settles; `imps_jumpmap.png`,
+    `candle_jumpmap.png`). Our title run (lavapipe, 4:3 and 16:9) has a stable candle shadow. `pass_barrier`/`self_snapshot`
+    reviewed, no hole found; lavapipe cannot show an NVK ordering race. Reporter asked for `RECOMP_VK_SYNC=0`.
+    Follow-up (not in #17): the lavapipe title render shows no candle flame; the console shows it.
+  - **1 camera jitter, 7 ball shadow:** no data to act on; reporter asked for `aspect=4:3` and an Xbox/xemu video.
+  Pitfalls: `pgrep -f "ninja -C /root/clx/build-g17"` matched the waiting shell itself (two waiters never ended); `wsl -- bash -c
+  '... $n ...'` and `/root/...` paths get mangled by Git Bash (`for` loops ran with `$n` empty) -> always `wsl -u root -- bash -s <
+  script.sh`; Eden window dumps `fNNNNN_win.bmp` exist only while the overlay is active; a test's new game adds a save slot
+  (moved to `E:\conker-data\gbatemp17\slot1951-newgame-1103`, slot 1951 restored).
 - **2026-10-29 · PC mouse camera + borderless fullscreen merged (blackn0x, PRs #3 and #5 of `conker-lr-recomp`, remote `recomp`).** Cherry-picked dc55bfe, 884cb37 (authorship kept; PC-only scripts `pc/clx.ps1`, `build_from_xbe.sh` left out, they do not exist here). `clx_mouse.c` adds the mouse to pad 1's report (`usb_gamepad_mouse_hook`), main.c sets it under `!_WIN32 || CLX_PC_GL`; `sub_002F99A0` is now the PR's version (caller 0x002FBC10 = weapon aim camera, mouse mode 2). Compiled: Linux objects (WSL) and the Switch `clx_mouse.c` syntax check; not run. Open (issues #2, #4, same on Windows/Linux/Switch 0.62): crash in 0x00355430 (return 0x00355C91, garbage tree link) at the first worm; the user's 0.62 logs predate the `[node]` probe, so a newer build must reproduce it. Issues #1, #4 slingshot: see the 0.48 camera-invert fix; retest at 4:3/30.
 - **2026-10-27 · Console freeze after 4-5 min: the guest never saw its IRQL (fix in 0.51 (main e141789), not yet seen on the console).**
   User report (0.48, 16:9, fps 60, FXAA on): "crash at the Queen Bee bridge, FXAA off bypasses it, then a crash on the
