@@ -714,6 +714,33 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-11-05 · Title candle flame missing off the console (open, cause not found); visibility tests never answered.**
+  The flame is lit in the reporter's console video (0.55.0 Vulkan, `3.1.mp4`: Xbox Live & Co -> Game 3 -> Game 2 -> Game 1) and
+  missing in every run here: Linux Vulkan on lavapipe and Eden GL (`E:\conker-data\gbatemp17\flame_cmp2.png`). So it is not a
+  lavapipe or Vulkan fault. Frame trace of the title (`flameB_trace.txt`): the game sends no flame draw; the fire sprite (128x128
+  DXT5, dump `4c055bb5147c6266_128x128_f0F.bmp`) is not bound in that frame and there are no point or line batches.
+  Ruled out (Linux, each run: no flame): boot movie on/off; cursor moves (left to Chapters and back; Xbox Live & Co -> Game 3 ->
+  Game 2 -> Game 1 with `CLX_START_SINGLE=0`); save slots present or absent (`/root/clx/game_nosave`); 16:9 at 150 %;
+  `RECOMP_CULL`; failed file opens; visibility-test slots answered by hand in gdb; the title re-entered after a level (Game 1 ->
+  Play -> pause -> Quit -> B: `flameJ_title1.png`). Not ruled out: a console-only factor (timing, NVK), batches of 1-2 vertices
+  dropped before the trace (`raster_batch` returns at `idx_count < 3`; same code on the console), point size 0x43C ignored.
+  No title screenshot from the owner's console exists: ask whether the candle burns there.
+  - **D3D visibility tests (occlusion queries) pend forever, all platforms.** NV097 0x17C8 CLEAR_REPORT_VALUE, 0x17CC
+    SET_ZPASS_PIXEL_COUNT_ENABLE, 0x17D0 GET_REPORT are only defined in `nv2a_regs.h`; the executor counts them as unhandled
+    (`RECOMP_PB_EXEC_VERBOSE=1`: 35 begin/end pairs at the title, then none). EndVisibilityTest 0x00539C00: slot from 0x00539BA0
+    (page table `[dev+0x7D4+page*4]`, 16-byte slots), `[slot] = [dev+0x2C]`, `[slot+0xC] = 0xFFFFFFFF` (pending), then 17CC = 0 and
+    17D0 = (slot & 0x0EFFFFFF) | 0x01000000. The GPU must write 16 bytes: time stamp (8), pixel count at +8, 0 at +0xC.
+    BeginVisibilityTest is inlined (header 0x817C8) at 0x0011DADB, 0x0011DB21, 0x00313B3E, 0x0031405B. Readers: 0x0011D950
+    (lens-flare object: slots +0x7C with Z func ALWAYS and +0x80 with LEQUAL, pending flags +0x84/+0x85, intensity target +0x74 =
+    LEQUAL count / ALWAYS count, smoothed into +0x70 by 0x002B0760) and 0x00313D4D (per-viewport ring of 4 counts). Strings
+    CHAREFFECTS_TYPE_LENSFLARE, CHAREFFECTS_TYPE_LENSFLARE_SOURCE. Effect: lens flares never light. Not the candle's cause
+    (answered by hand: no flame; the console has the same executor and shows the flame). Follow-up: answer GET_REPORT.
+  - **START swallowed in a level with `CLX_SKIP_INTRO=1` (open).** The movie prompt in `src/clx_menu.c` takes the aliased `black.xmv`
+    as a playing movie: each START only shows "SKIP THIS MOVIE? PRESS AGAIN" (`[skip] movie: asked`); the pause board opens on a
+    second press within 3 s. Seen on Linux (Oct 27 binary); the same logic is in the source now.
+  - Pad script: the pause board's Quit dialog (Yes/No) moves with the left stick (`lsl:300`), not the d-pad.
+  - Console upload of 0.56.1-g17 from the side session was refused by the permission classifier (shared device); not retried.
+    Console baseline (0.56.0t-vk log, env, options, caches): `E:\conker-data\gbatemp17\console-1105\`.
 - **2026-11-03 · Issue #17 (gbatemp, v0.55.0) worked through on branch `gbatemp17` (worktree `.claude/worktrees/audio-footsteps`, base `recomp/main` 10dbf49; commits 4df954f, 634d4e6; not pushed).**
   Comment posted and item 8 ticked in the issue. Test NROs in `out/`: `clx-vulkan-0.56.1-g17.nro` (sha1 018655d7, ELF
   `/root/clx/elf/clx-vulkan-018655d7.elf`), `clx-0.56.1-g17.nro` (sha1 7b49d053, ELF `/root/clx/elf/clx-7b49d053.elf`);
@@ -736,7 +763,7 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
     changes per frame (`jumpmap.py`: median of pixels jumping >40 = 0.16 % after the camera settles; `imps_jumpmap.png`,
     `candle_jumpmap.png`). Our title run (lavapipe, 4:3 and 16:9) has a stable candle shadow. `pass_barrier`/`self_snapshot`
     reviewed, no hole found; lavapipe cannot show an NVK ordering race. Reporter asked for `RECOMP_VK_SYNC=0`.
-    Follow-up (not in #17): the lavapipe title render shows no candle flame; the console shows it.
+    Follow-up (not in #17): no candle flame at the title off the console (Linux Vulkan and Eden GL): see 2026-11-05.
   - **1 camera jitter, 7 ball shadow:** no data to act on; reporter asked for `aspect=4:3` and an Xbox/xemu video.
   Pitfalls: `pgrep -f "ninja -C /root/clx/build-g17"` matched the waiting shell itself (two waiters never ended); `wsl -- bash -c
   '... $n ...'` and `/root/...` paths get mangled by Git Bash (`for` loops ran with `$n` empty) -> always `wsl -u root -- bash -s <
