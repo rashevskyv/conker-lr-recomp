@@ -714,6 +714,42 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-11-05 · Slingshot pellets ignore the aim: no Switch build ever had the x87 LAHF fix in its generated code (fixed in test build 0.56.2-g17; not yet seen on the console).**
+  User: on 0.56.1-g17 "I cannot shoot the slingshot anywhere", 0.56.0t fired; `camera_invert_y` has no effect on the slingshot aim.
+  - Cause: PR #8 of `conker-lr-recomp` (merged 2026-10-31, lifter: `fucomip; fstp; lahf; test ah, 0x44; jp` at 0x002B0CB0, the
+    shot's yaw; LAHF lifted to a comment, so the test read a stale AH = the caller's eax, and the yaw was 0 whenever exactly one
+    of its bits 2 and 6 was set) is in the repo's `xboxrecomp/tools/recomp/lifter.py`, but every regen in WSL ran with
+    `XBOXRECOMP_DIR=/root/clx/xboxrecomp`, a toolkit copy of 2026-10-18. All 16 gen folders in WSL (`/root/clx/gen`, `gen-055`,
+    `gen-056`, the release test trees) had the comment: v0.55.0, v0.56.0 (NRO 4b622006), 0.56.0t and 0.56.1-g17 carry the bug.
+    Why 0.56.0t fired and g17 did not is not proven: `gen-055` and `gen-056` differ only in 3 `_gen` renames, so the difference
+    is the stale AH at run time (or the run's 60 fps: the g17 run was at fps 60, the 0.56.0t run at 30). Issue #18 (Android,
+    pellets pass the dung beetles) is probably the same bug.
+  - Fix: `lifter.py` copied into `/root/clx/xboxrecomp` (old one: `lifter.py.pre-lahf`), `LIFT_ONLY=1` regen from
+    `/root/clx/g17-src` into `/root/clx/gen-g17tmp`: 43 lahf sites in 36 functions changed (22 chunks, `recomp_funcs.h` the
+    same), among them 0x002B0CB0 (yaw), 0x00158C10 (rope physics), 0x002F9FC0 (camera). The 22 files were copied into
+    `/root/clx/gen-056` (old ones in `/root/clx/gen-056.pre-lahf`), so later builds from `gen-056` have the fix.
+  - Test NROs (gbatemp17 34bc6fe, gen-056 with the fix), in `out/`: `clx-vulkan-0.56.2-g17.nro` sha1 c12ee89e6fc4b015fd3bbe6191dbf644542f1f92
+    (ELF `/root/clx/elf/clx-vulkan-c12ee89e.elf`), `clx-0.56.2-g17.nro` sha1 57fb64e663d599f09b64aaa0b47c4caccf023ebf (ELF
+    `/root/clx/elf/clx-57fb64e6.elf`). Console check: the pellet flies to the reticle; the inversion flips the aim; then fps=60.
+  - Rule: before a regen, `diff -rq --strip-trailing-cr <repo>/xboxrecomp/tools /root/clx/xboxrecomp/tools` and copy what
+    differs. Check a gen with `grep -c "g_fp_cmp == 0 || g_fp_cmp == 2" <gen>/recomp_0036.c` (1 = fixed, 0 = stale).
+  - Invert: the wrapper on 0x002F99A0 forced `invert_y = 0` for the aim camera (caller 0x002FBC0B: slingshot, pan, bat; the
+    input block is in eax there too, `mov eax, ebx`). Removed (gbatemp17 34bc6fe): `camera_invert_y` now flips the aim too. The
+    0.45 report "shots go the other way with the inversion" that turned it off in 0.48 may have been the yaw bug. The game's own
+    Invert Aim (pause Options) stacks with it.
+  - Slingshot controls (text bank `extra_speech` string 9): stand on the silver plate with the green B (context pad), B takes the
+    slingshot, the right stick aims, the right trigger (Switch ZR) fires, B puts it away. Elsewhere B takes the bat (same
+    `[cam] camera user 0x002FBC0B (pan) starts` log line). The first field's slingshot plate is on the far bank across the plank
+    bridge, between two yellow plants, beetles on stumps to the right.
+  - Upstream check (2026-11-05): `recomp/main` is 10dbf49 = our base; the forks blackn0x and nydal91 are 0 commits ahead. The other
+    PC port (Mabec-games/live-and-recompiled `launcher`, not a fork) since the 2026-11-02 review: b7d7374 stereo downmix fold and
+    XC_AUDIO_FLAGS as the console (worth comparing with our EEPROM audio flags), 51d4b78 invert aim in multiplayer, 706b67e 3D
+    voice sends (HLE only), 4656800 Windows window size. giacomozama/live-and-recompiled: nothing after 2026-11-02 22:05; of
+    interest for our `fps=60`: c4a39f6 (ground hazard eased once per console frame: Conker died on BarnOutside's roof at 60 fps)
+    and 70c98b4 (sound emitter timers on the 30 fps grid).
+  - **User's rule (2026-11-05): no Eden runs at all. The session builds, uploads to the console and says what to check; the user
+    tests.** The Eden test files of this session were removed and Eden's `clx_env.txt`, `clx_options.txt` and slot 1950 restored
+    from `E:\conker-data\gbatemp17\eden-bak-1105`.
 - **2026-11-05 · Title candle flame missing off the console (open, cause not found); visibility tests never answered.**
   The flame is lit in the reporter's console video (0.55.0 Vulkan, `3.1.mp4`: Xbox Live & Co -> Game 3 -> Game 2 -> Game 1) and
   missing in every run here: Linux Vulkan on lavapipe and Eden GL (`E:\conker-data\gbatemp17\flame_cmp2.png`). So it is not a
