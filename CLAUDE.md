@@ -714,6 +714,36 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-11-06 · Gyro up/down was inverted against the stick: the game's Invert Aim is ON by default; fixed in test build 0.56.6-g17 (gbatemp17 db1617e; on the console, SHA-1 read back; not yet played).**
+  User (0.56.4-g17-vk, `camera_invert_y=1`): "the gyro is inverted vertically and the stick is not; it must be the same", then
+  "not just the same: by the value of the vertical aim inversion". Left/right is fine.
+  - **The game's Invert Aim: save field `INVERT_AIM` (name string 0x005F9848) = byte 0x0084B140; `VIBRATION` (0x005F983C) =
+    0x0084B141.** 0x00352410 (options reset) sets INVERT_AIM to **1**; 0x00204060 (with the field name) and 0x00205490 push the byte's
+    address (the save's reader and writer; which is which not checked). The pad copy 0x0004D320 calls 0x0004D1F0 (single player: flag = `byte [0x84B140] == 0`; with a
+    profile: `byte [[0x862CD0 + pad*4] + 0x11B5] != 0`), then 0x0004D470 with that flag on the stack: flag set = the right
+    stick's Y goes NEGATED into the pad block +0x18 (`neg ebx` at 0x0004D4AB), flag clear = as it is (the jump from 0x0004D69B
+    lands after the `neg`). So by default (Invert Aim on) the game does not negate, and stick up looks down.
+  - **This corrects two earlier notes:** 2026-10-21 "right Y negated at +0x18" (true only with Invert Aim off) and 2026-11-06
+    "a lower pitch is up": the pitch at `[cam+0x40]` is **higher = up**. Chain: default +0x18 = stick Y (up positive), the
+    routine does `pitch -= rate x dt`, and the default view goes down on stick up (2026-10-22: "the game raises the view on
+    stick down"). 0.56.4 lowered the pitch for the far edge of the pad up, so the user's view went down while the stick
+    (`camera_invert_y=1` negates +0x18 for the call) looked up.
+  - Rule now (`recomp_manual.c` `sub_002F99A0`, `clx_aim_y_negated()`): the vertical aim is inverted when
+    `game negates Y == camera_invert_y` (the wrapper's local value; 0 for the user 0x002BBB54). Not inverted: the far edge up
+    raises the pitch (looks up). Inverted: it lowers it, as the stick does. Four cases: Invert Aim on + invert 0 = inverted;
+    on + 1 (the user) = not inverted; off + 0 = not inverted; off + 1 = inverted. `gyro_invert_x/y` are manual flips on top
+    (menu GYRO FLIP LEFT/RIGHT, GYRO FLIP UP/DOWN; saved). Log per sample: `[gyro] vertical aim inverted|not inverted (the
+    game negates Y: .., camera_invert_y here: ..), gyro flips: x .., y ..`.
+  - Pitfall (9c50f00, built as 0.56.5-g17, never uploaded): I read the user's "inverted" from the console log as a sideways
+    problem (the console lies nearly flat in the log) and changed left/right (lean blend, `gyro_roll=100`). The user's next
+    words said the reverse: only up/down is wrong. db1617e took that change out; the left/right map is 0.56.4's again
+    (`gyro_roll` default 0). Ask which axis before reading a log for it.
+  - Not checked on the console: whether the user's save holds INVERT_AIM = 1 (the default; the new log line prints it).
+  - Test NROs in `out/`: `clx-vulkan-0.56.6-g17.nro` sha1 8ba2d94f92c40eeb6e74b23df33b2a85ae7f9e56 (ELF `/root/clx/elf/clx-vulkan-8ba2d94f.elf`),
+    `clx-0.56.6-g17.nro` sha1 18cb089d1a61b08a4fdd86cd8787dc78cee0d127 (ELF `/root/clx/elf/clx-18cb089d.elf`).
+  - Release v0.56.0: the rebuilt packages in `E:\conker-data\release\r059b` are still not uploaded; the user decides.
+  - Tool: `scratchpad/dis.sh` (capstone over the XBE; `T=0x... MODE=fn` prints the function that holds an address, `MODE=ref`
+    lists every instruction whose operands hold a string, e.g. `0x84b140`).
 - **2026-11-06 · Gyro left/right did nothing on the console (0.56.3-g17); fixed in test build 0.56.4-g17 (gbatemp17 f8ebca3; on the console, SHA-1 read back; not yet played).**
   User (0.56.3-g17-vk): only the tilt up and down works; the toggle, the stick and the slingshot are fine. The console log
   (`E:\conker-data\gbatemp17\console-1106\clx_log_vk.txt`) has `[gyro]` lines with `right` up to 1.17 degrees per frame: the
