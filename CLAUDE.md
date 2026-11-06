@@ -714,7 +714,7 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
-- **2026-11-06 · Gyro aim on the Switch (test build 0.56.3-g17, gbatemp17 f206773; not yet seen on the console).**
+- **2026-11-06 · Gyro aim on the Switch (test build 0.56.3-g17, gbatemp17 f206773; on the console, SHA-1 read back; not yet played).**
   User (console, 0.56.2-g17-vk): the slingshot fires at the reticle and the aim with `camera_invert_y=1` is right; asked for gyro aim.
   - How the camera routine 0x002F99A0 works (disassembly; corrects the 2026-10-21 note: the stack argument is the frame time
     in seconds, not a pitch pointer): yaw input = int `[inp+0x14]` x 1.25 / 63 clamped to 0.9, pitch input = `[inp+0x18]` / 63
@@ -737,7 +737,7 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
   - Test NROs in `out/`: `clx-vulkan-0.56.3-g17.nro` sha1 2e01c1013a37fa87af542f65647ef180ff819861 (ELF `/root/clx/elf/clx-vulkan-2e01c101.elf`),
     `clx-0.56.3-g17.nro` sha1 084fe80045d5041ddafe34f62adf570b7b2dc392 (ELF `/root/clx/elf/clx-084fe800.elf`).
   - Issue #18 (Android, pellets pass the beetles): the lifter fix is in main's source and in the tags v0.54.0-v0.56.0 (PR #8
-    75d44af, 61ff4a4), but the Switch, Linux and Android binaries of v0.56.0 were lifted with the stale toolkit copy, so they do
+    75d44af, 61ff4a4), but the v0.56.0 Switch NROs were lifted with the stale toolkit copy (proven), and the Linux and Android binaries too if they came from the same WSL gen (not checked; Windows unknown), so they do
     not have it. A release rebuild from the fixed `gen-056` is needed. `camera_invert_y` on the aim (34bc6fe) is only on gbatemp17.
   - Pitfall: a Git Bash heredoc turned `\\n` in a Python patch into a real newline; keep such scripts in a file.
 - **2026-11-05 · Slingshot pellets ignore the aim: no Switch build ever had the x87 LAHF fix in its generated code (fixed in test build 0.56.2-g17; the user confirmed it on the console, 2026-11-06).**
