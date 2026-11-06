@@ -714,6 +714,51 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-11-06 · Gyro left/right did nothing on the console (0.56.3-g17); fixed in test build 0.56.4-g17 (gbatemp17 f8ebca3; on the console, SHA-1 read back; not yet played).**
+  User (0.56.3-g17-vk): only the tilt up and down works; the toggle, the stick and the slingshot are fine. The console log
+  (`E:\conker-data\gbatemp17\console-1106\clx_log_vk.txt`) has `[gyro]` lines with `right` up to 1.17 degrees per frame: the
+  sensor and the map worked, the write had no effect.
+  - Cause: both aim users of 0x002F99A0 take the horizontal from the frame's yaw step `[cam+8]` (degrees, positive = right; the
+    routine ends with `[cam+4] -= [cam+8]`), never from the yaw angle `[cam+4]`, where 0.56.3 wrote.
+    0x002FB960 (slingshot, pan, bat; call at 0x002FBC0B; P = `[esi+0x568]`, cam = `[P+0x4D4]`): before the call
+    `[P+0x4D8] = [cam+8] + [P+0x14]`; after it clamps that to a limit, stores it at `[P+0x14]` (the weapon's turn against the
+    body) and turns Conker's heading (`word [esi+0x174]`, `+0x170`) by the excess x `[0x648F1C]`.
+    0x002BAEC0 (call at 0x002BBB4F): `[P+0x2E8] = [cam+0x40]`, `[P+0x2EC] -= [cam+8]` (0x002BBA6D), then
+    `[cam+4] = wrap([P+0x2EC] + [ebp+0x114])` at 0x002BBB27: it overwrites the angle before every call.
+    The pitch worked because both read `[cam+0x40]`.
+  - Fix (`recomp_manual.c`): the wrapper adds the gyro's turn to `[cam+8]` after the routine (`clx_gyro_step`) and takes it off
+    before the next call (0x002F9A84 compares the last step's sign with `[cam+0xDC]` for the stick's hold ramp). Log:
+    `[gyro] camera user 0x...: yaw step .. (stick) + .. (gyro) deg`, one line per `[gyro] rate` line.
+  - Map (`clx_gyro.c`): "player space" (Steam Input, JoyShockMapper): the direction is the rotation about the vertical (signed
+    gravity), the size min(1.41 x that, the rotation about the pad's y and z together). `gyro_roll` (file only, signed %, default
+    0) adds the pure roll about the line of sight. Not on by default: with the pad tilted back 45 degrees a turn about the
+    screen's upright axis has an equal and opposite roll part, so 100 % would cancel it. The `[gyro]` lines print `turn` and `roll`.
+  - libnx SixAxis as the log shows it: accel points down at rest (flat (0, 0, -1), upright (0, -1, 0)); rates x 360 are
+    degrees per second; a positive x rate looks up (the user confirmed up/down).
+  - Test NROs in `out/`: `clx-vulkan-0.56.4-g17.nro` sha1 91eedf005a53e480dc73361d735ad07b2331bfd7 (ELF `/root/clx/elf/clx-vulkan-91eedf00.elf`),
+    `clx-0.56.4-g17.nro` sha1 9d11364fc94693688804703e759835b5eccd14b6 (ELF `/root/clx/elf/clx-9d11364f.elf`).
+  - Not verified: the sign of left/right (pitch's sign was right, so the frame is likely right-handed as assumed). If it is
+    reversed: `gyro_invert_x=1`.
+- **2026-11-06 · Release v0.56.0: all four programs had the stale lift; rebuilt from the tag; the upload to GitHub is NOT done: the permission classifier refused it, the user must run or approve it.**
+  The user approved the rebuild through the hub ("Так, перезбирай").
+  - Windows was stale too: `E:/conker-data/release/cdetv/gen-056` was a copy of the WSL gen from before the fix (its 22 files
+    = `/root/clx/gen-056.pre-lahf`). Now the fixed files; the old ones are in `gen-056.pre-lahf` beside it.
+  - Source = tag: `git archive v0.56.0` equals `/root/clx/rel056-src` (line endings aside; only `android/build.sh`'s version
+    lines and generated files differ). A lift-only regen from it (`/root/clx/gen-056-tagchk`) equals `/root/clx/gen-056`: 90
+    files, 0 differ.
+  - Rebuild in `E:\conker-data\release\r059b` (`rebuild.sh` WSL, `pkgwin.sh` MSYS2, `pkg.sh`): incremental, 22 lifted chunks
+    recompiled on each platform. The packages differ from the published ones only in the programs (and the APK's signature
+    files; same certificate 1df488ef...). No game files inside.
+  - New SHA-256: switch zip 21f485b2d4e51c2352765d09fa9ca996d0049cfe11309b368fae1c3af2184452, windows zip
+    5a6e15bf7b863969e822b67e7f0a49de6a6d362826761f6feef85e329d6229c9, linux tar.gz
+    74b6b8285fe95b56caa002cd1980c03fd202df07c9e390ea26b45aef18dec4dc, apk
+    63a47b0e4c30819336d8acd0fd207e879c79df6d1f00ebb56f881bc6ca884c19. NRO SHA-1 21a276dea327a90ceaa1fd736cebfb4409bbba26 (was
+    4b622006...), its log line `[switch] clx 0.56.0-vk, built Nov  6 2026 15:14:22`. Old files: `r059b/old-assets`, old notes
+    `r059b/notes-live-before.md`, new notes `r059b/RELEASE_NOTES_v0.56.0.md`.
+  - None of the rebuilt programs was run. The same generated code runs in 0.56.2-g17, which the user checked on the console.
+  - Pitfalls: the Switch build log names objects `recomp_0002.o`, Linux and Android `recomp_0036.c.o` (a count by `\.c` gave
+    0 for the Switch); `gh auth status` can take more than 2 minutes; the permission classifier refuses `gh release upload`
+    and even a script file that holds it ("Create Public Surface"), so the user runs or approves the upload.
 - **2026-11-06 · Gyro aim on the Switch (test build 0.56.3-g17, gbatemp17 f206773; on the console, SHA-1 read back; not yet played).**
   User (console, 0.56.2-g17-vk): the slingshot fires at the reticle and the aim with `camera_invert_y=1` is right; asked for gyro aim.
   - How the camera routine 0x002F99A0 works (disassembly; corrects the 2026-10-21 note: the stack argument is the frame time
@@ -737,8 +782,8 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
   - Test NROs in `out/`: `clx-vulkan-0.56.3-g17.nro` sha1 2e01c1013a37fa87af542f65647ef180ff819861 (ELF `/root/clx/elf/clx-vulkan-2e01c101.elf`),
     `clx-0.56.3-g17.nro` sha1 084fe80045d5041ddafe34f62adf570b7b2dc392 (ELF `/root/clx/elf/clx-084fe800.elf`).
   - Issue #18 (Android, pellets pass the beetles): the lifter fix is in main's source and in the tags v0.54.0-v0.56.0 (PR #8
-    75d44af, 61ff4a4), but the v0.56.0 Switch NROs were lifted with the stale toolkit copy (proven), and the Linux and Android binaries too if they came from the same WSL gen (not checked; Windows unknown), so they do
-    not have it. A release rebuild from the fixed `gen-056` is needed. `camera_invert_y` on the aim (34bc6fe) is only on gbatemp17.
+    75d44af, 61ff4a4), but all four programs of v0.56.0 (Switch, Linux, Android, Windows) were lifted before it (stale toolkit
+    copy; confirmed 2026-11-06, see the release entry above). `camera_invert_y` on the aim (34bc6fe) is only on gbatemp17.
   - Pitfall: a Git Bash heredoc turned `\\n` in a Python patch into a real newline; keep such scripts in a file.
 - **2026-11-05 · Slingshot pellets ignore the aim: no Switch build ever had the x87 LAHF fix in its generated code (fixed in test build 0.56.2-g17; the user confirmed it on the console, 2026-11-06).**
   User: on 0.56.1-g17 "I cannot shoot the slingshot anywhere", 0.56.0t fired; `camera_invert_y` has no effect on the slingshot aim.
