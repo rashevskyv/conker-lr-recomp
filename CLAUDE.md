@@ -714,7 +714,33 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
-- **2026-11-05 · Slingshot pellets ignore the aim: no Switch build ever had the x87 LAHF fix in its generated code (fixed in test build 0.56.2-g17; not yet seen on the console).**
+- **2026-11-06 · Gyro aim on the Switch (test build 0.56.3-g17, gbatemp17 f206773; not yet seen on the console).**
+  User (console, 0.56.2-g17-vk): the slingshot fires at the reticle and the aim with `camera_invert_y=1` is right; asked for gyro aim.
+  - How the camera routine 0x002F99A0 works (disassembly; corrects the 2026-10-21 note: the stack argument is the frame time
+    in seconds, not a pitch pointer): yaw input = int `[inp+0x14]` x 1.25 / 63 clamped to 0.9, pitch input = `[inp+0x18]` / 63
+    (`[cfg+0x20]` != 0 takes +0x1C/+0x20 instead); rate = curve(|input|) (0x002F9E50, table 0x00747798, dead zone below 0.4) x sign
+    x speed (`[cfg+4]` yaw, `[cfg]` x 1.25 pitch) x the hold ramp (+0x0C..+0x14); 0x002F9FC0 scales both by `[cam+0xB8]`/`[cam+0xD8]`;
+    then yaw `[cam+4]` -= rate x dt and wraps to 0..360, pitch `[cam+0x40]` -= rate x dt and is held in `[cfg+0x18]`..`[cfg+0x1C]`
+    (flag `[cam+0xE0]`); springs (12/16) at cam+0xC and cam+0x48 follow them. A scripted view at `[cam+0x80]` overwrites both.
+    A lower yaw is right; a lower pitch is up (stick down raises the view; the user's inverted stick up does).
+  - Gyro: `src/clx_gyro.c` + `xbox_nx_pad_motion` (`xinput_nx.c`, libnx SixAxis: handheld, Pro Controller, right Joy-Con of a
+    pair; mean of the samples since the last call; angular velocity taken as turns per second x 360). The wrapper subtracts one
+    frame of rotation from `[cam+4]` and `[cam+0x40]` before the call for the aim users (returns 0x002FBC10 and 0x002BBB54), so
+    the routine's wrap, limits and springs apply and the stick's curve does not. Yaw = turn about the vertical (y and z weighted
+    by the smoothed gravity), pitch = turn about x; soft dead zone 1 deg/s (`CLX_GYRO_DEADZONE`).
+  - Options: `gyro_aim` (menu GYRO AIM, default off), `gyro_sens` (GYRO SENSITIVITY 50-300 %, 100 = 1:1), file only
+    `gyro_invert_x`, `gyro_invert_y`. The log has `[gyro] rate .. accel ..` lines (40 at most) to check axes, signs and units.
+  - Not verified (no hardware here): the sensor's signs and the turns-per-second unit. If a direction is reversed or the speed is
+    ~6x off (radians), fix it from the user's `[gyro]` log lines.
+  - Also fixed: 634d4e6 added `aim_speed` to `ClxSettings` without its initial value; every default after it had moved by one
+    (0.56.1-g17 and 0.56.2-g17 on a fresh install: subtitle box classic, handheld scale 225, anisotropy 1). Not in main.
+  - Test NROs in `out/`: `clx-vulkan-0.56.3-g17.nro` sha1 2e01c1013a37fa87af542f65647ef180ff819861 (ELF `/root/clx/elf/clx-vulkan-2e01c101.elf`),
+    `clx-0.56.3-g17.nro` sha1 084fe80045d5041ddafe34f62adf570b7b2dc392 (ELF `/root/clx/elf/clx-084fe800.elf`).
+  - Issue #18 (Android, pellets pass the beetles): the lifter fix is in main's source and in the tags v0.54.0-v0.56.0 (PR #8
+    75d44af, 61ff4a4), but the Switch, Linux and Android binaries of v0.56.0 were lifted with the stale toolkit copy, so they do
+    not have it. A release rebuild from the fixed `gen-056` is needed. `camera_invert_y` on the aim (34bc6fe) is only on gbatemp17.
+  - Pitfall: a Git Bash heredoc turned `\\n` in a Python patch into a real newline; keep such scripts in a file.
+- **2026-11-05 · Slingshot pellets ignore the aim: no Switch build ever had the x87 LAHF fix in its generated code (fixed in test build 0.56.2-g17; the user confirmed it on the console, 2026-11-06).**
   User: on 0.56.1-g17 "I cannot shoot the slingshot anywhere", 0.56.0t fired; `camera_invert_y` has no effect on the slingshot aim.
   - Cause: PR #8 of `conker-lr-recomp` (merged 2026-10-31, lifter: `fucomip; fstp; lahf; test ah, 0x44; jp` at 0x002B0CB0, the
     shot's yaw; LAHF lifted to a comment, so the test read a stale AH = the caller's eax, and the yaw was 0 whenever exactly one
