@@ -714,7 +714,10 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
-- **2026-11-07 · Release v0.57.0 built for four platforms (tag v0.57.0 = gbatemp17 db1617e, local); push, tag and GitHub release NOT done: the permission classifier refuses them ("Create Public Surface"), the user runs them.**
+- **2026-11-07 · Release v0.57.0 published: https://github.com/rashevskyv/conker-lr-recomp/releases/tag/v0.57.0 (prerelease; tag v0.57.0 = gbatemp17 db1617e, now `recomp/main`).**
+  The classifier had refused push and `gh release create` while the request came through the hub; the user's own words here
+  ("сам давай роби") let them run: push main 10dbf49..db1617e, push tag, `gh release create` with 5 assets, `gh release download`
+  read-back into `r057/readback`: all 4 `sha256sum -c` OK. GBAtemp post: the user posts the draft.
   The user approved (via the hub): "По конкуру все чудово. Можеш конкур запускати в реліз." Release folder `E:\conker-data\release\r057`
   (`pkgwin.sh` MSYS2, `pkg.sh` WSL, `fill_notes.py`, `RELEASE_NOTES_v0.57.0.md`, `pkg.out`; packages in `out/` with `SHA256SUMS.txt`).
   Scratchpad `b57.sh` built VK/Linux/Android in WSL.
