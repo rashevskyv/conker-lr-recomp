@@ -714,6 +714,32 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-11-07 · Release v0.57.0 built for four platforms (tag v0.57.0 = gbatemp17 db1617e, local); push, tag and GitHub release NOT done: the permission classifier refuses them ("Create Public Surface"), the user runs them.**
+  The user approved (via the hub): "По конкуру все чудово. Можеш конкур запускати в реліз." Release folder `E:\conker-data\release\r057`
+  (`pkgwin.sh` MSYS2, `pkg.sh` WSL, `fill_notes.py`, `RELEASE_NOTES_v0.57.0.md`, `pkg.out`; packages in `out/` with `SHA256SUMS.txt`).
+  Scratchpad `b57.sh` built VK/Linux/Android in WSL.
+  - Source: `git archive` of db1617e -> `/root/clx/rel057-src` (Windows `git archive` gives CRLF text files: the APK's
+    `assets/clx_env.txt` came out CRLF; converted to LF before the APK stage, the C sources compile either way). Gen `/root/clx/gen-056`
+    and `E:\conker-data\release\cdetv\gen-056` (LAHF grep = 1 both). No regen needed: `git diff recomp/main..v0.57.0 -- xboxrecomp/tools`
+    is empty, so the tag's lifter equals v0.56.0's, whose lift-only regen equalled gen-056 on 2026-11-06.
+  - VK NRO: incremental in `/root/clx/build-g17-vk` (source `/root/clx/g17-src` = rel057-src in every code file; the console ran its
+    0.56.6-g17 output) with `NFSU2_SWITCH_VERSION_OVERRIDE=0.57.0-vk`: `clx-vulkan.nro` sha1 bdf7364439ddf282f16d025419826624e2eda599
+    (ELF `/root/clx/elf/clx-vulkan-bdf73644.elf`), log line `[switch] clx 0.57.0-vk, built Nov  7 2026`. Linux `/root/clx/build-057-linux`
+    (fresh, 86 chunks, 3.5 min), Android `/root/clx/work-057-android` with `DEPS=/root/clx/work-056-android/deps` (86 chunks, 5 min),
+    Windows incremental in `cdetv/build-win-base` from `r055/pub` moved to db1617e (0 chunks, game layer only; pub has local edits in
+    `xboxrecomp/tools/xmv/*.py`, not shipped). New strings (`AIM SPEED`, `vertical aim`) are in all four programs; `aapt2` says
+    versionName 0.57.0, versionCode 57.
+  - APK signing: `android/build.sh` makes a key per `WORK` dir; the first APK had a new certificate (8f6347f5...). Fixed by copying
+    `work-056-android/android/debug.keystore` into the new WORK: certificate 1df488ef... as v0.54-v0.56 (`adb install -r` works).
+    Rule: always `cp` the old `debug.keystore` into a new Android WORK dir before `build.sh`.
+  - Packages (`pkg.out`): file lists have no game files; diff against the live v0.56 assets differs only in the programs, the APK
+    manifest/signature and the rebuilt hook .so files. The NRO and the APK carry the XBE title image as icon (as every release so far):
+    asked the hub whether to keep it; no answer yet when this was written.
+  - Linux check: one 90 s headless boot of `clx-linux-057` (`/root/clx/run57/run.log`, offscreen, dummy audio) reached the title and
+    flipped frames, 0 failed ICALLs. `RECOMP_WATCHDOG_SECS=30` prints a "no exit after 30s" state dump, not a hang.
+  - Not run: the Windows exe, the APK, the release NRO itself (same code as 0.56.6-g17).
+  - `gh release view` hangs (>60 s) here; `curl https://api.github.com/repos/<r>/releases/tags/<t>` answers (v0.56.0 is a prerelease).
+  - GBAtemp post draft (not posted): shared note `conker-gbatemp-post-v0.57.0.md`.
 - **2026-11-06 · Gyro up/down was inverted against the stick: the game's Invert Aim is ON by default; fixed in test build 0.56.6-g17 (gbatemp17 db1617e; on the console, SHA-1 read back; not yet played).**
   User (0.56.4-g17-vk, `camera_invert_y=1`): "the gyro is inverted vertically and the stick is not; it must be the same", then
   "not just the same: by the value of the vertical aim inversion". Left/right is fine.
