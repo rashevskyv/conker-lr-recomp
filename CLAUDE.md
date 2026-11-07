@@ -734,7 +734,8 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
     Rule: always `cp` the old `debug.keystore` into a new Android WORK dir before `build.sh`.
   - Packages (`pkg.out`): file lists have no game files; diff against the live v0.56 assets differs only in the programs, the APK
     manifest/signature and the rebuilt hook .so files. The NRO and the APK carry the XBE title image as icon (as every release so far):
-    asked the hub whether to keep it; no answer yet when this was written.
+    the hub confirmed the user's rule: the XBE icon is never committed to git, but inside the NRO and the APK it is allowed
+    ("no Xbox icons" meant separate icon files in the packages and the repository). Packages unchanged.
   - Linux check: one 90 s headless boot of `clx-linux-057` (`/root/clx/run57/run.log`, offscreen, dummy audio) reached the title and
     flipped frames, 0 failed ICALLs. `RECOMP_WATCHDOG_SECS=30` prints a "no exit after 30s" state dump, not a hang.
   - Not run: the Windows exe, the APK, the release NRO itself (same code as 0.56.6-g17).
