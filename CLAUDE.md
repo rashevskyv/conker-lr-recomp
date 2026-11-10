@@ -714,6 +714,37 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-11-10 · Review after v0.57.0: open-items page https://claude.ai/artifact/RAm1jhqM3KXyu7fmatGgLu; test build 0.57.1-rv (gbatemp17 3e2cfd4 + 74f6d88, local, not pushed; NOT on the console yet: its FTP refused connections, a waiting job pushes it).**
+  Report source: scratchpad `conker-open-items.html`; evidence `E:\conker-data\review1110\`. Test NRO `out/clx-vulkan-0.57.1-rv.nro`, sha1
+  6584e55ee2fbe58e9fd22be395db564519927e80, version string `0.57.1-rv-vk` (ELF `/root/clx/elf/clx-vulkan-6584e55e.elf`); goes to the console as
+  `/switch/clx/clx-vulkan-0.57.1-rv.nro` (own name; `clx-vulkan.nro` stays the user-verified 0.56.6-g17 = release code). GL NRO not built.
+  - **BUMPENVMAP implemented (GL and Vulkan; `RECOMP_BUMPENV=0` reverts).** Conker's water uses it: shader words 0x4C1 / 0xC1, stage 0 = G8B8 du/dv
+    (fmt 0x28, 8 mips, all-signed filter flags 0xF2062000), stage 1 = BUMPENVMAP on an A8R8G8B8 texture, stage 2 = 2D. First field: 1 draw (the
+    river, idx 12192); Queen Bee area: 3 draws (waterfall idx 11365, river idx 3584, idx 438). The port sampled stage 1 as plain 2D (smooth
+    water). Now `uv1 += M * (du, dv)` with the stage's 2x2 matrix (`nv2a_bump_params`, `u_bm`/`u_bs`); G8B8/R8B8 decode biased (`^ 0x8080`) so
+    the shader reads signed values. Linux lavapipe: ripples, no garbage; the distant river in the Queen Bee area is lighter and speckled at 4x
+    zoom (`qb2_water_x4.png`: release / bump off / bump on). Not compared with an Xbox frame: the console run decides the default.
+  - **Vulkan fog parameter order (code bug, no visible effect in Conker).** `nv2a_vk.c` called `nv2a_fog_params` after `uniform_upload`, so
+    `u_fogp.w` was always 0 (raw `clamp(vFog)`). Conker sets fog on with mode 0x2601 (linear) and params 1.0, 1.0, 0 (834 of 932 draws in the
+    Queen Bee area, colour FF715211): linear f = p0 + d*p1 - 1 = d, the same as the raw path. Only the fog-disabled draws change (factor 1.0, as
+    GL and xemu). Before/after frames equal within noise. Pitfall: I first concluded "no Vulkan build had distance fog" from the code alone; the
+    new trace line (`[FTRACE]   fog en .. mode .. color .. params ..`, permanent) showed the registers and disproved it. Measure before claiming.
+  - **Menu lines RUMBLE WHEN HURT / RUMBLE ON HIT** (`rumble_damage`, `rumble_hit` were file-only; the menu saves them now). Not seen on screen.
+  - **Not reproduced in 0.57 (Linux):** the half-copied Z: cache hang (kill -9 in the bank-copy phase and in the package phase: the next boot was
+    fine both times) and START swallowed in a level with `CLX_SKIP_INTRO=1`.
+  - **Windows 0.57:** boot movie 58 s at 24-27 fps, 0 failed ICALLs, title not reached in the test. `CLX_SKIP_INTRO=1` does nothing on Windows
+    (`RECOMP_FILE_ALIAS` is in the POSIX path translation only).
+  - **Issues (2026-11-10, no replies after 2026-11-07):** open #15 (Great Mighty Poo's Lair; needs the reporter's save), #16 (lady box eyes,
+    Linux radeonsi), #17 (GBAtemp list: 1/3/7 not reproduced, 4/5 want a warm shader cache in the next release, 6 the game's own DoF, 8 fixed),
+    #18 (Android slingshot: fix is in v0.57.0, APK never run by us, waits for the reporter). Closed: #1, #2, #4, #6, #14.
+  - **Open in the port (effort):** GET_REPORT visibility tests / lens flares (~1 day); title candle flame off the console (cause unknown);
+    16:9 2D stretch and pause-board strip (1-2 days); DOT_* texture modes (not seen in a trace); `fps=60` hazards (giacomozama c4a39f6, 70c98b4:
+    0.5 day each); Z/arrow/Start/Back icons (0.5 day); gyro on a Joy-Con pair / Pro (user test); camera pitch return (not found); Dumbots
+    matches end at once; Ukrainian text (toolkit only); 6 s stall dump fires during long loads; warm `vk*.bin` in the release zip (1 h; the
+    console's caches are in `E:\conker-data\review1110\console-1110\`); rebuilt v0.56.0 packages in `r059b` never uploaded (leave them).
+  - Pitfalls: `wsl -u root -- bash /root/...` from Git Bash mangles the path (exit 127): pipe a script with `bash -s <`. Two lavapipe runs with
+    the same pad script end with different camera angles (pad holds are in ms, fps varies): compare a settled frame of a loaded save
+    (`/root/clx/game_qb`, after ~900 frames), not a camera turn.
 - **2026-11-07 · Release v0.57.0 published: https://github.com/rashevskyv/conker-lr-recomp/releases/tag/v0.57.0 (prerelease; tag v0.57.0 = gbatemp17 db1617e, now `recomp/main`).**
   The classifier had refused push and `gh release create` while the request came through the hub; the user's own words here
   ("сам давай роби") let them run: push main 10dbf49..db1617e, push tag, `gh release create` with 5 assets, `gh release download`
