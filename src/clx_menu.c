@@ -57,6 +57,8 @@ static const Item k_items[] = {
     { "GYRO FLIP LEFT/RIGHT", &g_clx.gyro_invert_x, 2, { 0, 1 }, { "OFF", "ON" }, 0 },
     { "GYRO FLIP UP/DOWN", &g_clx.gyro_invert_y, 2, { 0, 1 }, { "OFF", "ON" }, 0 },
 #endif
+    { "RUMBLE WHEN HURT", &g_clx.rumble_damage, 2, { 1, 0 }, { "ON", "OFF" }, 0 },
+    { "RUMBLE ON HIT", &g_clx.rumble_hit, 2, { 1, 0 }, { "ON", "OFF" }, 0 },
     { "SUBTITLE BOX", &g_clx.bubble_wide, 2, { 1, 0 }, { "WIDE", "CLASSIC" }, 0 },
     { "VIGNETTE", &g_clx.vignette, 2, { 1, 0 }, { "ON", "OFF" }, 0 },
     { "DISTANT GRASS WIND", &g_clx.grass_wind, 2, { 1, 0 }, { "ON", "OFF" }, 0 },
