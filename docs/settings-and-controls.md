@@ -28,6 +28,8 @@ While the menu is open, the game gets no input. It keeps running: a cutscene goe
 | Aim speed | 50 to 300 % of the game's aim speed (slingshot, weapon aim camera) | at once |
 | Gyro aim (Switch) | off, on: turn the console or the pad to aim, on top of the right stick | at once |
 | Gyro sensitivity (Switch) | 50 to 300 %: 100 turns the aim as far as the pad turns | at once |
+| Rumble when hurt | on, off | at once |
+| Rumble on hit | on, off | at once |
 | Subtitle box | wide (40 characters x 6 lines), classic (the game's 20 x 4) | at once |
 | FPS counter | off, on | at once |
 | Button icons | Switch, Xbox, PlayStation (default: Switch on the Switch, Xbox on a PC) | after a restart |
@@ -83,8 +85,8 @@ The menu saves its values here. You can also edit the file with a text editor. O
 | `aniso` | `1`, `2`, `4`, `8`, `16` | Anisotropic filtering (Vulkan build). |
 | `fxaa` | `0`, `1` | FXAA (Vulkan build). |
 | `button_glyphs` | `switch`, `xbox`, `ps` | Button icons in the game (default: Switch on the Switch, Xbox on a PC). |
-| `rumble_damage` | `0`, `1` | The pad rumbles when Conker is hurt (default on). The game itself rumbles only for a few scripted events; this adds hits and falls. The game's own Vibration setting also turns it off. |
-| `rumble_hit` | `0`, `1` | A short rumble when Conker's weapon hits an enemy, a stronger one when it finishes it (default on). The game's Vibration setting also turns it off. |
+| `rumble_damage` | `0`, `1` | Menu RUMBLE WHEN HURT. The pad rumbles when Conker is hurt (default on). The game itself rumbles only for a few scripted events; this adds hits and falls. The game's own Vibration setting also turns it off. |
+| `rumble_hit` | `0`, `1` | Menu RUMBLE ON HIT. A short rumble when Conker's weapon hits an enemy, a stronger one when it finishes it (default on). The game's Vibration setting also turns it off. |
 | `vignette` | `0`, `1` | The game's darkened screen edges in the levels (default on). `0` draws the picture without them. |
 | `grass_wind` | `0`, `1` | Distant (fading) grass sways in the wind like the near grass (default on). `0` is the game's own: only the near grass moves. |
 | `language` | `english`, `french`, `german`, `spanish`, `italian`, `japanese` | The console language the game reads at start: menu and subtitle text from the disc's own banks (the voices stay English). Takes effect at the next start. Env: `RECOMP_LANGUAGE`. |
