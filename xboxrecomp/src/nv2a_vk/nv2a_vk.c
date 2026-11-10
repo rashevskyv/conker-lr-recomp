@@ -4048,6 +4048,7 @@ typedef struct {
     float aref;
     float pad[2];
     float fogp[4];               /* nv2a_fog_params */
+    float bm[4][4], bs[4];       /* nv2a_bump_params; declared by bump programs only */
 } FsBlock;
 
 /* ── Instancing ───────────────────────────────────────────────────────
@@ -4581,8 +4582,15 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
             }
             fb->afunc = r[0x300 / 4] ? (int32_t)r[0x33C / 4] : 0x207;
             fb->aref = (float)(r[0x340 / 4] & 0xFF);
-            if (!uniform_upload(fb, sizeof *fb, &fat)) return;
+            /* Before the upload: after it the block went out with fogp = 0
+             * (raw fog), and no vertex-program draw had distance fog. */
             nv2a_fog_params(r, b->xform, fb->fogp);
+            {
+                uint32_t sp = r[0x1E70 / 4];     /* a BUMPENVMAP stage (6, 7)? */
+                if (((sp >> 5) & 0x1E) == 6 || ((sp >> 10) & 0x1E) == 6 || ((sp >> 15) & 0x1E) == 6)
+                    nv2a_bump_params(r, fb->bm, fb->bs);
+            }
+            if (!uniform_upload(fb, sizeof *fb, &fat)) return;
             ub[1].buffer = s_f->ring;
             ub[1].offset = fat;
             ub[1].range = sizeof(FsBlock);

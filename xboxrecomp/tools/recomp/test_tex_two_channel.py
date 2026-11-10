@@ -64,10 +64,11 @@ int main(void) {
     check(0x1A, 0, 0, 0, 0x11222222u);      /* A8L8: A=11, L=22 */
     check(0x1A, 0, 1, 1, 0x77888888u);
     check(0x20, 4, 1, 0, 0x33444444u);      /* LIN_A8L8 */
-    check(0x28, 0, 0, 1, 0xFF005566u);      /* G8B8: G=55, B=66 */
-    check(0x17, 4, 1, 1, 0xFF007788u);
-    check(0x29, 0, 1, 0, 0xFF330044u);      /* R8B8: R=33, B=44 */
-    check(0x16, 4, 0, 0, 0xFF110022u);
+    /* G8B8 and R8B8 are signed (bump offsets), stored biased: x ^ 0x80. */
+    check(0x28, 0, 0, 1, 0xFF00D5E6u);      /* G8B8: G=55, B=66 */
+    check(0x17, 4, 1, 1, 0xFF00F708u);      /* G=77, B=88 (-120) */
+    check(0x29, 0, 1, 0, 0xFFB300C4u);      /* R8B8: R=33, B=44 */
+    check(0x16, 4, 0, 0, 0xFF9100A2u);
     /* AL8: high nibble alpha, low nibble luminance. */
     g_mem[0x100] = 0x3C; g_mem[0x101] = 0xF0;
     check(0x01, 0, 0, 0, 0x33CCCCCCu);

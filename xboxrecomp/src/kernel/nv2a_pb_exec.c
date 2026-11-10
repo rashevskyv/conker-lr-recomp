@@ -1625,13 +1625,17 @@ static int sample_texture(const Texture *t, uint32_t u, uint32_t v, uint32_t *ar
         *argb = ((t >> 8) << 24) | (l << 16) | (l << 8) | l;
         return 1;
     }
+    /* G8B8 (D3D's V8U8) and R8B8 hold signed bytes: bump-map offsets. They
+     * are stored biased (x ^ 0x80), so the GPU's filter works on a
+     * continuous value -- two's complement would filter +1 and -1 to -128.
+     * The BUMPENVMAP shader takes the bias off (gl_psh.c, u_bs). */
     case 0x17: {                                    /* LIN_G8B8 */
-        uint32_t t = ((const uint16_t *)p)[u];
+        uint32_t t = ((const uint16_t *)p)[u] ^ 0x8080u;
         *argb = 0xFF000000u | ((t >> 8) << 8) | (t & 0xFF);
         return 1;
     }
     case 0x16: {                                    /* LIN_R8B8 */
-        uint32_t t = ((const uint16_t *)p)[u];
+        uint32_t t = ((const uint16_t *)p)[u] ^ 0x8080u;
         *argb = 0xFF000000u | ((t >> 8) << 16) | (t & 0xFF);
         return 1;
     }
@@ -3636,6 +3640,10 @@ static void raw_batch(void)
         fprintf(stderr, "[FTRACE]   tex addr %08X %08X %08X %08X filt %08X %08X border %08X %08X\n",
                 s_reg[0x1B08 / 4], s_reg[0x1B48 / 4], s_reg[0x1B88 / 4], s_reg[0x1BC8 / 4],
                 s_reg[0x1B14 / 4], s_reg[0x1B54 / 4], s_reg[0x1B24 / 4], s_reg[0x1B64 / 4]);
+        /* Fog: enable, mode, colour, the three SET_FOG_PARAMS floats. */
+        fprintf(stderr, "[FTRACE]   fog en %u mode %04X color %08X params %08X %08X %08X\n",
+                s_reg[0x02A4 / 4], s_reg[0x029C / 4], s_reg[0x02A8 / 4],
+                s_reg[0x09C0 / 4], s_reg[0x09C4 / 4], s_reg[0x09C8 / 4]);
         {   /* Register combiners: control, then per stage colour ICW/OCW,
              * alpha ICW/OCW and the two factors -- what decides a pass's
              * output alpha. */
