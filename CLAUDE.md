@@ -714,7 +714,7 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
-- **2026-11-10 · Review after v0.57.0: open-items page https://claude.ai/artifact/RAm1jhqM3KXyu7fmatGgLu; test build 0.57.1-rv (gbatemp17 3e2cfd4 + 74f6d88, local, not pushed; NOT on the console yet: its FTP refused connections, a waiting job pushes it).**
+- **2026-11-10 · Review after v0.57.0: open-items page https://claude.ai/artifact/RAm1jhqM3KXyu7fmatGgLu; test build 0.57.1-rv (gbatemp17 3e2cfd4 + 74f6d88, local, not pushed; on the console as `/switch/clx/clx-vulkan-0.57.1-rv.nro`, SHA-1 read back; not yet played).**
   Report source: scratchpad `conker-open-items.html`; evidence `E:\conker-data\review1110\`. Test NRO `out/clx-vulkan-0.57.1-rv.nro`, sha1
   6584e55ee2fbe58e9fd22be395db564519927e80, version string `0.57.1-rv-vk` (ELF `/root/clx/elf/clx-vulkan-6584e55e.elf`); goes to the console as
   `/switch/clx/clx-vulkan-0.57.1-rv.nro` (own name; `clx-vulkan.nro` stays the user-verified 0.56.6-g17 = release code). GL NRO not built.
