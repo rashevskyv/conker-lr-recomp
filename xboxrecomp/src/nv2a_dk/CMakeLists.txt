@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.20)
+project(nv2a_dk C)
+
+# deko3d renderer for the pushbuffer executor (Switch only; skeleton, see
+# nv2a_dk.c). Same shader generators as nv2a_vk, in their Vulkan dialect; the
+# shaders come precompiled (DKSH from tools/deko3d/k1.py), no compiler at run
+# time. Not wired into the game build yet: build it on its own with
+#   cmake -S xboxrecomp/src/nv2a_dk -B <dir> -G Ninja
+#         -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/Switch.cmake && ninja -C <dir>
+if(NOT NINTENDO_SWITCH)
+    message(FATAL_ERROR "nv2a_dk needs the Switch toolchain (deko3d)")
+endif()
+add_library(xbox_nv2a_dk STATIC
+    nv2a_dk.c
+    ../nv2a_gl/gl_vsh.c
+    ../nv2a_gl/gl_psh.c
+)
+target_include_directories(xbox_nv2a_dk PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(xbox_nv2a_dk PUBLIC deko3d nx)
+target_compile_options(xbox_nv2a_dk PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -O2)

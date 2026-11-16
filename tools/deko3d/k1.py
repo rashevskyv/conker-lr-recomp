@@ -10,6 +10,11 @@ Chain (all on the PC, nothing from the game itself):
   2. uam_glsl(): the rewrite for uam (rules below), the same text a deko3d back end would hand uam.
   3. uam -> <out>/dksh/<hash>.dksh; a program passes when all three of its stages compile.
 Gate: 95 % of the programs. Report: <out>/report.txt (and stdout).
+
+    python3 tools/deko3d/k1.py --glsl-dir <console missing/> --uam <uam> --out <dir>
+
+compiles the texts nv2a_dk wrote to missing/ (<hash>.vert|.frag, Vulkan GLSL as generated) instead; copy
+<out>/dksh/*.dksh to sdmc:/switch/clx/dksh/.
 """
 import argparse, collections, os, re, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
@@ -73,7 +78,9 @@ def reason(err):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--vkprog', required=True)
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument('--vkprog')
+    src.add_argument('--glsl-dir')
     ap.add_argument('--spirv')
     ap.add_argument('--uam', required=True)
     ap.add_argument('--out', required=True)
@@ -83,13 +90,20 @@ def main():
     for d in (glsl, uamd, dksh):
         os.makedirs(d, exist_ok=True)
 
-    exe = os.path.join(a.out, 'prog2glsl')
-    subprocess.run(['gcc', '-O1', '-I', TK, os.path.join(HERE, 'prog2glsl.c'),
-                    os.path.join(TK, 'nv2a_gl', 'gl_vsh.c'), os.path.join(TK, 'nv2a_gl', 'gl_psh.c'),
-                    '-o', exe], check=True)
-    gen = subprocess.run([exe, a.vkprog, glsl] + ([a.spirv] if a.spirv else []),
-                         check=True, capture_output=True, text=True).stdout
-    progs = [l.split()[1:] for l in open(os.path.join(glsl, 'programs.txt'))]
+    if a.glsl_dir:
+        texts = [n for n in os.listdir(a.glsl_dir) if n.endswith(('.vert', '.frag'))]
+        for n in texts:
+            with open(os.path.join(a.glsl_dir, n), 'rb') as f, open(os.path.join(glsl, n), 'wb') as g:
+                g.write(f.read())
+        gen, progs = '%d texts from %s' % (len(texts), a.glsl_dir), [[os.path.splitext(n)[0]] for n in texts]
+    else:
+        exe = os.path.join(a.out, 'prog2glsl')
+        subprocess.run(['gcc', '-O1', '-I', TK, os.path.join(HERE, 'prog2glsl.c'),
+                        os.path.join(TK, 'nv2a_gl', 'gl_vsh.c'), os.path.join(TK, 'nv2a_gl', 'gl_psh.c'),
+                        '-o', exe], check=True)
+        gen = subprocess.run([exe, a.vkprog, glsl] + ([a.spirv] if a.spirv else []),
+                             check=True, capture_output=True, text=True).stdout
+        progs = [l.split()[1:] for l in open(os.path.join(glsl, 'programs.txt'))]
 
     def one(name):
         stem, ext = os.path.splitext(name)
