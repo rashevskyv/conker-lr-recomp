@@ -30,6 +30,12 @@
 #   FFMPEG_DIR       VP6-only LGPL FFmpeg for the movies (tools/build_ffmpeg_vp6.sh
 #                    switch; default /root/clx/ffmpeg-vp6-switch). Without
 #                    it the lifted (slow) decoder plays them.
+#   WARM_CACHE=<dir> Vulkan only: stage the warm shader cache vkprog.bin,
+#                    vkspirv.bin, vkpipes.bin from <dir> (a console's, e.g.
+#                    /mnt/e/conker-data/review1110/console-1110) next to the
+#                    NRO when the card has none. They hold guest state and
+#                    SPIR-V only, no game data. Never vkpipecache.bin: that is
+#                    the driver's own binaries, it rebuilds them itself.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -76,6 +82,11 @@ fail() { echo "error: $*" >&2; exit 1; }
 [ -f "$DEVKITPRO/portlibs/switch/include/SDL2/SDL.h" ] || fail "switch-sdl2 missing"
 [ -f "$GEN/recomp_funcs.h" ] || fail "no generated code in $GEN (run tools/regen.sh)"
 [ -f "$GAME/default.xbe" ] || fail "no extracted disc in $GAME"
+WARM_FILES=(vkprog.bin vkspirv.bin vkpipes.bin)
+if [ -n "${WARM_CACHE:-}" ]; then
+    [ "$VK" = "1" ] || fail "WARM_CACHE is for the Vulkan build (the GL one keeps progcache.bin)"
+    for f in "${WARM_FILES[@]}"; do [ -f "$WARM_CACHE/$f" ] || fail "no $f in $WARM_CACHE"; done
+fi
 # The icon and the GL loader's logo come from the XBE's own title image; they
 # are made here from the user's default.xbe, never kept in git.
 if [ ! -f "$REPO/src/logo.h" ] || [ ! -f "$REPO/assets/icon.jpg" ]; then
@@ -101,6 +112,10 @@ mkdir -p "$DEST/game"
 cp "$BUILD/clx_recomp.nro" "$DEST/$NRO_NAME"
 # Default settings, only when the card has none (edits there are kept).
 [ -f "$DEST/clx_env.txt" ] || cp "$REPO/switch/clx_env.txt" "$DEST/clx_env.txt"
+# Warm shader cache, only when the card has none (a card's own cache is newer).
+if [ -n "${WARM_CACHE:-}" ]; then
+    for f in "${WARM_FILES[@]}"; do [ -f "$DEST/$f" ] || cp "$WARM_CACHE/$f" "$DEST/$f"; done
+fi
 # The disc image is 2.6 GB: copy only what changed.
 rsync -a --size-only "$GAME/" "$DEST/game/" --exclude '*_analysis.json' --exclude UDATA --exclude TDATA --exclude CACHE
 echo
