@@ -714,6 +714,33 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-11-17 · deko3d port, branch `deko3d-port` (worktree `D:\git\dev\renut-wt\conker`, local, not pushed): K5 warm cache, K1 gate passed, K2-K4 skeleton.**
+  Why: the Vulkan build stutters ("jelly") when NVK compiles a new program at draw time. deko3d takes Maxwell code precompiled on the PC.
+  - **K5.** `switch/build.sh` `WARM_CACHE=<dir>` (Vulkan only) stages `vkprog.bin`, `vkspirv.bin`, `vkpipes.bin` next to the NRO when the
+    card has none; never `vkpipecache.bin`. No default: a plain build ships no cache. Source used: the console's cache
+    `E:\conker-data\review1110\console-1110\` (vkprog 6.3 MB = 2804 records, 305 unique; vkspirv 16 MB, 602 entries; vkpipes 584 KB).
+    The records are guest state and SPIR-V only. Checked with a stubbed toolchain (staged, a card's own file kept, GL and a missing dir
+    fail). The release zip is made outside the repo (`E:\conker-data\release\r057\pkg.sh`, copies by name): the next release must add
+    `cp $SD/switch/clx/vk{prog,spirv,pipes}.bin $R/pkg/switch/clx/`, and its game-file check (`grep ... \.bin$`) then counts these three.
+  - **K1 (gate 95 %): PASSED, 305/305 programs = 100 %.** `tools/deko3d/k1.py` (+ `prog2glsl.c`): each unique vkprog.bin record -> the
+    Vulkan GLSL nv2a_vk makes (gl_vsh.c/gl_psh.c, Vulkan mode, depth clamp on) -> uam rewrite -> uam -> DKSH. 141 vertex + 308
+    fragment texts (fragment = with and without the alpha test), 449/449 compiled, 0 warnings, 1.2 MB DKSH; the 4 fixed shaders of
+    nv2a_vk.c (push constants, `gl_VertexIndex`) also compile (4/4). Text hashes equal the console's vkspirv.bin keys for 141/141
+    vertex and 289/308 fragment texts; the 19 others are all no-alpha-test variants the console never built, so the cache is not stale.
+    uam rewrite: no `set`, bindings per stage and class in declaration order (vertex UBO 0 VsU, 1 VsC; fragment textures 0-3, UBO 0
+    FsU), push constants -> std140 UBO 15, `gl_VertexIndex`/`gl_InstanceIndex` -> `gl_VertexID`/`gl_InstanceID`. VsC (192 x 16 vec4 =
+    48 KB) fits a 64 KB UBO. uam: renut base `app/thirdparty/uam` unchanged, built in WSL into `D:\git\dev\renut-ref\uam-build`
+    (`cmake -S .../uam -B D:/git/dev/renut-ref/uam-build -G Ninja -DCMAKE_BUILD_TYPE=Release && ninja uam_tool`; removed after the
+    run). Run: `python3 tools/deko3d/k1.py --vkprog vkprog.bin --spirv vkspirv.bin --uam <uam> --out <dir>`; `--glsl-dir <missing/>`
+    compiles texts nv2a_dk dumped.
+  - `prog_cmp_glsl` moved from nv2a_vk.c to gl_vsh.c (`nv2a_gl_vsh_cmp`): nv2a_vk, nv2a_dk and prog2glsl must hash the same text.
+  - **K2-K4 skeleton** `xboxrecomp/src/nv2a_dk` (own CMake project, Switch toolchain; not wired into the game build): device, queue,
+    8 MB code block; draw_raw makes the text, looks up `<cache>/dksh/<hash>.vert|frag.dksh`, skips a draw without DKSH and writes the
+    text once to `<cache>/missing/`. No vertex/uniform/texture upload, no render targets, no draw, no present: black screen. Picture
+    correctness cannot be checked without a console run.
+    Proven: `libxbox_nv2a_dk.a` compiles with the Switch toolchain (deko3d 0.5.0, no warnings) and `libxbox_nv2a_vk.a` still compiles
+    after the CMP move; K1 gives the same numbers after it. Not proven: the NRO link (nv2a_dk is not in the game build) and any run.
+    Next (K5+): vertex/UBO/texture upload, render targets and state, the draw, present; wire `NFSU2_DEKO3D` into the CMake and main.c.
 - **2026-11-10 · Review after v0.57.0: open-items page https://claude.ai/artifact/RAm1jhqM3KXyu7fmatGgLu; test build 0.57.1-rv (gbatemp17 3e2cfd4 + 74f6d88, local, not pushed; on the console as `/switch/clx/clx-vulkan-0.57.1-rv.nro`, SHA-1 read back; not yet played).**
   Report source: scratchpad `conker-open-items.html`; evidence `E:\conker-data\review1110\`. Test NRO `out/clx-vulkan-0.57.1-rv.nro`, sha1
   6584e55ee2fbe58e9fd22be395db564519927e80, version string `0.57.1-rv-vk` (ELF `/root/clx/elf/clx-vulkan-6584e55e.elf`); goes to the console as
