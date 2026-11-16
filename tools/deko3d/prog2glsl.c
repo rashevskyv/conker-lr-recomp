@@ -33,48 +33,6 @@ static uint64_t text_hash(const char *t, uint32_t stage)   /* nv2a_vk.c */
     return h;
 }
 
-/* nv2a_vk.c prog_cmp_glsl, copied: it is static there. */
-static void prog_cmp_glsl(char *src, size_t cap, uint16_t m)
-{
-    static const char fn[] =
-        "vec4 nv2a_cmp(uint u) {\n"
-        "    return vec4(float(int(u << 21) >> 21) / 1023.0, float(int(u << 10) >> 21) / 1023.0,\n"
-        "                float(int(u) >> 22) / 511.0, 1.0);\n"
-        "}\n";
-    char from[64], to[96], init[512];
-    size_t ni = 0;
-    uint32_t a;
-    char *at;
-    init[0] = 0;
-    for (a = 0; a < 16; a++) {
-        size_t lf, lt, len;
-        if (!(m & (1u << a)))
-            continue;
-        snprintf(from, sizeof from, "layout(location = %u) in vec4 v%u;\n", a, a);
-        snprintf(to, sizeof to, "layout(location = %u) in uint v%u_cmp;\nvec4 v%u;\n", a, a, a);
-        if (!(at = strstr(src, from)))
-            continue;
-        lf = strlen(from); lt = strlen(to); len = strlen(src);
-        if (len + lt - lf + 1 > cap)
-            return;
-        memmove(at + lt, at + lf, len - (size_t)(at - src) - lf + 1);
-        memcpy(at, to, lt);
-        ni += (size_t)snprintf(init + ni, sizeof init - ni, "    v%u = nv2a_cmp(v%u_cmp);\n", a, a);
-    }
-    if (!ni || !(at = strstr(src, "void main() {\n")))
-        return;
-    {
-        size_t len = strlen(src), lfn = sizeof fn - 1, head = (size_t)(at - src);
-        size_t lm = strlen("void main() {\n");
-        if (len + lfn + ni + 1 > cap)
-            return;
-        memmove(at + lfn + lm + ni, at + lm, len - head - lm + 1);
-        memmove(at + lfn, at, lm);
-        memcpy(at, fn, lfn);
-        memcpy(at + lfn + lm, init, ni);
-    }
-}
-
 /* ponytail: linear scans over a few thousand hashes; a hash set if records grow 100x */
 static uint64_t *s_seen;
 static size_t s_nseen, s_cap;
@@ -193,7 +151,7 @@ int main(int argc, char **argv)
             n += (size_t)k;
             snprintf(vsrc + n, sizeof vsrc - n, "%s", nv2a_gl_vsh_main_program());
             if (cmpm)
-                prog_cmp_glsl(vsrc, sizeof vsrc, cmpm);
+                nv2a_gl_vsh_cmp(vsrc, sizeof vsrc, cmpm);
         } else {
             snprintf(vsrc + n, sizeof vsrc - n, "%s", nv2a_gl_vsh_fixed());
         }

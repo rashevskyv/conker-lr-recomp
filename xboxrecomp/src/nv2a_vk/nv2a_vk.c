@@ -2367,7 +2367,7 @@ typedef struct {
 } ProgRec;
 
 /* Vertex attributes a program reads as packed CMP normals (type 6, fed as
- * R32_UINT and unpacked in the shader, prog_cmp_glsl). Part of the program's
+ * R32_UINT and unpacked in the shader, nv2a_gl_vsh_cmp). Part of the program's
  * key; stored in a record's xform word above bit 16. Programs only: fixed
  * function converts them (upload_vertices). */
 static uint16_t s_prewarm_cmpm;
@@ -2386,50 +2386,7 @@ static uint16_t prog_cmp_mask(const Nv2aRawBatch *b)
     return m;
 }
 
-/* The program text with each CMP input read as a uint and unpacked into the
- * vN the program uses: x, y 11-bit and z 10-bit signed, w 1 (as the
- * executor's own fetch_attr). */
-static void prog_cmp_glsl(char *src, size_t cap, uint16_t m)
-{
-    static const char fn[] =
-        "vec4 nv2a_cmp(uint u) {\n"
-        "    return vec4(float(int(u << 21) >> 21) / 1023.0, float(int(u << 10) >> 21) / 1023.0,\n"
-        "                float(int(u) >> 22) / 511.0, 1.0);\n"
-        "}\n";
-    char from[64], to[96], init[512];
-    size_t ni = 0;
-    uint32_t a;
-    char *at;
-    init[0] = 0;
-    for (a = 0; a < NV2A_RAW_ATTRS; a++) {
-        size_t lf, lt, len;
-        if (!(m & (1u << a)))
-            continue;
-        snprintf(from, sizeof from, "layout(location = %u) in vec4 v%u;\n", a, a);
-        snprintf(to, sizeof to, "layout(location = %u) in uint v%u_cmp;\nvec4 v%u;\n", a, a, a);
-        if (!(at = strstr(src, from)))
-            continue;
-        lf = strlen(from); lt = strlen(to); len = strlen(src);
-        if (len + lt - lf + 1 > cap)
-            return;
-        memmove(at + lt, at + lf, len - (size_t)(at - src) - lf + 1);
-        memcpy(at, to, lt);
-        ni += (size_t)snprintf(init + ni, sizeof init - ni, "    v%u = nv2a_cmp(v%u_cmp);\n", a, a);
-    }
-    if (!ni || !(at = strstr(src, "void main() {\n")))
-        return;
-    {
-        size_t len = strlen(src), lfn = sizeof fn - 1, head = (size_t)(at - src);
-        size_t lm = strlen("void main() {\n");
-        if (len + lfn + ni + 1 > cap)
-            return;
-        /* the helper before main, the unpacking first thing in it */
-        memmove(at + lfn + lm + ni, at + lm, len - head - lm + 1);
-        memmove(at + lfn, at, lm);
-        memcpy(at, fn, lfn);
-        memcpy(at + lfn + lm, init, ni);
-    }
-}
+/* CMP inputs: nv2a_gl_vsh_cmp (gl_vsh.c), shared with nv2a_dk. */
 
 static void prog_rec_fill(ProgRec *rec, const Nv2aRawBatch *b, const Nv2aPshKey *pk)
 {
@@ -2537,7 +2494,7 @@ static VkProg *prog_get(const Nv2aRawBatch *b, const Nv2aPshKey *pk)
         n += (size_t)k;
         snprintf(vsrc + n, sizeof vsrc - n, "%s", nv2a_gl_vsh_main_program());
         if (cmpm)
-            prog_cmp_glsl(vsrc, sizeof vsrc, cmpm);
+            nv2a_gl_vsh_cmp(vsrc, sizeof vsrc, cmpm);
     } else {
         snprintf(vsrc + n, sizeof vsrc - n, "%s", nv2a_gl_vsh_fixed());
     }
