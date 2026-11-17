@@ -1881,12 +1881,14 @@ static void dk_draw_raw(const Nv2aRawBatch *b)
         return;
     s_drew_any = 1;
     p = prog_for(b);
-    /* Eden crash hunt: one line per draw from flip 60 on; with NFSU2_LOG_SYNC=1 each reaches the card. */
-    if (s_flips >= 60)
+    /* Eden crash hunt: one line per draw, flips 100..140 only, flushed at once. */
+    if (s_flips >= 100 && s_flips <= 140)
         LOGE("draw %u flip %u: prim %u idx %u->%u vtx %u prog %d vs %016llx fs %016llx%s attr %04x direct %04x xform %u\n",
              s_draws, s_flips, b->prim, n, nout, b->vertex_count, (int)(p - s_prog),
              (unsigned long long)p->vh, (unsigned long long)p->fh,
              p->vs && p->fs ? "" : " NO-DKSH", b->attr_present, b->attr_direct, b->xform);
+    if (s_flips >= 100 && s_flips <= 140)
+        fflush(stderr);
     if (!p->vs || !p->fs) {
         s_skipped++;                    /* K4: no DKSH, no draw; the frame goes on */
         return;
@@ -2002,9 +2004,11 @@ static void dk_draw_raw(const Nv2aRawBatch *b)
         dkCmdBufBindIdxBuffer(s_cb, DkIdxFormat_Uint32, F->gpu + at);
     }
     dkCmdBufDrawIndexed(s_cb, s_prims[b->prim], nout, 1, 0, 0, 0);
-    if (s_flips >= 60)
+    if (s_flips >= 100 && s_flips <= 140) {
         LOGE("  recorded: ring used %u KB, vbuf gpu %llx, ibuf gpu %llx\n", F->used >> 10,
              (unsigned long long)s_dl_vg, (unsigned long long)(F->gpu + s_dl_ib));
+        fflush(stderr);
+    }
     s_ready_draws++;
     if (!s_prim_runs[b->prim]++ && (b->prim == 3 || b->prim >= 8))
         LOGE("first run of NV2A prim %u (%u idx -> %u) at flip %u\n", b->prim, n, nout, s_flips);
