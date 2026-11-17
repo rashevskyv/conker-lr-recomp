@@ -354,6 +354,7 @@ typedef struct {
     uint16_t   cmpm;
     Nv2aPshKey pk;
     const DkShader *vs, *fs;            /* NULL: no DKSH (draw skipped) */
+    uint64_t   vh, fh;                  /* text hashes (the DKSH file names), for the draw log */
 } DkProg;
 
 #define PROG_SLOTS 1024                 /* ponytail: linear search, Conker has ~305 programs; hash it if it shows in a profile */
@@ -403,6 +404,8 @@ static const DkProg *prog_for(const Nv2aRawBatch *b)
     }
     if ((nat ? nv2a_gl_psh_no_alpha_test(&pk, fsrc, sizeof fsrc) : nv2a_gl_psh(&pk, fsrc, sizeof fsrc)) < 0)
         return p;
+    p->vh = text_hash(vsrc, 0);
+    p->fh = text_hash(fsrc, 4);
     p->vs = shader_for(vsrc, 0);
     p->fs = shader_for(fsrc, 4);
     return p;
@@ -1636,6 +1639,9 @@ static void attr_to_float4(const Nv2aRawBatch *b, uint32_t a, uint32_t v, float 
 
 /* Stored attributes as they are, the rest as float4, absent ones from
  * attr_const at stride 0; one vertex buffer per attribute. */
+static DkGpuAddr s_dl_vg;               /* draw log: last vertex upload, index offset */
+static uint32_t s_dl_ib;
+
 static void upload_vertices(const Nv2aRawBatch *b)
 {
     VRun run[NV2A_RAW_ATTRS];
@@ -1689,6 +1695,7 @@ static void upload_vertices(const Nv2aRawBatch *b)
             }
     }
     memcpy(dst + const_at, b->attr_const, NV2A_RAW_ATTRS * 16);
+    s_dl_vg = g;
 
     for (a = 0; a < NV2A_RAW_ATTRS; a++) {
         va[a].bufferId = a;
@@ -1874,6 +1881,12 @@ static void dk_draw_raw(const Nv2aRawBatch *b)
         return;
     s_drew_any = 1;
     p = prog_for(b);
+    /* Eden crash hunt: one line per draw from flip 60 on; with NFSU2_LOG_SYNC=1 each reaches the card. */
+    if (s_flips >= 60)
+        LOGE("draw %u flip %u: prim %u idx %u->%u vtx %u prog %d vs %016llx fs %016llx%s attr %04x direct %04x xform %u\n",
+             s_draws, s_flips, b->prim, n, nout, b->vertex_count, (int)(p - s_prog),
+             (unsigned long long)p->vh, (unsigned long long)p->fh,
+             p->vs && p->fs ? "" : " NO-DKSH", b->attr_present, b->attr_direct, b->xform);
     if (!p->vs || !p->fs) {
         s_skipped++;                    /* K4: no DKSH, no draw; the frame goes on */
         return;
@@ -1985,9 +1998,13 @@ static void dk_draw_raw(const Nv2aRawBatch *b)
             if (b->prim == 3)
                 o[n] = b->indices[0];
         }
+        s_dl_ib = at;
         dkCmdBufBindIdxBuffer(s_cb, DkIdxFormat_Uint32, F->gpu + at);
     }
     dkCmdBufDrawIndexed(s_cb, s_prims[b->prim], nout, 1, 0, 0, 0);
+    if (s_flips >= 60)
+        LOGE("  recorded: ring used %u KB, vbuf gpu %llx, ibuf gpu %llx\n", F->used >> 10,
+             (unsigned long long)s_dl_vg, (unsigned long long)(F->gpu + s_dl_ib));
     s_ready_draws++;
     if (!s_prim_runs[b->prim]++ && (b->prim == 3 || b->prim >= 8))
         LOGE("first run of NV2A prim %u (%u idx -> %u) at flip %u\n", b->prim, n, nout, s_flips);
