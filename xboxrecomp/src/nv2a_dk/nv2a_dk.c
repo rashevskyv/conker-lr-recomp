@@ -1121,6 +1121,11 @@ static uint32_t tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t h, uin
     if (bc && color == 0x0C) fmt = DkImageFormat_RGBA_BC1;
     if (bc && color == 0x0E) fmt = DkImageFormat_RGBA_BC2;
     if (bc && color == 0x0F) fmt = DkImageFormat_RGBA_BC3;
+    /* ponytail: one level of one layer goes through the ring at once; a
+     * larger one (4096x4096 decoded = 64 MB) samples the dummy. Upload in
+     * slices if a title needs it. */
+    if ((uint64_t)w * h * 4 > DK_DATA_BYTES - (64u << 10))
+        return face ? s_dummy_cube.slot : s_dummy.slot;
 
     for (i = s_tex_head[tex_bucket(va, color, w, h)]; i; i = s_tex_next[i - 1]) {
         DkTex *c = &s_tex[i - 1];

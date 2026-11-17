@@ -761,6 +761,16 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
     - Provoking vertex = first (Vulkan's default); depth clamp on, as nv2a_vk's pipelines.
     - Swapchain fixed 1280x720 RGBA8 (no docked 1080p); one memory block per image; no HwCompression on surfaces.
     - Sampler table full (512 keys) -> sampler 0. Image descriptors full (4096) -> the image is not made (the dummy is sampled).
+    - Surfaces are RGBA8 (nv2a_vk: B8G8R8A8); the swapchain is RGBA8 too, so the present blit is format to format. Sampling reads
+      the same channels; only a byte-level reinterpretation would differ. Depth is Z24S8 as nv2a_vk's D24S8.
+    - A texture level larger than the data ring minus 64 KB (4096x4096 decoded = 64 MB) samples the dummy; nv2a_vk's 48 MB ring
+      fails the same allocation and skips the upload.
+    - Vertex formats are not queried for support (nv2a_vk asks the device and converts unsupported ones to float4); Maxwell
+      fetches all formats used here.
+    - Zcull: left as deko3d sets it with a depth target; nothing in nv2a_vk maps to it.
+    - Missing DKSH: `<cache>/missing/<hash16>.vert|.frag` plus one line per text in `<cache>/missing/missing.log`
+      (`<hash16> vert|frag flip <n>`), written every 60 flips. Without `<cache>/dksh/` every draw is skipped (black screen); the DKSH
+      come from `tools/deko3d/k1.py` (K1 above).
     - The NRO still links `libxbox_nv2a_vk.a` for the `nv2a_vk_*` menu variables (aniso and cube maps are read from them).
 - **2026-11-10 · Review after v0.57.0: open-items page https://claude.ai/artifact/RAm1jhqM3KXyu7fmatGgLu; test build 0.57.1-rv (gbatemp17 3e2cfd4 + 74f6d88, local, not pushed; on the console as `/switch/clx/clx-vulkan-0.57.1-rv.nro`, SHA-1 read back; not yet played).**
   Report source: scratchpad `conker-open-items.html`; evidence `E:\conker-data\review1110\`. Test NRO `out/clx-vulkan-0.57.1-rv.nro`, sha1
