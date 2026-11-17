@@ -752,7 +752,7 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
       overlay are not shown), no OSD, no frame pacing, no dumps; `RECOMP_VK_MIPS`/`RECOMP_VK_SKIP_BLEND`/`RECOMP_VK_NAT` not read.
     - Cube maps made of rendered faces (`cube_from_surfaces`, car-style reflections) sample a transparent black dummy cube.
     - A texture stage that reads a depth buffer (`depth_as_color`) samples the 2D dummy: Conker's depth of field is affected.
-    - No instancing and no uniform/state/descriptor caches: one `dkCmdBufDrawIndexed` per batch, all state re-sent per draw.
+    - No instancing: one `dkCmdBufDrawIndexed` per batch. Since 2026-11-17 binds equal to the last ones in the list are skipped (see below).
     - Line loops and quads are rewritten as nv2a_vk does (`prim_indices`): strip + first index, 6 indices per quad. Indices always
       32-bit. (Before 2026-11-17 they went to Maxwell natively; see the Eden crash entry below.)
     - Linear (pitch) textures are packed tight on the CPU before the copy; nv2a_vk copies with a row length.
@@ -788,6 +788,33 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
     our log ends at 10.025 s, the last `[DK]` line is flip 60 at 6.5 s: 1789 draws, all run, 0 skipped; quads 544 and quad strips
     232 already from flip 1-2, so quads/strips do not cause it. Eden's own log stopped at 2.8 s (not flushed): no crash line.
     Next: find what changes between flip 60 and ~flip 110 (e.g. a per-draw log near 10 s, or Eden with `use_debug_asserts`/flushed log).
+  - **Command-chunk overrun in deko3d 0.5.0 (2026-11-17; likely cause of `topology=1522` and of the Eden crash, NOT proven by a run).**
+    Run of `out-dk4\clx-deko3d-0.dk4-late.nro`: crash 0xC0000409 at ~35 s wall; our log stops 1308 draws into flip 125 (draw 82888; flip
+    124 had 1497). "ring 16985 KB" in the draw log is `F->used`, the 48 MB data ring (35 %), not command memory; commands, calculated as
+    draws x 1084 B, were ~1.4-1.7 MB per flip of 8 MB, so no mid-frame flush is expected (its counter prints only every 300 flips); the
+    whole log has no "command memory exhausted", "error state" or "GPU 2 s late" line. Source read (`/root/deko3d-src`,
+    v0.5.0 tag and HEAD the same): `dkCmdBufBindVtxBuffers` does `reserve(5*numBuffers)` but writes 6 words per buffer (two 3-word `Cmd` with an
+    `Iova`). Our 16 buffers write 96 words against 80 reserved; when 81..95 words are left in a 512 KB chunk it writes 1..15 words past
+    `m_cmdEnd` (user cmdbufs have 0 reserved words). The chunks are contiguous in one memblock, so the next chunk's first commands
+    (`BindIdxBuffer`, then the `DrawIndexed` macro) overwrite that tail, while the old gpfifo entry still counts it. The old entry then ends
+    in a mix of the cut `VertexArray` commands and the new `BindIdxBuffer`/`DrawIndexed` words; how the parser reads them depends on Eden.
+    A macro that takes the `BindIdxBuffer` header 0x200205F2 as its first parameter gives topology 0x5F2 = 1522, as Eden logged twice:
+    consistent, not derived word for word. Other cuts give garbage counts/addresses (hypothesis: Eden's crash, and the ~1.9 GB of `Unmapped
+    Device ReadBlock`). Expected rate from the numbers: ~3 chunk ends per flip, ~15/271 of them in the window: about one overrun per 5 flips.
+    Check on the next Eden run: no `topology=1522` line; if it is still there, this hypothesis is wrong.
+    Fix (nv2a_dk.c `DK_CMD_SLACK`): each chunk is given to deko3d 4 KB short of its 512 KB stride, so an overrun lands in unused memory.
+  - **Bind cache and program key (same day).** Per draw before: ~271 command words (1084 B: shaders 28, rasterizer 15, colour/blend/depth/
+    stencil/bias 31, scissor 3, 3 UBOs 15, textures 7, vertex attrib state 33, buffer state 32, 16 vertex buffers 96, index 4, draw 7) and
+    4352 B of data ring for a 4-vertex strip (VsU 256 + VsC 3072 + FsU 512 aligned + vertices/constants). Now every bind is compared by
+    value with what the current list last sent (`dc_same`, `ubo_bind`; cleared in `list_start` and before the present) and skipped when equal;
+    VsU/VsC/FsU and the absent-attribute constants are uploaded only when their bytes change; vertex buffers are bound one by one, only the
+    changed ones. A repeated draw (same program/state/textures, new VsC, 5 attributes) is ~46 words (184 B) and ~3.3 KB of data; with the same
+    VsC ~41 words and ~0.2 KB. Worst case (all changed) stays 271 words. Program table: keyed by the vertex program words (`prog_hash`, as
+    nv2a_vk's `prog_get`) instead of `vp_prog_gen`; the draw log showed 145-250 new table slots per flip for 70-85 real shader pairs (the
+    1024-slot table wrapped every ~5 flips), so the GLSL texts were regenerated and hashed every frame. Check: the `prog` index in the draw
+    log stops climbing (distinct indices per flip near the 70-85 vs+fs pairs). The real mix of repeated and changed draws is not measured.
+    Not done: merging tstrip draws. The per-draw log (flips 100-140, two flushes per draw) is still in: judge speed outside those flips.
+    NRO `out-dk5\clx-deko3d-0.dk5-bind.nro` sha1 74db4675b231fcd6136b647c4b2081690ec82799 (version `0.dk5-bind`). Not run.
 - **2026-11-10 · Review after v0.57.0: open-items page https://claude.ai/artifact/RAm1jhqM3KXyu7fmatGgLu; test build 0.57.1-rv (gbatemp17 3e2cfd4 + 74f6d88, local, not pushed; on the console as `/switch/clx/clx-vulkan-0.57.1-rv.nro`, SHA-1 read back; not yet played).**
   Report source: scratchpad `conker-open-items.html`; evidence `E:\conker-data\review1110\`. Test NRO `out/clx-vulkan-0.57.1-rv.nro`, sha1
   6584e55ee2fbe58e9fd22be395db564519927e80, version string `0.57.1-rv-vk` (ELF `/root/clx/elf/clx-vulkan-6584e55e.elf`); goes to the console as

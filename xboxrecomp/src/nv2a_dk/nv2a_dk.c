@@ -61,6 +61,12 @@
 #define DK_FRAMES     2
 #define DK_CMD_CHUNK  (512u << 10)
 #define DK_CMD_CHUNKS 16                /* 8 MB of commands per frame */
+/* Unused tail of each chunk: deko3d 0.5.0 dkCmdBufBindVtxBuffers reserves 5
+ * words per buffer and writes 6, so near a chunk end it writes up to 15 words
+ * past the end; without this tail they land on the next chunk's first
+ * commands (CLAUDE.md, Eden crash, chunk overrun). */
+#define DK_CMD_SLACK  4096
+#define DK_CMD_USE    (DK_CMD_CHUNK - DK_CMD_SLACK)
 #define DK_DATA_BYTES (48u << 20)       /* nv2a_vk's RING_BYTES */
 #define DK_MAX_IMG    4096              /* image descriptors */
 #define DK_MAX_SAMP   512               /* sampler descriptors */
@@ -350,7 +356,7 @@ static uint16_t cmp_mask(const Nv2aRawBatch *b)
 /* A program: its key (as nv2a_vk's VkProg + PipeKey.nat) and its two shaders. */
 typedef struct {
     uint32_t   used, nat;
-    uint32_t   vgen;                    /* vp_prog_gen the key was made from */
+    uint64_t   vkey;                    /* vertex program words' hash, 0 fixed function */
     uint16_t   cmpm;
     Nv2aPshKey pk;
     const DkShader *vs, *fs;            /* NULL: no DKSH (draw skipped) */
@@ -361,23 +367,48 @@ typedef struct {
 static DkProg s_prog[PROG_SLOTS];
 static uint32_t s_nprog;
 
+/* nv2a_vk.c prog_hash: the program words from vp_start to the end flag. */
+static uint64_t prog_hash(const Nv2aRawBatch *b)
+{
+    uint64_t h = 1469598103934665603ull;
+    uint32_t pc, k;
+    for (pc = b->vp_start; pc < b->vp_slots; pc++) {
+        for (k = 0; k < 4; k++)
+            h = (h ^ b->vp_program[pc][k]) * 1099511628211ull;
+        if (b->vp_program[pc][3] & 1)
+            break;
+    }
+    return h ? h : 1;
+}
+
 static const DkProg *prog_for(const Nv2aRawBatch *b)
 {
     static char vsrc[320 * 1024], fsrc[64 * 1024];
+    static uint32_t last_gen;
+    static uint64_t last_vkey;
     Nv2aPshKey pk;
     uint32_t nat, i;
     uint16_t cmpm = cmp_mask(b);
     const uint32_t *r = b->regs;
+    uint64_t vkey = 0;
     DkProg *p;
     size_t n;
 
     psh_key(r, &pk);
     /* nv2a_vk: ALPHA_TEST_ENABLE off or ALPHA_FUNC ALWAYS -> the no-discard fragment shader */
     nat = !r[0x300 / 4] || r[0x33C / 4] == 0x207;
+    /* Keyed by the program words as nv2a_vk's prog_get, not by vp_prog_gen:
+     * Conker reloads its programs every frame, a new gen each time. */
+    if (b->xform == 2) {
+        if (b->vp_prog_gen != last_gen || !last_vkey) {
+            last_vkey = prog_hash(b);
+            last_gen = b->vp_prog_gen;
+        }
+        vkey = last_vkey;
+    }
     for (i = 0; i < s_nprog; i++) {
         p = &s_prog[i];
-        if (p->nat == nat && p->cmpm == cmpm && p->vgen == (b->xform == 2 ? b->vp_prog_gen : 0) &&
-            !memcmp(&p->pk, &pk, sizeof pk))
+        if (p->nat == nat && p->cmpm == cmpm && p->vkey == vkey && !memcmp(&p->pk, &pk, sizeof pk))
             return p;
     }
     /* ponytail: a full table is cleared, not aged; the texts' DKSH stay loaded */
@@ -387,7 +418,7 @@ static const DkProg *prog_for(const Nv2aRawBatch *b)
     memset(p, 0, sizeof *p);
     p->nat = nat;
     p->cmpm = cmpm;
-    p->vgen = b->xform == 2 ? b->vp_prog_gen : 0;
+    p->vkey = vkey;
     p->pk = pk;
 
     n = (size_t)snprintf(vsrc, sizeof vsrc, "%s", nv2a_gl_vsh_prelude());
@@ -445,12 +476,47 @@ static int       s_copy_pending;        /* the copy or 2D engine wrote an image 
 static void cmd_addmem(void *user, DkCmdBuf cb, size_t min)
 {
     DkFrame *f = (DkFrame *)user;
-    if (f->chunks >= DK_CMD_CHUNKS || min > DK_CMD_CHUNK) {
+    if (f->chunks >= DK_CMD_CHUNKS || min > DK_CMD_USE) {
         /* room() flushes long before this: a single op larger than a chunk */
         LOGE("command memory exhausted (%u chunks, %zu wanted)\n", f->chunks, min);
         abort();
     }
-    dkCmdBufAddMemory(cb, f->cmd, f->chunks++ * DK_CMD_CHUNK, DK_CMD_CHUNK);
+    dkCmdBufAddMemory(cb, f->cmd, f->chunks++ * DK_CMD_CHUNK, DK_CMD_USE);
+}
+
+/* Bind cache: what the current command list last sent, by value. A bind
+ * whose bytes equal the last one is not sent again. list_start() forgets it
+ * all (new list, data ring reset). */
+enum { DC_SH, DC_RS, DC_CS, DC_CW, DC_BS, DC_BC, DC_DS, DC_ST, DC_DB, DC_SC, DC_TEX, DC_VA, DC_VS, DC_N };
+static uint8_t s_dc[DC_N][128], s_dc_ok[DC_N];
+
+static int dc_same(int k, const void *p, size_t n)
+{
+    if (n > sizeof s_dc[0])
+        return 0;
+    if (s_dc_ok[k] && !memcmp(s_dc[k], p, n))
+        return 1;
+    memcpy(s_dc[k], p, n);
+    s_dc_ok[k] = 1;
+    return 0;
+}
+
+/* Uniform blocks VsU, VsC, FsU and the absent-attribute constants as last
+ * uploaded (CPU copies: the ring is CPU-uncached), and the vertex buffers
+ * as last bound. */
+static uint8_t      s_ubo_last[3][192 * 16];
+static int          s_ubo_ok[3];
+static uint8_t      s_vc_last[16 * 16];
+static DkGpuAddr    s_vc_at;            /* 0: not in this list's ring */
+static DkBufExtents s_vb_last[16];
+static int          s_vb_ok;
+
+static void dc_forget(void)
+{
+    memset(s_dc_ok, 0, sizeof s_dc_ok);
+    memset(s_ubo_ok, 0, sizeof s_ubo_ok);
+    s_vc_at = 0;
+    s_vb_ok = 0;
 }
 
 /* What every command list starts with. */
@@ -466,6 +532,7 @@ static void list_start(void)
     dkCmdBufBarrier(s_cb, DkBarrier_None, DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image);
     s_desc_new = 0;
     s_list_gen++;
+    dc_forget();
 }
 
 static void garb_free(DkFrame *f)
@@ -484,7 +551,7 @@ static void frame_reset(DkFrame *f)
     garb_free(f);
     dkCmdBufClear(f->cb);
     f->chunks = 0;
-    dkCmdBufAddMemory(f->cb, f->cmd, f->chunks++ * DK_CMD_CHUNK, DK_CMD_CHUNK);
+    dkCmdBufAddMemory(f->cb, f->cmd, f->chunks++ * DK_CMD_CHUNK, DK_CMD_USE);
     f->used = 0;
 }
 
@@ -642,7 +709,8 @@ static void rt_forget(void)
 static void set_scissor(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 {
     DkScissor sc = { x, y, w, h };
-    dkCmdBufSetScissors(s_cb, 0, &sc, 1);
+    if (!dc_same(DC_SC, &sc, sizeof sc))
+        dkCmdBufSetScissors(s_cb, 0, &sc, 1);
 }
 
 static void set_viewport(uint32_t w, uint32_t h)
@@ -1451,8 +1519,15 @@ static void apply_state(const uint32_t *r, int has_depth)
     DkBlendState bs;
     DkDepthStencilState ds;
     uint32_t cm = r[0x358 / 4], m = 0, stest;
-    float bias = 0.0f, slope = 0.0f, c[4];
+    float bias = 0.0f, slope = 0.0f, c[4], db[2];
+    uint32_t st[3];
 
+    /* zeroed first: dc_same compares the padding too */
+    memset(&rs, 0, sizeof rs);
+    memset(&cs, 0, sizeof cs);
+    memset(&cw, 0, sizeof cw);
+    memset(&bs, 0, sizeof bs);
+    memset(&ds, 0, sizeof ds);
     dkRasterizerStateDefaults(&rs);
     rs.depthClampEnable = 1;            /* nv2a_vk pipelines: depth clamp on */
     rs.cullMode = !r[0x308 / 4] ? DkFace_None
@@ -1462,24 +1537,29 @@ static void apply_state(const uint32_t *r, int has_depth)
     rs.frontFace = r[0x3A0 / 4] == 0x901 ? DkFrontFace_CCW : DkFrontFace_CW;
     rs.provokingVertex = DkProvokingVertex_First;       /* Vulkan's */
     rs.depthBiasEnableMask = DkPolygonFlag_All;         /* nv2a_vk: bias always on, 0 when off */
-    dkCmdBufBindRasterizerState(s_cb, &rs);
+    if (!dc_same(DC_RS, &rs, sizeof rs))
+        dkCmdBufBindRasterizerState(s_cb, &rs);
 
     dkColorStateDefaults(&cs);
     cs.blendEnableMask = r[0x304 / 4] ? 1 : 0;
-    dkCmdBufBindColorState(s_cb, &cs);
+    if (!dc_same(DC_CS, &cs, sizeof cs))
+        dkCmdBufBindColorState(s_cb, &cs);
     if (cm & 0x00010000u) m |= DkColorMask_R;
     if (cm & 0x00000100u) m |= DkColorMask_G;
     if (cm & 0x00000001u) m |= DkColorMask_B;
     if (cm & 0x01000000u) m |= DkColorMask_A;
     cw.masks = m;
-    dkCmdBufBindColorWriteState(s_cb, &cw);
+    if (!dc_same(DC_CW, &cw, sizeof cw))
+        dkCmdBufBindColorWriteState(s_cb, &cw);
     dkBlendStateDefaults(&bs);
     bs.colorBlendOp = bs.alphaBlendOp = blend_op(r[0x350 / 4]);
     bs.srcColorBlendFactor = bs.srcAlphaBlendFactor = blend_factor(r[0x344 / 4]);
     bs.dstColorBlendFactor = bs.dstAlphaBlendFactor = blend_factor(r[0x348 / 4]);
-    dkCmdBufBindBlendStates(s_cb, 0, &bs, 1);
+    if (!dc_same(DC_BS, &bs, sizeof bs))
+        dkCmdBufBindBlendStates(s_cb, 0, &bs, 1);
     byte_f4(r[0x34C / 4], c);
-    dkCmdBufSetBlendConst(s_cb, c[0], c[1], c[2], c[3]);
+    if (!dc_same(DC_BC, c, sizeof c))
+        dkCmdBufSetBlendConst(s_cb, c[0], c[1], c[2], c[3]);
 
     dkDepthStencilStateDefaults(&ds);
     ds.depthTestEnable = has_depth && r[0x30C / 4];
@@ -1491,9 +1571,13 @@ static void apply_state(const uint32_t *r, int has_depth)
     ds.stencilFrontDepthFailOp = ds.stencilBackDepthFailOp = stencil_op(stest ? r[0x374 / 4] : 0);
     ds.stencilFrontPassOp = ds.stencilBackPassOp = stencil_op(stest ? r[0x378 / 4] : 0);
     ds.stencilFrontCompareOp = ds.stencilBackCompareOp = cmp_op(stest ? r[0x364 / 4] : 0, 0x207);
-    dkCmdBufBindDepthStencilState(s_cb, &ds);
-    dkCmdBufSetStencil(s_cb, DkFace_FrontAndBack, stest ? r[0x360 / 4] & 0xFF : 0,
-                       stest ? r[0x368 / 4] & 0xFF : 0, stest ? r[0x36C / 4] & 0xFF : 0);
+    if (!dc_same(DC_DS, &ds, sizeof ds))
+        dkCmdBufBindDepthStencilState(s_cb, &ds);
+    st[0] = stest ? r[0x360 / 4] & 0xFF : 0;
+    st[1] = stest ? r[0x368 / 4] & 0xFF : 0;
+    st[2] = stest ? r[0x36C / 4] & 0xFF : 0;
+    if (!dc_same(DC_ST, st, sizeof st))
+        dkCmdBufSetStencil(s_cb, DkFace_FrontAndBack, (uint8_t)st[0], (uint8_t)st[1], (uint8_t)st[2]);
 
     /* SET_POLY_OFFSET_FILL_ENABLE: a Z16 surface's step is 256 of our Z24's */
     if (has_depth && r[0x338 / 4]) {
@@ -1504,7 +1588,10 @@ static void apply_state(const uint32_t *r, int has_depth)
         if (!isfinite(bias)) bias = 0.0f;
         if (!isfinite(slope)) slope = 0.0f;
     }
-    dkCmdBufSetDepthBias(s_cb, bias, 0.0f, slope);
+    db[0] = bias;
+    db[1] = slope;
+    if (!dc_same(DC_DB, db, sizeof db))
+        dkCmdBufSetDepthBias(s_cb, bias, 0.0f, slope);
 }
 
 /* nv2a_vk set_surface_scissor (SET_SURFACE_CLIP_HORIZONTAL/VERTICAL). */
@@ -1676,8 +1763,6 @@ static void upload_vertices(const Nv2aRawBatch *b)
             slot[np++] = a;
     pack_at = bytes;
     bytes += nv * np * 16;
-    const_at = bytes;
-    bytes += NV2A_RAW_ATTRS * 16;
     at = ring_alloc(bytes, 16);
     dst = F->cpu + at;
     g = F->gpu + at;
@@ -1694,7 +1779,14 @@ static void upload_vertices(const Nv2aRawBatch *b)
                     memcpy(o, b->attrs + ((size_t)v * NV2A_RAW_ATTRS + slot[i]) * 4, 16);
             }
     }
-    memcpy(dst + const_at, b->attr_const, NV2A_RAW_ATTRS * 16);
+    /* The absent attributes' constants: the block of the last draw while
+     * they are the same, so those vertex buffers stay bound. */
+    if (!s_vc_at || memcmp(s_vc_last, b->attr_const, sizeof s_vc_last)) {
+        const_at = ring_alloc(sizeof s_vc_last, 16);
+        memcpy(F->cpu + const_at, b->attr_const, sizeof s_vc_last);
+        memcpy(s_vc_last, b->attr_const, sizeof s_vc_last);
+        s_vc_at = F->gpu + const_at;
+    }
     s_dl_vg = g;
 
     for (a = 0; a < NV2A_RAW_ATTRS; a++) {
@@ -1719,13 +1811,21 @@ static void upload_vertices(const Nv2aRawBatch *b)
             va[a].type = DkVtxAttribType_Float;
             va[a].isBgra = 0;
             vs[a].stride = 0;
-            vb[a].addr = g + const_at + a * 16;
+            vb[a].addr = s_vc_at + a * 16;
             vb[a].size = 16;
         }
     }
-    dkCmdBufBindVtxAttribState(s_cb, va, NV2A_RAW_ATTRS);
-    dkCmdBufBindVtxBufferState(s_cb, vs, NV2A_RAW_ATTRS);
-    dkCmdBufBindVtxBuffers(s_cb, 0, vb, NV2A_RAW_ATTRS);
+    if (!dc_same(DC_VA, va, sizeof va))
+        dkCmdBufBindVtxAttribState(s_cb, va, NV2A_RAW_ATTRS);
+    if (!dc_same(DC_VS, vs, sizeof vs))
+        dkCmdBufBindVtxBufferState(s_cb, vs, NV2A_RAW_ATTRS);
+    /* one buffer per call: 6 command words each, no header to share */
+    for (a = 0; a < NV2A_RAW_ATTRS; a++)
+        if (!s_vb_ok || vb[a].addr != s_vb_last[a].addr || vb[a].size != s_vb_last[a].size) {
+            dkCmdBufBindVtxBuffers(s_cb, a, &vb[a], 1);
+            s_vb_last[a] = vb[a];
+        }
+    s_vb_ok = 1;
 }
 
 /* std140 blocks (gl_vsh.c / gl_psh.c, Vulkan dialect), as nv2a_vk's. */
@@ -1756,6 +1856,20 @@ static uint32_t ubo_put(const void *p, uint32_t size)
     uint32_t at = ring_alloc(size, DK_UNIFORM_BUF_ALIGNMENT);
     memcpy(F->cpu + at, p, size);
     return at;
+}
+
+/* Uniform block k (0 VsU, 1 VsC, 2 FsU): upload and bind it unless the
+ * same bytes are bound already in this list. */
+static void ubo_bind(int k, DkStage st, uint32_t id, const void *p, uint32_t size)
+{
+    DkBufExtents ub;
+    if (s_ubo_ok[k] && !memcmp(s_ubo_last[k], p, size))
+        return;
+    ub.addr = F->gpu + ubo_put(p, size);
+    ub.size = size;
+    dkCmdBufBindUniformBuffers(s_cb, st, id, &ub, 1);
+    memcpy(s_ubo_last[k], p, size);
+    s_ubo_ok[k] = 1;
 }
 
 /* ── Setup ───────────────────────────────────────────────────────────── */
@@ -1861,7 +1975,6 @@ static void dk_draw_raw(const Nv2aRawBatch *b)
     uint32_t img[4], smp[4], i, a, n = b->index_count, nout, need;
     float tscale[4][2];
     DkResHandle th[4];
-    DkBufExtents ub;
     VsBlock vb;
     FsBlock fb;
 
@@ -1939,7 +2052,8 @@ static void dk_draw_raw(const Nv2aRawBatch *b)
 
     sh[0] = p->vs;
     sh[1] = p->fs;
-    dkCmdBufBindShaders(s_cb, DkStageFlag_GraphicsMask, sh, 2);
+    if (!dc_same(DC_SH, sh, sizeof sh))   /* a DkShader stays in s_sh for good: same pointer, same code */
+        dkCmdBufBindShaders(s_cb, DkStageFlag_GraphicsMask, sh, 2);
     apply_state(r, d != NULL);
     surface_scissor(r, s);
 
@@ -1954,12 +2068,8 @@ static void dk_draw_raw(const Nv2aRawBatch *b)
     vb.aa[0] = b->aa_sx > 0 ? b->aa_sx : 1.0f;
     vb.aa[1] = b->aa_sy > 0 ? b->aa_sy : 1.0f;
     vb.xform = b->xform == 1 ? 1 : 0;
-    ub.addr = F->gpu + ubo_put(&vb, sizeof vb);
-    ub.size = sizeof vb;
-    dkCmdBufBindUniformBuffers(s_cb, DkStage_Vertex, 0, &ub, 1);
-    ub.addr = F->gpu + ubo_put(b->vp_consts, VK_CONST_SIZE);
-    ub.size = VK_CONST_SIZE;
-    dkCmdBufBindUniformBuffers(s_cb, DkStage_Vertex, 1, &ub, 1);
+    ubo_bind(0, DkStage_Vertex, 0, &vb, sizeof vb);
+    ubo_bind(1, DkStage_Vertex, 1, b->vp_consts, VK_CONST_SIZE);
 
     memset(&fb, 0, sizeof fb);
     for (i = 0; i < 4; i++) {
@@ -1977,13 +2087,12 @@ static void dk_draw_raw(const Nv2aRawBatch *b)
     fb.afunc = r[0x300 / 4] ? (int32_t)r[0x33C / 4] : 0x207;
     fb.aref = (float)(r[0x340 / 4] & 0xFF);
     /* fogp stays 0: nv2a_vk fills it after its upload, so its GPU sees 0 too */
-    ub.addr = F->gpu + ubo_put(&fb, sizeof fb);
-    ub.size = sizeof fb;
-    dkCmdBufBindUniformBuffers(s_cb, DkStage_Fragment, 0, &ub, 1);
+    ubo_bind(2, DkStage_Fragment, 0, &fb, sizeof fb);
 
     for (i = 0; i < 4; i++)
         th[i] = dkMakeTextureHandle(img[i], smp[i]);
-    dkCmdBufBindTextures(s_cb, DkStage_Fragment, 0, th, 4);
+    if (!dc_same(DC_TEX, th, sizeof th))
+        dkCmdBufBindTextures(s_cb, DkStage_Fragment, 0, th, 4);
 
     upload_vertices(b);
     {
@@ -2114,6 +2223,7 @@ static void dk_flip(void)
 
     /* The frame's work first, so it runs while the image is acquired. */
     dkQueueSubmitCommands(s_queue, dkCmdBufFinishList(s_cb));
+    dc_forget();                        /* the present is a list of its own */
     slot = dkQueueAcquireImage(s_queue, s_sc);
     {
         const DkImageView *dv = &s_sc_img[slot].view;
