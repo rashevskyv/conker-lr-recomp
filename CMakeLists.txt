@@ -35,6 +35,17 @@ endif()
 option(NFSU2_VULKAN "Render with Vulkan instead of OpenGL" OFF)
 set(XBOXRECOMP_VULKAN ${NFSU2_VULKAN} CACHE BOOL "" FORCE)
 
+# The deko3d renderer (xboxrecomp nv2a_dk, a skeleton: no drawing yet),
+# chosen when linking: the Switch Vulkan build with nv2a_dk linked too and
+# installed instead of nv2a_vk (switch/build.sh DEKO3D=1 -> clx-deko3d.nro).
+# Off by default: Vulkan stays the renderer. Only main.c changes, so the
+# lifted code is not rebuilt.
+option(NFSU2_DEKO3D "Install the deko3d renderer instead of Vulkan (Switch)" OFF)
+if(NFSU2_DEKO3D AND NOT (NINTENDO_SWITCH AND NFSU2_VULKAN))
+    message(FATAL_ERROR "NFSU2_DEKO3D needs the Switch build with NFSU2_VULKAN=ON")
+endif()
+set(XBOXRECOMP_DEKO3D ${NFSU2_DEKO3D} CACHE BOOL "" FORCE)
+
 add_subdirectory(${XBOXRECOMP_DIR} ${CMAKE_BINARY_DIR}/xboxrecomp)
 
 file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "${NFSU2_GEN_DIR}/*.c")
@@ -77,6 +88,9 @@ endif()
 
 if(NFSU2_VULKAN)
     target_compile_definitions(${PROJECT_NAME} PRIVATE NFSU2_VULKAN=1)
+endif()
+if(NFSU2_DEKO3D)
+    set_property(SOURCE src/main.c APPEND PROPERTY COMPILE_DEFINITIONS NFSU2_DEKO3D=1)
 endif()
 
 # The tiled aperture (0xF0000000) is folded on every guest access on the
@@ -151,13 +165,18 @@ if(NINTENDO_SWITCH)
         set(CLX_GIT_COUNT 0)
         set(CLX_GIT_SHA nogit)
     endif()
-    if(NFSU2_VULKAN)
+    if(NFSU2_DEKO3D)
+        string(SUBSTRING "${CLX_GIT_SHA}" 0 6 CLX_GIT_SHA)
+        set(NFSU2_SWITCH_VERSION "0.${CLX_GIT_COUNT}.${CLX_GIT_SHA}-dk")
+    elseif(NFSU2_VULKAN)
         string(SUBSTRING "${CLX_GIT_SHA}" 0 6 CLX_GIT_SHA)
         set(NFSU2_SWITCH_VERSION "0.${CLX_GIT_COUNT}.${CLX_GIT_SHA}-vk")
     else()
         set(NFSU2_SWITCH_VERSION "0.${CLX_GIT_COUNT}.${CLX_GIT_SHA}")
     endif()
-    if(NFSU2_VULKAN)
+    if(NFSU2_DEKO3D)
+        set(NFSU2_SWITCH_APP_NAME "${NFSU2_SWITCH_APP_NAME}, deko3d")
+    elseif(NFSU2_VULKAN)
         set(NFSU2_SWITCH_APP_NAME "${NFSU2_SWITCH_APP_NAME}, Vulkan")
     endif()
     if(NFSU2_SWITCH_VERSION_OVERRIDE)

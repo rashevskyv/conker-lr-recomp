@@ -23,6 +23,9 @@
 #                    NVK_SDK (mesa-switch NVK: lib/libvulkan.a + include, default
 #                    /root/clx/nvk-sdk) and GLSLANG_DIR (glslang for the Switch,
 #                    default /root/clx/glslang-switch). VULKAN=0: the GL clx.nro.
+#   DEKO3D=1         Vulkan build only: link the deko3d renderer (nv2a_dk,
+#                    a skeleton that draws nothing yet) and install it
+#                    instead of Vulkan; staged as clx-deko3d.nro. Default 0.
 #   LTO=1            link-time optimisation of the lifted code (NFSU2_LTO):
 #                    BUILD_DIR gets a -lto suffix and the NRO is staged as
 #                    clx[-vulkan]-lto.nro next to the normal one, for A/B.
@@ -56,6 +59,14 @@ else
     BUILD="${BUILD_DIR:-/root/clx/build-switch}"
     NRO_NAME=clx.nro
     VK_ARGS=(-DNFSU2_VULKAN=OFF)
+fi
+
+# Passed both ways: a deko3d configure must not stay in the build dir's cache.
+DK_ARGS=(-DNFSU2_DEKO3D=OFF)
+if [ "${DEKO3D:-0}" = "1" ]; then
+    [ "$VK" = "1" ] || { echo "error: DEKO3D=1 needs the Vulkan build" >&2; exit 1; }
+    NRO_NAME=clx-deko3d.nro
+    DK_ARGS=(-DNFSU2_DEKO3D=ON)
 fi
 
 # NFSU2_SWITCH_VERSION_OVERRIDE: NRO version text instead of the git one (max 15 bytes).
@@ -104,7 +115,7 @@ cmake -S "$REPO" -B "$BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DXBOXRECOMP_DIR="$TK" -DNFSU2_GEN_DIR="$GEN" \
     -DNFSU2_SWITCH_ICON="$REPO/assets/icon.jpg" "${VK_ARGS[@]}" "${FF_ARGS[@]}" \
-    "${LTO_ARGS[@]}" "${VER_ARGS[@]}" >/dev/null
+    "${LTO_ARGS[@]}" "${VER_ARGS[@]}" "${DK_ARGS[@]}" >/dev/null
 ninja -C "$BUILD" -j"$JOBS"
 
 DEST="$SD/switch/clx"

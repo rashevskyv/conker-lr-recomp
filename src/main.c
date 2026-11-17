@@ -478,7 +478,11 @@ static int game_main(void)
     {
         const char *gl = getenv("NFSU2_GL");
         if (!gl || strcmp(gl, "0") != 0) {
-#if defined(NFSU2_VULKAN)
+#if defined(NFSU2_DEKO3D)
+            /* switch/build.sh DEKO3D=1: nv2a_dk (skeleton, no drawing) */
+            extern void nv2a_dk_install(void);
+            nv2a_dk_install();
+#elif defined(NFSU2_VULKAN)
             extern void nv2a_vk_install(void);
             nv2a_vk_install();
 #else
