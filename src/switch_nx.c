@@ -1462,4 +1462,17 @@ void __libnx_exception_handler(ThreadExceptionDump *ctx)
     log_flush(0);
     svcExitProcess();
 }
+
+/* libnx's diagAbortWithResult is weak (diag.o). deko3d's release build
+ * aborts through it with no error callback, and libnx itself does too, so
+ * the dk6 crash left no line in the log. Log the result and the caller,
+ * then the same svcBreak as libnx's: Atmosphère still writes its report. */
+void NX_NORETURN diagAbortWithResult(Result res)
+{
+    fprintf(stderr, "[CRASH] abort, result 0x%X (module %u, desc %u), lr=%p (switch_boot at %p)\n",
+            res, R_MODULE(res), R_DESCRIPTION(res), __builtin_return_address(0), (void *)switch_boot);
+    log_flush(0);
+    svcBreak(BreakReason_Panic, (uintptr_t)&res, sizeof res);
+    __builtin_unreachable();
+}
 #endif

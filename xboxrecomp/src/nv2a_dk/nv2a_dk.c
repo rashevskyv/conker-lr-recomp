@@ -25,11 +25,12 @@
  *       clear, the texture cache (DXT as BC, the rest decoded, mips by 2D
  *       blits), samplers, stored vertex formats, VsU/VsC/FsU, blend, depth,
  *       stencil, cull and scissor as nv2a_vk sets them, and the present
- *       (a letterboxed linear blit into a 1280x720 swapchain).
+ *       (a letterboxed linear blit into a 1280x720 swapchain), the port's
+ *       overlay menu (2D blend blit) and the FPS digits (scissored clears).
  * Not done (CLAUDE.md Findings, deko3d K6): render scale, cube maps made
  * of rendered faces, the depth buffer sampled as colour, the PVIDEO
- * overlay, FXAA, the OSD, instancing. Nothing here was run on a console
- * or in an emulator: the picture is not verified.
+ * overlay, FXAA, instancing. The overlay and the FPS digits were not run
+ * on a console.
  *
  * <cache> is RECOMP_CACHE_DIR (main.c: sdmc:/switch/clx/ on the Switch).
  *
@@ -41,6 +42,7 @@
 #include "../nv2a_gl/gl_psh.h"
 #include "../nv2a_gl/gl_vsh.h"
 #include "../kernel/nv2a_backend.h"
+#include "../platform/overlay.h"
 
 #include <deko3d.h>
 #include <switch.h>
@@ -87,6 +89,27 @@ static int        s_state;              /* 0 not tried, 1 ready, -1 failed */
 static uint32_t s_draws, s_ready_draws, s_skipped, s_missing_written, s_flips;
 static uint32_t s_clears, s_midflush, s_bar_full, s_bar_frag;
 static uint32_t s_prim_runs[11];        /* executed draws per NV2A prim */
+static uint32_t s_kick_max;             /* most gpfifo entries in one kickoff */
+
+/* dk6 died in dkQueuePresentImage: deko3d's Queue::flush aborts when the
+ * gpfifo kickoff fails and the channel has no error notification, and the
+ * log said nothing. --wrap=nvGpuChannelKickoff (CMakeLists.txt) logs every
+ * failed kickoff (deko3d's own; libnx's auto-kick inside AppendEntry is not
+ * wrapped) with its result and entry count. */
+Result __real_nvGpuChannelKickoff(NvGpuChannel *c);
+Result __wrap_nvGpuChannelKickoff(NvGpuChannel *c)
+{
+    uint32_t n = c->num_entries;
+    Result rc = __real_nvGpuChannelKickoff(c);
+    if (n > s_kick_max)
+        s_kick_max = n;
+    if (R_FAILED(rc)) {
+        LOGE("gpfifo kickoff failed: rc 0x%X (module %u, desc %u), %u entries, flip %u\n",
+             rc, R_MODULE(rc), R_DESCRIPTION(rc), n, s_flips + 1);
+        fflush(stderr);
+    }
+    return rc;
+}
 
 static const char *cache_dir(void)
 {
@@ -562,8 +585,15 @@ static void rt_forget(void);
  * is made again by the next op. */
 static void mid_flush(void)
 {
+    u64 t = armGetSystemTick(), ms;
+    uint32_t chunks = F->chunks, used = F->used, ngarb = F->ngarb;
     dkQueueSubmitCommands(s_queue, dkCmdBufFinishList(s_cb));
     dkQueueWaitIdle(s_queue);
+    ms = armTicksToNs(armGetSystemTick() - t) / 1000000ull;
+    if (!s_midflush || ms > 200)
+        LOGE("mid-frame flush %u (flip %u): %u cmd chunks, %u KB data, %u freed images, "
+             "GPU wait %llu ms\n", s_midflush + 1, s_flips + 1, chunks, used >> 10, ngarb,
+             (unsigned long long)ms);
     s_midflush++;
     frame_reset(F);
     list_start();
@@ -2212,27 +2242,155 @@ static void frame_next(void)
     rt_forget();
 }
 
+/* The port's overlay (platform/overlay.h), as nv2a_vk's ovl_view: its image,
+ * uploaded through the frame ring when it changed. NULL when hidden. Called
+ * before the present list (room() may flush). */
+static DkImg *ovl_img(void)
+{
+    static DkImg im;
+    static unsigned gen;
+    static uint8_t *px;
+    static int failed;
+    uint32_t off;
+    int st;
+
+    if (failed || (!px && !(px = (uint8_t *)malloc(OVL_W * OVL_H * 4))))
+        return NULL;
+    st = ovl_take(&gen, px);
+    if (!st)
+        return NULL;
+    if (!im.mem) {
+        if (!img_make(&im, DkImageType_2D, DkImageFormat_RGBA8_Unorm, DkImageFlags_Usage2DEngine,
+                      OVL_W, OVL_H, 1, 1)) {
+            failed = 1;
+            return NULL;
+        }
+        st = 2;
+    }
+    if (st == 2) {
+        room(OVL_W * OVL_H * 4);
+        off = ring_alloc(OVL_W * OVL_H * 4, 256);
+        memcpy(F->cpu + off, px, OVL_W * OVL_H * 4);
+        tex_copy(&im, OVL_W, OVL_H, off, 0, 0);
+    }
+    return &im;
+}
+
+/* RECOMP_FPS_OSD / ovl_fps_osd, as nv2a_vk's osd_fps: presented frames per
+ * second as seven-segment digits top-left (scissored clears of the bound
+ * swapchain image), "[fps1] N" in the log every second, and RECOMP_OSD_TAG's
+ * digits small in grey under them. */
+static void osd_rect(int x, int y, int w, int h, float r, float g, float b)
+{
+    y = DK_SC_H - (y + h);              /* y up from the bottom, as nv2a_vk */
+    if (x < 0 || y < 0 || w <= 0 || h <= 0)
+        return;
+    set_scissor((uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h);
+    dkCmdBufClearColorFloat(s_cb, 0, DkColorMask_RGBA, r, g, b, 1.0f);
+}
+
+static void osd_digits(const char *str, int x0, int top, int u, float r, float g, float b)
+{
+    static const unsigned char seg[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66,
+                                           0x6D, 0x7D, 0x07, 0x7F, 0x6F };
+    int dw = 4 * u, dh = 7 * u, i = 0;
+    for (; *str; str++) {
+        unsigned m;
+        int x;
+        if (*str < '0' || *str > '9')
+            continue;
+        m = seg[*str - '0'];
+        x = x0 + i++ * (dw + 2 * u);
+        if (m & 0x01) osd_rect(x, top - u, dw, u, r, g, b);                  /* a */
+        if (m & 0x02) osd_rect(x + dw - u, top - dh / 2, u, dh / 2, r, g, b); /* b */
+        if (m & 0x04) osd_rect(x + dw - u, top - dh, u, dh / 2 + 1, r, g, b); /* c */
+        if (m & 0x08) osd_rect(x, top - dh, dw, u, r, g, b);                  /* d */
+        if (m & 0x10) osd_rect(x, top - dh, u, dh / 2 + 1, r, g, b);          /* e */
+        if (m & 0x20) osd_rect(x, top - dh / 2, u, dh / 2, r, g, b);          /* f */
+        if (m & 0x40) osd_rect(x, top - dh / 2 - u / 2, dw, u, r, g, b);      /* g */
+    }
+}
+
+static int digits_in(const char *s)
+{
+    int n = 0;
+    for (; *s; s++)
+        n += *s >= '0' && *s <= '9';
+    return n;
+}
+
+/* A digit block's black background: n digits of size u, top edge `top`. */
+static void osd_back(int n, int x0, int top, int u)
+{
+    osd_rect(x0 - u, top - 8 * u, n * 6 * u + u, 9 * u, 0, 0, 0);
+}
+
+static void osd_fps(void)
+{
+    static int on = -1;
+    static unsigned shown, frames;
+    static u64 t0;
+    static const char *tag;
+    u64 now = armGetSystemTick(), ns;
+    int H = DK_SC_H, u = H / 180 > 2 ? H / 180 : 2, ut = u / 2 > 1 ? u / 2 : 1;
+    char buf[12];
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_FPS_OSD");
+        on = e && *e == '1';
+        if (ovl_fps_osd < 0)
+            ovl_fps_osd = on;
+        tag = getenv("RECOMP_OSD_TAG");
+        if (tag && !digits_in(tag))
+            tag = NULL;
+        t0 = now;
+    }
+    if (!ovl_fps_osd)
+        return;
+    frames++;
+    ns = armTicksToNs(now - t0);
+    if (ns >= 1000000000ull) {
+        shown = (unsigned)(frames * 1e9 / (double)ns + 0.5);
+        fprintf(stderr, "[fps1] %u\n", shown);
+        frames = 0;
+        t0 = now;
+    }
+    snprintf(buf, sizeof buf, "%u", shown);
+    osd_back(digits_in(buf), 3 * u, H - 3 * u, u);
+    if (tag)
+        osd_back(digits_in(tag), 3 * u, H - 13 * u, ut);
+    osd_digits(buf, 3 * u, H - 3 * u, u, 1.0f, 1.0f, 0.0f);
+    if (tag)
+        osd_digits(tag, 3 * u, H - 13 * u, ut, 0.6f, 0.6f, 0.6f);
+}
+
 /* nv2a_vk vk_flip: the presented surface (g_nv2a_present_va, else the last
- * drawn), letterboxed at its logical aspect, linear blit, black around. */
+ * drawn), letterboxed at its logical aspect, linear blit, black around; the
+ * overlay alpha-blended over the picture, the FPS digits on top. */
 static void dk_flip(void)
 {
     extern uint32_t g_nv2a_present_va;
     DkSurf *s = s_last, *p;
+    DkImg *ov;
+    DkImageRect pic = { 0, 0, 0, DK_SC_W, DK_SC_H, 1 };
     int slot;
+    u64 t_in;
 
     if (!ready())
         return;
+    t_in = armGetSystemTick();
     {
         static u64 last;
-        u64 now = armGetSystemTick(), ms = last ? armTicksToNs(now - last) / 1000000ull : 0;
+        u64 ms = last ? armTicksToNs(t_in - last) / 1000000ull : 0;
         if (ms > 200)
-            LOGE("slow flip %u: %llu ms\n", s_flips + 1, (unsigned long long)ms);
-        last = now;
+            LOGE("no flip for %llu ms (flip %u)\n", (unsigned long long)ms, s_flips + 1);
+        last = t_in;
     }
     p = g_nv2a_present_va ? surf_find(g_nv2a_present_va) : NULL;
     if (p)
         s = p;
     s_frame++;
+    ov = ovl_img();
 
     /* The frame's work first, so it runs while the image is acquired. */
     dkQueueSubmitCommands(s_queue, dkCmdBufFinishList(s_cb));
@@ -2258,8 +2416,17 @@ static void dk_flip(void)
                 DkImageRect dr = { (uint32_t)dx, (uint32_t)dy, 0, (uint32_t)dw, (uint32_t)dh, 1 };
                 dkCmdBufBarrier(s_cb, DkBarrier_Full, 0);
                 dkCmdBufBlitImage(s_cb, &s->im.view, &sr, dv, &dr, DkBlitFlag_FilterLinear, 0);
+                pic = dr;
             }
         }
+        if (ov) {                       /* 2D op Blend, Beta1 as deko3d's setupTransfer sets it; not seen on a console */
+            DkImageRect sr = { 0, 0, 0, OVL_W, OVL_H, 1 };
+            dkCmdBufBarrier(s_cb, DkBarrier_Full, 0);
+            dkCmdBufBlitImage(s_cb, &ov->view, &sr, dv, &pic,
+                              DkBlitFlag_FilterLinear | DkBlitFlag_ModeAlphaBlend, 0);
+        }
+        dkCmdBufBarrier(s_cb, DkBarrier_Full, 0);
+        osd_fps();
         dkCmdBufBarrier(s_cb, DkBarrier_Full, 0);
         dkQueueSubmitCommands(s_queue, dkCmdBufFinishList(s_cb));
     }
@@ -2272,14 +2439,20 @@ static void dk_flip(void)
             LOGE("queue in error state after flip %u\n", s_frame);
     }
     frame_next();
+    {
+        u64 ms = armTicksToNs(armGetSystemTick() - t_in) / 1000000ull;
+        if (ms > 100)
+            LOGE("flip %u took %llu ms\n", s_flips + 1, (unsigned long long)ms);
+    }
 
     if (++s_flips % 60 == 0)
         missing_flush();                /* the only file access after install */
     if (s_flips % 300 == 0)
         LOGE("flip %u: %u draws, %u with DKSH, %u skipped (no DKSH), %u clears, "
-             "%u texts in missing/, %u KB shader code, %u mid-frame flushes, barriers %u full %u frag\n",
+             "%u texts in missing/, %u KB shader code, %u mid-frame flushes, barriers %u full %u frag, "
+             "max %u gpfifo entries per kickoff\n",
              s_flips, s_draws, s_ready_draws, s_skipped, s_clears, s_missing_written,
-             s_code_used >> 10, s_midflush, s_bar_full, s_bar_frag);
+             s_code_used >> 10, s_midflush, s_bar_full, s_bar_frag, s_kick_max);
     if (s_flips % 60 == 0)
         LOGE("flip %u: %u draws, %u run, %u skipped; prims run: pt %u ln %u loop %u strip %u "
              "tri %u tstrip %u fan %u quad %u qstrip %u poly %u\n", s_flips, s_draws,

@@ -25,4 +25,6 @@ endif()
 # code when DEKO3D is switched (main.c declares nv2a_dk_install itself).
 target_include_directories(xbox_nv2a_dk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(xbox_nv2a_dk PUBLIC deko3d nx)
+# nv2a_dk.c logs failed gpfifo kickoffs (deko3d aborts on them without a word).
+target_link_options(xbox_nv2a_dk INTERFACE "LINKER:--wrap=nvGpuChannelKickoff")
 target_compile_options(xbox_nv2a_dk PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -O2)

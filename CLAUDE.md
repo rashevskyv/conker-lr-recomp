@@ -749,7 +749,13 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
     present = letterboxed linear 2D blit into the swapchain. A draw without DKSH is skipped, the frame goes on.
     Deviations from nv2a_vk (not mapped, or mapped from reading only):
     - No render scale (`nv2a_vk_scale_pct` ignored), no FXAA (`nv2a_vk_fxaa` ignored), no PVIDEO overlay (movies played through the
-      overlay are not shown), no OSD, no frame pacing, no dumps; `RECOMP_VK_MIPS`/`RECOMP_VK_SKIP_BLEND`/`RECOMP_VK_NAT` not read.
+      overlay are not shown), no frame pacing, no dumps; `RECOMP_VK_MIPS`/`RECOMP_VK_SKIP_BLEND`/`RECOMP_VK_NAT` not read.
+    - Since dk7 (2026-11-17, not run on a console): the port's overlay (L3+R3 menu) is a 640x360 RGBA8 image blitted by the 2D
+      engine with `DkBlitFlag_ModeAlphaBlend` over the picture rectangle; the FPS digits (`RECOMP_FPS_OSD`, `ovl_fps_osd`,
+      `RECOMP_OSD_TAG`, `[fps1]`) are scissored `dkCmdBufClearColorFloat` on the swapchain image, without FXAA.
+    - dk6 died with svcBreak in `dkQueuePresentImage`: the deko3d release build aborts through libnx's weak `diagAbortWithResult`
+      (no error callback) when `Queue::flush` fails, and logged nothing. dk7 adds a strong `diagAbortWithResult` (switch_nx.c:
+      `[CRASH] abort, result ...`) and `--wrap=nvGpuChannelKickoff` (nv2a_dk.c: `gpfifo kickoff failed: rc ...`); the cause is open.
     - Cube maps made of rendered faces (`cube_from_surfaces`, car-style reflections) sample a transparent black dummy cube.
     - A texture stage that reads a depth buffer (`depth_as_color`) samples the 2D dummy: Conker's depth of field is affected.
     - No instancing: one `dkCmdBufDrawIndexed` per batch. Since 2026-11-17 binds equal to the last ones in the list are skipped (see below).
