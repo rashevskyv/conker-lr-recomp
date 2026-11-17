@@ -14,11 +14,12 @@
  *       made by tools/deko3d/k1.py (from vkprog.bin or from missing/).
  *   K4  a batch whose shaders have no DKSH is skipped; each such text is
  *       written once to <cache>/missing/<hash16>.vert / .frag (as generated,
- *       before the uam rewrite) for `k1.py --glsl-dir`.
+ *       before the uam rewrite) for `k1.py --glsl-dir`, with one line in
+ *       <cache>/missing/missing.log: "<hash16> vert|frag flip <n>".
  * No file access while drawing: nv2a_dk_install reads every DKSH in
  * <cache>/dksh/ into RAM, ready() puts them all in the code block, and a
  * text without DKSH is kept in RAM and written to missing/ by dk_flip
- * (every 300 flips).
+ * (every 60 flips).
  *   K6  nv2a_vk's draw path on deko3d: two frames in flight (command
  *       memory, a 48 MB data ring, a fence), surfaces and depth buffers,
  *       clear, the texture cache (DXT as BC, the rest decoded, mips by 2D
@@ -256,18 +257,27 @@ static void dksh_upload_all(void)
 
 /* Texts without DKSH, for missing/: kept here, written by dk_flip. */
 #define MISS_MAX 256
-static struct { char *src; uint64_t h; uint32_t stage; } s_miss[MISS_MAX];
+static struct { char *src; uint64_t h; uint32_t stage, flip; } s_miss[MISS_MAX];
 static uint32_t s_nmiss;
 
+/* Each text once: <hash16>.vert|.frag, and one line in missing/missing.log
+ * ("<hash16> vert|frag flip <n>", n = the flip count when first met). */
 static void missing_flush(void)
 {
     char path[512];
     uint32_t i;
-    FILE *f;
+    FILE *f, *log;
     if (!s_nmiss)
         return;
     snprintf(path, sizeof path, "%smissing", cache_dir());
     mkdir(path, 0777);
+    snprintf(path, sizeof path, "%smissing/missing.log", cache_dir());
+    if ((log = fopen(path, "a"))) {
+        for (i = 0; i < s_nmiss; i++)
+            fprintf(log, "%016llx %s flip %u\n", (unsigned long long)s_miss[i].h,
+                    s_miss[i].stage ? "frag" : "vert", s_miss[i].flip);
+        fclose(log);
+    }
     for (i = 0; i < s_nmiss; i++) {
         snprintf(path, sizeof path, "%smissing/%016llx.%s", cache_dir(),
                  (unsigned long long)s_miss[i].h, s_miss[i].stage ? "frag" : "vert");
@@ -299,6 +309,7 @@ static const DkShader *shader_for(const char *src, uint32_t stage)
     if (s_nmiss < MISS_MAX && (s_miss[s_nmiss].src = strdup(src))) {
         s_miss[s_nmiss].h = h;
         s_miss[s_nmiss].stage = stage;
+        s_miss[s_nmiss].flip = s_flips;
         s_nmiss++;
     }
     return NULL;
