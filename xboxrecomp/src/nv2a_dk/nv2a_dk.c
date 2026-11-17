@@ -1728,6 +1728,7 @@ static void attr_to_float4(const Nv2aRawBatch *b, uint32_t a, uint32_t v, float 
  * attr_const at stride 0; one vertex buffer per attribute. */
 static DkGpuAddr s_dl_vg;               /* draw log: last vertex upload, index offset */
 static uint32_t s_dl_ib;
+static int s_drawlog = -1;              /* CLX_DK_DRAWLOG set (not "0"), read at the first draw */
 
 static void upload_vertices(const Nv2aRawBatch *b)
 {
@@ -1994,14 +1995,19 @@ static void dk_draw_raw(const Nv2aRawBatch *b)
         return;
     s_drew_any = 1;
     p = prog_for(b);
-    /* Eden crash hunt: one line per draw, flips 100..140 only, flushed at once. */
-    if (s_flips >= 100 && s_flips <= 140)
+    /* Eden crash hunt: one line per draw, flips 100..140 only, flushed at once;
+     * off unless CLX_DK_DRAWLOG is set. */
+    if (s_drawlog < 0) {
+        const char *e = getenv("CLX_DK_DRAWLOG");
+        s_drawlog = e && *e && *e != '0';
+    }
+    if (s_drawlog && s_flips >= 100 && s_flips <= 140) {
         LOGE("draw %u flip %u: prim %u idx %u->%u vtx %u prog %d vs %016llx fs %016llx%s attr %04x direct %04x xform %u\n",
              s_draws, s_flips, b->prim, n, nout, b->vertex_count, (int)(p - s_prog),
              (unsigned long long)p->vh, (unsigned long long)p->fh,
              p->vs && p->fs ? "" : " NO-DKSH", b->attr_present, b->attr_direct, b->xform);
-    if (s_flips >= 100 && s_flips <= 140)
         fflush(stderr);
+    }
     if (!p->vs || !p->fs) {
         s_skipped++;                    /* K4: no DKSH, no draw; the frame goes on */
         return;
@@ -2113,7 +2119,7 @@ static void dk_draw_raw(const Nv2aRawBatch *b)
         dkCmdBufBindIdxBuffer(s_cb, DkIdxFormat_Uint32, F->gpu + at);
     }
     dkCmdBufDrawIndexed(s_cb, s_prims[b->prim], nout, 1, 0, 0, 0);
-    if (s_flips >= 100 && s_flips <= 140) {
+    if (s_drawlog && s_flips >= 100 && s_flips <= 140) {
         LOGE("  recorded: ring used %u KB, vbuf gpu %llx, ibuf gpu %llx\n", F->used >> 10,
              (unsigned long long)s_dl_vg, (unsigned long long)(F->gpu + s_dl_ib));
         fflush(stderr);
@@ -2216,6 +2222,13 @@ static void dk_flip(void)
 
     if (!ready())
         return;
+    {
+        static u64 last;
+        u64 now = armGetSystemTick(), ms = last ? armTicksToNs(now - last) / 1000000ull : 0;
+        if (ms > 200)
+            LOGE("slow flip %u: %llu ms\n", s_flips + 1, (unsigned long long)ms);
+        last = now;
+    }
     p = g_nv2a_present_va ? surf_find(g_nv2a_present_va) : NULL;
     if (p)
         s = p;

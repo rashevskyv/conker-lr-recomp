@@ -382,7 +382,11 @@ static void *log_flusher(void *arg)
     unsigned n = 0;
     (void)arg;
     for (;;) {
+        u64 t = armGetSystemTick(), ms;
         svcSleepThread(500000000ull);
+        ms = armTicksToNs(armGetSystemTick() - t) / 1000000ull;
+        if (ms > 2000)
+            fprintf(stderr, "[stall] flusher slept %llu ms (asked 500)\n", (unsigned long long)ms);
         if (s_log_off)
             break;
         if (++n % 20 == 0)
