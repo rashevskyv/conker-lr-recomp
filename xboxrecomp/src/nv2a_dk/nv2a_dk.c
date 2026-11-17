@@ -1,5 +1,5 @@
 /*
- * nv2a_dk.c -- NV2A renderer on deko3d: skeleton (K2-K4 of the deko3d port).
+ * nv2a_dk.c -- NV2A renderer on deko3d (K2-K6 of the deko3d port).
  *
  * Why: the Vulkan renderer (nv2a_vk) compiles GLSL -> SPIR-V -> NAK at draw
  * time on the console (stutter on every new program). deko3d takes shaders
@@ -19,9 +19,16 @@
  * <cache>/dksh/ into RAM, ready() puts them all in the code block, and a
  * text without DKSH is kept in RAM and written to missing/ by dk_flip
  * (every 300 flips).
- * Not done: vertex, uniform and texture upload, render targets, blend and
- * depth state, the draw itself, clear, present. The screen stays black;
- * nothing here was run on a console or in an emulator.
+ *   K6  nv2a_vk's draw path on deko3d: two frames in flight (command
+ *       memory, a 48 MB data ring, a fence), surfaces and depth buffers,
+ *       clear, the texture cache (DXT as BC, the rest decoded, mips by 2D
+ *       blits), samplers, stored vertex formats, VsU/VsC/FsU, blend, depth,
+ *       stencil, cull and scissor as nv2a_vk sets them, and the present
+ *       (a letterboxed linear blit into a 1280x720 swapchain).
+ * Not done (CLAUDE.md Findings, deko3d K6): render scale, cube maps made
+ * of rendered faces, the depth buffer sampled as colour, the PVIDEO
+ * overlay, FXAA, the OSD, instancing. Nothing here was run on a console
+ * or in an emulator: the picture is not verified.
  *
  * <cache> is RECOMP_CACHE_DIR (main.c: sdmc:/switch/clx/ on the Switch).
  *
@@ -417,6 +424,8 @@ static DkSamplerDescriptor *s_sampdesc;
 static DkGpuAddr s_imgdesc_gpu, s_sampdesc_gpu;
 static uint32_t  s_free_slot[DK_MAX_IMG], s_nfree;
 static int       s_desc_new;            /* a descriptor was written: invalidate before use */
+static uint32_t  s_list_gen;            /* command lists started (self_snapshot's key) */
+static int       s_copy_pending;        /* the copy or 2D engine wrote an image since the last Full barrier */
 
 static void cmd_addmem(void *user, DkCmdBuf cb, size_t min)
 {
@@ -439,8 +448,9 @@ static void list_start(void)
     dkCmdBufBindImageDescriptorSet(s_cb, s_imgdesc_gpu, DK_MAX_IMG);
     dkCmdBufBindSamplerDescriptorSet(s_cb, s_sampdesc_gpu, DK_MAX_SAMP);
     dkCmdBufSetViewportSwizzles(s_cb, 0, &sw, 1);
-    dkCmdBufBarrier(s_cb, DkBarrier_None, DkInvalidateFlags_Descriptors);
+    dkCmdBufBarrier(s_cb, DkBarrier_None, DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image);
     s_desc_new = 0;
+    s_list_gen++;
 }
 
 static void garb_free(DkFrame *f)
@@ -728,16 +738,28 @@ static DkSurf *target(const Nv2aSurface *sf, uint32_t zeta_va, DkDepth **dout)
     return s;
 }
 
+/* A barrier; after it no surface is dirty or sampled any more. */
+static void bar(DkBarrier mode, uint32_t inv)
+{
+    int i;
+    dkCmdBufBarrier(s_cb, mode, inv);
+    if (mode == DkBarrier_Full) {
+        s_bar_full++;
+        s_copy_pending = 0;
+    } else {
+        s_bar_frag++;
+    }
+    for (i = 0; i < DK_MAX_SURF; i++)
+        s_surf[i].dirty = s_surf[i].sampled = 0;
+}
+
 /* Bind s (and d) for rendering. A surface sampled since the last barrier
  * must not be overwritten before those reads finish. */
 static void rt_bind(DkSurf *s, DkDepth *d)
 {
     const DkImageView *cv = &s->im.view;
-    if (s->sampled) {
-        dkCmdBufBarrier(s_cb, DkBarrier_Fragments, DkInvalidateFlags_Image);
-        s_bar_frag++;
-        s->sampled = 0;
-    }
+    if (s->sampled)
+        bar(DkBarrier_Fragments, DkInvalidateFlags_Image);
     if (s_rt_bound && s_rt == s && s_rt_d == d)
         return;
     dkCmdBufBindRenderTargets(s_cb, &cv, 1, d ? &d->im.view : NULL);
@@ -758,6 +780,951 @@ static void byte_f4(uint32_t argb, float c[4])
 static uint32_t zmax_of(const uint32_t *r)
 {
     return ((r[0x208 / 4] >> 4) & 0xF) == 1 ? 0xFFFFu : 0xFFFFFFu;
+}
+
+/* ── Textures (nv2a_vk's cache, keys and decoders) ───────────────────── */
+
+extern ptrdiff_t xbox_GetMemoryOffset(void);
+extern volatile int nv2a_vk_aniso;      /* the game menu sets them (nv2a_vk.c) */
+extern volatile int nv2a_vk_cube_maps;
+
+typedef struct {
+    uint32_t va, color, w, h, pitch, hash, bytes;
+    uint32_t face;                      /* cube map: bytes per face; 0 = 2D */
+    uint32_t levels;
+    uint32_t palette_va, palette_reg;   /* format 0x0B */
+    DkImageFormat fmt;
+    uint32_t used, checked;
+    DkImg    im;
+} DkTex;
+
+#define DK_MAX_TEX  1024
+#define TEX_BUCKETS 2048
+static DkTex    s_tex[DK_MAX_TEX];
+static uint16_t s_tex_head[TEX_BUCKETS], s_tex_next[DK_MAX_TEX];
+static uint64_t s_tex_bytes;
+static uint32_t s_palette_reg, s_palette_va;
+static DkImg    s_dummy, s_dummy_cube;  /* transparent black 1x1, 2D and cube */
+static const Nv2aRawBatch *s_batch;
+
+static uint32_t tex_bucket(uint32_t va, uint32_t color, uint32_t w, uint32_t h)
+{
+    uint32_t k = va ^ (color << 24) ^ (w << 12) ^ (h << 4);
+    k ^= k >> 15; k *= 0x2C1B3C6Du; k ^= k >> 12;
+    return k & (TEX_BUCKETS - 1);
+}
+
+static void tex_index_add(DkTex *t)
+{
+    uint32_t b = tex_bucket(t->va, t->color, t->w, t->h);
+    uint16_t i = (uint16_t)(t - s_tex);
+    s_tex_next[i] = s_tex_head[b];
+    s_tex_head[b] = (uint16_t)(i + 1);
+}
+
+static void tex_index_del(DkTex *t)
+{
+    uint16_t *at = &s_tex_head[tex_bucket(t->va, t->color, t->w, t->h)];
+    uint16_t i = (uint16_t)(t - s_tex);
+    while (*at) {
+        if (*at == i + 1) { *at = s_tex_next[i]; return; }
+        at = &s_tex_next[*at - 1];
+    }
+}
+
+static int tex_size_from_format(uint32_t color)
+{
+    if (color >= 0x0C && color <= 0x0F)
+        return 1;
+    switch (color) {
+    case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15:
+    case 0x16: case 0x17: case 0x18: case 0x1B: case 0x1C: case 0x1D:
+    case 0x1E: case 0x1F: case 0x20: case 0x24: case 0x25: case 0x26:
+    case 0x2E: case 0x2F: case 0x30: case 0x31: case 0x34: case 0x35:
+    case 0x36: case 0x37: case 0x40: case 0x41: case 0x43: case 0x44:
+    case 0x45: case 0x46:
+        return 0;
+    default:
+        return 1;
+    }
+}
+
+static uint32_t bytes_hash(uint32_t va, uint32_t bytes)
+{
+    const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset() + va;
+    uint32_t h = 2166136261u ^ bytes, step, i;
+    if (!bytes)
+        return h;
+    step = bytes / 256;
+    if (step < 4) step = 4;
+    step &= ~3u;
+    for (i = 0; i + 4 <= bytes; i += step) {
+        uint32_t w;
+        memcpy(&w, mem + i, 4);
+        h = (h ^ w) * 16777619u;
+    }
+    memcpy(&i, mem + bytes - 4, 4);
+    return (h ^ i) * 16777619u;
+}
+
+/* Every byte, for linear images (nv2a_vk: movie frames). */
+static uint32_t bytes_hash_full(uint32_t va, uint32_t bytes)
+{
+    const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset() + va;
+    uint64_t a = 14695981039346656037ull ^ bytes, b = 1099511628211ull, x, y;
+    uint32_t i;
+    for (i = 0; i + 16 <= bytes; i += 16) {
+        memcpy(&x, mem + i, 8);
+        memcpy(&y, mem + i + 8, 8);
+        a = (a ^ x) * 1099511628211ull;
+        b = (b ^ y) * 1099511628211ull;
+    }
+    for (; i < bytes; i++)
+        a = (a ^ mem[i]) * 1099511628211ull;
+    a ^= b * 31u;
+    return (uint32_t)(a ^ (a >> 32));
+}
+
+static uint32_t tex_bytes(uint32_t color, uint32_t w, uint32_t h, uint32_t pitch)
+{
+    if (color == 0x0C) return ((w + 3) / 4) * ((h + 3) / 4) * 8;
+    if (color == 0x0E || color == 0x0F) return ((w + 3) / 4) * ((h + 3) / 4) * 16;
+    if (pitch) return pitch * h;
+    return w * h * 4;
+}
+
+static uint32_t swizzle_index(uint32_t u, uint32_t v, uint32_t w, uint32_t h)
+{
+    uint32_t out = 0, bit = 0, mw = w - 1, mh = h - 1, m;
+    for (m = 1; mw >= m || mh >= m; m <<= 1) {
+        if (mw >= m) { if (u & m) out |= 1u << bit; bit++; }
+        if (mh >= m) { if (v & m) out |= 1u << bit; bit++; }
+    }
+    return out;
+}
+
+static uint32_t s_swz_x[4096], s_swz_y[4096], s_swz_w, s_swz_h;
+
+static void swizzle_tables(uint32_t w, uint32_t h)
+{
+    uint32_t i;
+    if (w == s_swz_w && h == s_swz_h)
+        return;
+    for (i = 0; i < w; i++) s_swz_x[i] = swizzle_index(i, 0, w, h);
+    for (i = 0; i < h; i++) s_swz_y[i] = swizzle_index(0, i, w, h);
+    s_swz_w = w;
+    s_swz_h = h;
+}
+
+static int decode_indexed(uint32_t va, uint32_t w, uint32_t h, uint32_t *out)
+{
+    const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
+    uint32_t entries = 256u >> ((s_palette_reg >> 2) & 3);
+    const uint8_t *idx = mem + va;
+    uint32_t x, y, pal[256];
+    if (!(s_palette_reg & ~0x3Fu))
+        return 0;
+    memcpy(pal, mem + s_palette_va, entries * 4);
+    for (x = entries; x < 256; x++)
+        pal[x] = pal[0];                /* past the end reads entry 0 */
+    swizzle_tables(w, h);
+    for (y = 0; y < h; y++) {
+        const uint8_t *row = idx + s_swz_y[y];
+        uint32_t *o = out + (size_t)y * w;
+        for (x = 0; x < w; x++)
+            o[x] = pal[row[s_swz_x[x]]];
+    }
+    return 1;
+}
+
+static void tex_free(DkTex *t)
+{
+    img_free(&t->im);
+    s_tex_bytes -= t->bytes;
+    tex_index_del(t);
+    memset(t, 0, sizeof *t);
+}
+
+static void tex_account(DkTex *t, uint32_t bytes)
+{
+    static uint64_t budget;
+    if (!budget) {
+        const char *e = getenv("RECOMP_GL_TEX_MB");
+        budget = (uint64_t)(e && atoi(e) > 0 ? atoi(e) : 256) << 20;
+    }
+    s_tex_bytes += (uint64_t)bytes - t->bytes;
+    t->bytes = bytes;
+    while (s_tex_bytes > budget) {
+        DkTex *lru = NULL;
+        uint32_t i;
+        for (i = 0; i < DK_MAX_TEX; i++) {
+            DkTex *c = &s_tex[i];
+            if (c->im.mem && c != t && c->used != s_frame && (!lru || c->used < lru->used))
+                lru = c;
+        }
+        if (!lru)
+            break;
+        tex_free(lru);
+    }
+}
+
+/* Tight ring bytes at `off` into one level of one layer.
+ * nv2a_vk: a full barrier before every level 0. */
+static void tex_copy(DkImg *m, uint32_t w, uint32_t h, uint32_t off, uint32_t layer, uint32_t level)
+{
+    DkImageView v = m->view;
+    DkCopyBuf src = { F->gpu + off, 0, 0 };
+    DkImageRect rc = { 0, 0, layer, w >> level ? w >> level : 1, h >> level ? h >> level : 1, 1 };
+    if (!level)
+        bar(DkBarrier_Full, DkInvalidateFlags_Image);
+    v.mipLevelOffset = (uint8_t)level;
+    v.mipLevelCount = 1;
+    dkCmdBufCopyBufferToImage(s_cb, &src, &v, &rc, 0);
+    s_copy_pending = 1;
+}
+
+static void tex_upload(DkTex *t, const void *src, uint32_t bytes, uint32_t layer, uint32_t level)
+{
+    uint32_t off;
+    room(bytes);
+    off = ring_alloc(bytes, 256);
+    memcpy(F->cpu + off, src, bytes);
+    tex_copy(&t->im, t->w, t->h, off, layer, level);
+}
+
+/* Mip levels 1.. of every layer from level 0, by 2D-engine blits. */
+static void gen_mips(DkImg *m, uint32_t w, uint32_t h, uint32_t levels, uint32_t layers)
+{
+    uint32_t l, f;
+    for (l = 1; l < levels; l++) {
+        DkImageView sv = m->view, dv = m->view;
+        uint32_t nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1;
+        sv.mipLevelOffset = (uint8_t)(l - 1); sv.mipLevelCount = 1;
+        dv.mipLevelOffset = (uint8_t)l;       dv.mipLevelCount = 1;
+        dkCmdBufBarrier(s_cb, DkBarrier_Full, 0);
+        for (f = 0; f < layers; f++) {
+            DkImageRect sr = { 0, 0, f, w, h, 1 }, dr = { 0, 0, f, nw, nh, 1 };
+            dkCmdBufBlitImage(s_cb, &sv, &sr, &dv, &dr, DkBlitFlag_FilterLinear, 0);
+        }
+        w = nw;
+        h = nh;
+    }
+    s_copy_pending = 1;
+}
+
+static uint32_t full_levels(uint32_t w, uint32_t h)
+{
+    uint32_t n = 1;
+    while ((w > h ? w : h) >> n) n++;
+    return n;
+}
+
+/* Cube faces follow each other, each with its mip chain, padded to 128. */
+static uint32_t cube_face_bytes(uint32_t color, uint32_t w, uint32_t h, uint32_t levels)
+{
+    uint32_t n = 0, l;
+    if (!levels)
+        levels = 1;
+    for (l = 0; l < levels; l++) {
+        n += tex_bytes(color, w, h, 0);
+        w = w > 1 ? w / 2 : 1;
+        h = h > 1 ? h / 2 : 1;
+    }
+    return (n + 127) & ~127u;
+}
+
+/* One 2D image (layer 0) or cube face from guest memory at va. */
+static void tex_fill(DkTex *t, uint32_t va, uint32_t layer)
+{
+    const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
+    uint32_t color = t->color, w = t->w, h = t->h, pitch = t->pitch, *px, off;
+    Nv2aTexture nt;
+
+    if (t->fmt != DkImageFormat_BGRA8_Unorm) {
+        /* DXT as it is, with the title's mip levels (they follow level 0) */
+        uint32_t l, lw = w, lh = h;
+        for (l = 0; l < t->levels; l++) {
+            uint32_t n = tex_bytes(color, lw, lh, 0);
+            tex_upload(t, mem + va, n, layer, l);
+            va += n;
+            lw = lw > 1 ? lw / 2 : 1;
+            lh = lh > 1 ? lh / 2 : 1;
+        }
+        return;
+    }
+    room(w * h * 4);
+    off = ring_alloc(w * h * 4, 256);
+    px = (uint32_t *)(F->cpu + off);
+    if (color == 0x12 && pitch && !(pitch & 3) && pitch / 4 >= w) {
+        /* linear A8R8G8B8: the bytes are B8G8R8A8 already. nv2a_vk copies
+         * with a row length; here rows are packed tight on the CPU */
+        uint32_t y;
+        for (y = 0; y < h; y++)
+            memcpy(px + (size_t)y * w, mem + va + (size_t)y * pitch, w * 4);
+        tex_copy(&t->im, w, h, off, layer, 0);
+        return;
+    }
+    if (color == 0x06 || color == 0x07) {
+        const uint32_t *src = (const uint32_t *)(mem + va);
+        uint32_t x, y, fill = color == 0x07 ? 0xFF000000u : 0;
+        swizzle_tables(w, h);
+        for (y = 0; y < h; y++) {
+            const uint32_t *row = src + s_swz_y[y];
+            uint32_t *o = px + (size_t)y * w;
+            for (x = 0; x < w; x++)
+                o[x] = row[s_swz_x[x]] | fill;
+        }
+    } else {
+        int ok;
+        memset(&nt, 0, sizeof nt);
+        nt.offset = va; nt.width = w; nt.height = h; nt.pitch = pitch; nt.color = color;
+        nt.addr_u = nt.addr_v = 1;
+        ok = color == 0x0B ? decode_indexed(va, w, h, px) : nv2a_backend_decode_texture(&nt, px);
+        if (!ok) {
+            uint32_t k;
+            for (k = 0; k < w * h; k++)
+                px[k] = 0xFFFF00FFu;
+        }
+    }
+    nv2a_tex_decoded(va, color, w, h, px);      /* dump / a port's replacement art */
+    tex_copy(&t->im, w, h, off, layer, 0);
+}
+
+/* nv2a_vk tex_get: the image descriptor of a guest texture. face: bytes per
+ * cube face, 0 for 2D; levels: mip levels to sample. */
+static uint32_t tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t h, uint32_t pitch,
+                        uint32_t face, uint32_t levels)
+{
+    static int dump = -1;
+    DkTex *t = NULL, *victim = NULL;
+    DkImageFormat fmt = DkImageFormat_BGRA8_Unorm;
+    uint32_t i, hash, layers = face ? 6 : 1, f, size;
+    int bc = 1;
+
+    if (dump < 0) {
+        const char *e = getenv("RECOMP_TEX_DUMP");
+        dump = e && *e;
+    }
+    if (dump || (nv2a_tex_hook && w <= 128 && h <= 128))
+        bc = 0;
+    if (bc && color == 0x0C) fmt = DkImageFormat_RGBA_BC1;
+    if (bc && color == 0x0E) fmt = DkImageFormat_RGBA_BC2;
+    if (bc && color == 0x0F) fmt = DkImageFormat_RGBA_BC3;
+
+    for (i = s_tex_head[tex_bucket(va, color, w, h)]; i; i = s_tex_next[i - 1]) {
+        DkTex *c = &s_tex[i - 1];
+        if (c->im.mem && c->va == va && c->color == color && c->w == w && c->h == h
+            && c->face == face && c->pitch == pitch && c->levels == levels && c->fmt == fmt
+            && (color != 0x0B || (c->palette_va == s_palette_va && c->palette_reg == s_palette_reg))) {
+            t = c;
+            break;
+        }
+    }
+    if (t && t->checked == s_frame) {
+        t->used = s_frame;
+        return t->im.slot;
+    }
+    size = tex_bytes(color, w, h, pitch);
+    if (!face && !pitch && fmt != DkImageFormat_BGRA8_Unorm) {
+        uint32_t lw = w, lh = h, level;
+        for (level = 1; level < levels; level++) {
+            lw = lw > 1 ? lw / 2 : 1; lh = lh > 1 ? lh / 2 : 1;
+            size += tex_bytes(color, lw, lh, 0);
+        }
+    }
+    hash = pitch ? bytes_hash_full(va, size) : bytes_hash(va, face ? face * 6 : size);
+    if (color == 0x0B)
+        hash ^= bytes_hash(s_palette_va, 1024) * 31u;
+    if (t && t->hash == hash) {
+        t->used = t->checked = s_frame;
+        return t->im.slot;
+    }
+    if (!t) {
+        for (i = 0; i < DK_MAX_TEX; i++) {
+            DkTex *c = &s_tex[i];
+            if (!c->im.mem) { if (!victim || victim->im.mem) victim = c; }
+            else if (!victim || (victim->im.mem && c->used < victim->used)) victim = c;
+        }
+        t = victim;
+        if (t->im.mem)
+            tex_free(t);
+        if (!img_make(&t->im, face ? DkImageType_Cubemap : DkImageType_2D, fmt,
+                      fmt == DkImageFormat_BGRA8_Unorm ? DkImageFlags_Usage2DEngine : 0,
+                      w, h, layers, levels)) {
+            memset(t, 0, sizeof *t);
+            return face ? s_dummy_cube.slot : s_dummy.slot;
+        }
+        t->va = va; t->color = color; t->w = w; t->h = h; t->pitch = pitch; t->fmt = fmt;
+        t->face = face; t->levels = levels;
+        t->palette_va = s_palette_va; t->palette_reg = s_palette_reg;
+        tex_index_add(t);
+    }
+    t->hash = hash;
+    t->used = t->checked = s_frame;
+    for (f = 0; f < layers; f++)
+        tex_fill(t, va + f * face, f);
+    if (fmt == DkImageFormat_BGRA8_Unorm && levels > 1)
+        gen_mips(&t->im, w, h, levels, layers);
+    size = fmt != DkImageFormat_BGRA8_Unorm ? tex_bytes(color, w, h, 0) : w * h * 4;
+    if (levels > 1)
+        size += size / 3;
+    tex_account(t, size * layers);
+    return t->im.slot;
+}
+
+/* nv2a_vk self_snapshot: a draw that samples its own target samples a copy
+ * of it, as the NV2A reads what was there before the draw. */
+static DkImg    s_snap;
+static uint32_t s_snap_w, s_snap_h, s_snap_va, s_snap_gen, s_snap_list;
+
+static uint32_t self_snapshot(DkSurf *sf)
+{
+    DkImageRect rc = { 0, 0, 0, sf->w, sf->h, 1 };
+    if (sf->w != s_snap_w || sf->h != s_snap_h) {
+        img_free(&s_snap);
+        s_snap_w = s_snap_h = 0;
+        if (!img_make(&s_snap, DkImageType_2D, DkImageFormat_RGBA8_Unorm, 0, sf->w, sf->h, 1, 1))
+            return sf->im.slot;
+        s_snap_w = sf->w;
+        s_snap_h = sf->h;
+        s_snap_va = 0;
+    }
+    if (s_snap_va == sf->va && s_snap_gen == sf->gen && s_snap_list == s_list_gen)
+        return s_snap.slot;
+    bar(DkBarrier_Full, DkInvalidateFlags_Image);
+    dkCmdBufCopyImage(s_cb, &sf->im.view, &rc, &s_snap.view, &rc, 0);
+    bar(DkBarrier_Full, DkInvalidateFlags_Image);
+    s_snap_va = sf->va; s_snap_gen = sf->gen; s_snap_list = s_list_gen;
+    return s_snap.slot;
+}
+
+/* ── Samplers ────────────────────────────────────────────────────────── */
+
+static uint32_t s_samp_key[DK_MAX_SAMP], s_nsamp;
+
+static DkWrapMode wrap_mode(uint32_t m)
+{
+    switch (m) {
+    case 2:  return DkWrapMode_MirroredRepeat;
+    case 3:  return DkWrapMode_ClampToEdge;
+    case 4:  return DkWrapMode_ClampToBorder;
+    case 5:  return DkWrapMode_ClampToEdge;
+    default: return DkWrapMode_Repeat;
+    }
+}
+
+/* nv2a_vk sampler_get: key = wrap u | wrap v << 8 | border | filters | mips | aniso << 20. */
+static uint32_t sampler_get(uint32_t key)
+{
+    DkSampler sm;
+    uint32_t i;
+    float bc[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+
+    for (i = 0; i < s_nsamp; i++)
+        if (s_samp_key[i] == key)
+            return i;
+    if (s_nsamp == DK_MAX_SAMP)
+        return 0;                       /* ponytail: never in practice (nv2a_vk: 6 x 6 x 8 keys x levels) */
+    dkSamplerDefaults(&sm);
+    sm.wrapMode[0] = wrap_mode(key & 0xF);
+    sm.wrapMode[1] = wrap_mode((key >> 8) & 0xF);
+    sm.wrapMode[2] = DkWrapMode_Repeat;
+    sm.magFilter = (key & 0x10000) ? DkFilter_Nearest : DkFilter_Linear;
+    sm.minFilter = (key & 0x20000) ? DkFilter_Nearest : DkFilter_Linear;
+    sm.mipFilter = DkMipFilter_Nearest;
+    sm.lodClampMax = 0.0f;
+    if (key & 0x40000) {
+        sm.mipFilter = DkMipFilter_Linear;
+        sm.lodClampMax = 1000.0f;
+        sm.lodBias = -0.25f;
+        if (key >> 20)
+            sm.maxAnisotropy = (float)(key >> 20);
+    }
+    if (key & 0x2000)
+        bc[0] = bc[1] = bc[2] = bc[3] = 1.0f;
+    else if (key & 0x1000)
+        bc[3] = 1.0f;
+    for (i = 0; i < 4; i++)
+        sm.borderColor[i].value_f = bc[i];
+    dkSamplerDescriptorInitialize(&s_sampdesc[s_nsamp], &sm);
+    s_desc_new = 1;
+    s_samp_key[s_nsamp] = key;
+    return s_nsamp++;
+}
+
+/* The most recently used depth buffer at va, or NULL. */
+static DkDepth *depth_at(uint32_t va)
+{
+    DkDepth *d = NULL;
+    int i;
+    for (i = 0; i < DK_MAX_DEPTH; i++)
+        if (s_depth[i].im.mem && s_depth[i].va == va && (!d || s_depth[i].used > d->used))
+            d = &s_depth[i];
+    return d;
+}
+
+static void rt_scale(uint32_t w, uint32_t h, uint32_t sw, uint32_t sh,
+                     uint32_t aa_sx, uint32_t aa_sy, float scale[2])
+{
+    uint32_t lw = sw / (aa_sx ? aa_sx : 1), lh = sh / (aa_sy ? aa_sy : 1);
+    if (w < lw) scale[0] *= (float)w / (float)lw;
+    if (h < lh) scale[1] *= (float)h / (float)lh;
+}
+
+/* nv2a_vk bind_stage: texture stage i as an image and a sampler descriptor. */
+static void bind_stage(const uint32_t *regs, int i, float scale[2], uint32_t *img, uint32_t *smp,
+                       DkSurf **sampled)
+{
+    static int cube_env = -1;
+    int cube = ((regs[0x1E70 / 4] >> (5 * i)) & 0x1F) == 3, cube_on, dyn_cube = 0;
+    uint32_t base = (0x1B00u + (uint32_t)i * 0x40u) / 4;
+    uint32_t control0 = regs[base + 3], format = regs[base + 1], color = (format >> 8) & 0xFF;
+    uint32_t va, w, h, pitch = 0, addr, filter, key, levels = 1, minf;
+    DkSurf *rt;
+
+    if (cube_env < 0) {
+        const char *e = getenv("RECOMP_VK_CUBE");
+        cube_env = !(e && *e == '0');
+    }
+    cube_on = cube_env && nv2a_vk_cube_maps;
+    scale[0] = scale[1] = 1.0f;
+    *img = cube ? s_dummy_cube.slot : s_dummy.slot;
+    *smp = sampler_get(0);
+    *sampled = NULL;
+    if (!(control0 & 0x40000000u) || !regs[base])
+        return;
+    va = s_batch->tex_va[i];
+    if (tex_size_from_format(color)) {
+        uint32_t most;
+        w = 1u << ((format >> 20) & 0xF);
+        h = 1u << ((format >> 24) & 0xF);
+        most = full_levels(w, h);
+        levels = (format >> 16) & 0xF;
+        if (!levels) levels = 1;
+        if (levels > most) levels = most;
+    } else {
+        uint32_t rect = regs[base + 7];
+        w = rect >> 16;
+        h = rect & 0xFFFF;
+        pitch = regs[base + 4] >> 16;
+        if (w) scale[0] = 1.0f / (float)w;
+        if (h) scale[1] = 1.0f / (float)h;
+    }
+    if (!w || !h || w > 4096 || h > 4096)
+        return;
+    s_palette_reg = regs[base + 8];
+    s_palette_va = s_batch->pal_va[i];
+    rt = cube ? NULL : surf_find(va);
+    if (cube) {
+        if (cube_on && (format & 4)) {
+            uint32_t face = cube_face_bytes(color, w, h, (format >> 16) & 0xF), f;
+            int any = 0;
+            for (f = 0; f < 6; f++)
+                any |= surf_find(va + f * face) != NULL;
+            if (any) {
+                /* ponytail: nv2a_vk assembles the cube from the rendered
+                 * faces (cube_from_surfaces); here it stays the dummy */
+                levels = 2;
+                dyn_cube = 1;
+            } else {
+                *img = tex_get(va, color, w, h, 0, face, levels);
+            }
+        }
+    } else if (rt) {
+        *img = rt->im.slot;
+        *sampled = rt;
+        rt_scale(w, h, rt->w, rt->h, rt->aa_sx, rt->aa_sy, scale);
+    } else if (depth_at(va)) {
+        /* ponytail: nv2a_vk packs the Z buffer into colour (depth_as_color,
+         * Conker's depth of field); here the stage samples the dummy */
+    } else {
+        *img = tex_get(va, color, w, h, pitch, 0, levels);
+    }
+    addr = regs[base + 2];
+    filter = regs[base + 5];
+    key = addr & 0xF0F;
+    if ((addr & 0xF) == 4 || ((addr >> 8) & 0xF) == 4) {
+        uint32_t bc = regs[base + 9];
+        if ((bc & 0x808080u) == 0x808080u) key |= 0x2000;
+        else if (bc >> 24 >= 0x80) key |= 0x1000;
+    }
+    minf = (filter >> 16) & 0xFF;
+    if (((filter >> 24) & 0xF) == 1) key |= 0x10000;
+    if (minf == 1) key |= 0x20000;
+    if (levels > 1 && ((minf >= 3 && minf <= 6) || (dyn_cube && minf != 1))) {
+        int an = nv2a_vk_aniso;
+        key |= 0x40000;
+        if (an > 16) an = 16;
+        if (an > 1 && !(key & 0x30000))
+            key |= (uint32_t)an << 20;
+    }
+    *smp = sampler_get(key);
+}
+
+/* ── Draw state (nv2a_vk pipe_create + apply_dynamic) ────────────────── */
+
+static DkBlendFactor blend_factor(uint32_t v)
+{
+    switch (v) {
+    case 0: return DkBlendFactor_Zero;
+    case 1: return DkBlendFactor_One;
+    case 0x300: return DkBlendFactor_SrcColor;
+    case 0x301: return DkBlendFactor_InvSrcColor;
+    case 0x302: return DkBlendFactor_SrcAlpha;
+    case 0x303: return DkBlendFactor_InvSrcAlpha;
+    case 0x304: return DkBlendFactor_DstAlpha;
+    case 0x305: return DkBlendFactor_InvDstAlpha;
+    case 0x306: return DkBlendFactor_DstColor;
+    case 0x307: return DkBlendFactor_InvDstColor;
+    case 0x308: return DkBlendFactor_SrcAlphaSaturate;
+    case 0x8001: return DkBlendFactor_ConstColor;
+    case 0x8002: return DkBlendFactor_InvConstColor;
+    case 0x8003: return DkBlendFactor_ConstAlpha;
+    case 0x8004: return DkBlendFactor_InvConstAlpha;
+    default: return DkBlendFactor_One;
+    }
+}
+
+static DkBlendOp blend_op(uint32_t v)
+{
+    switch (v) {
+    case 0x800A: return DkBlendOp_Sub;
+    case 0x800B: return DkBlendOp_RevSub;
+    case 0x8007: return DkBlendOp_Min;
+    case 0x8008: return DkBlendOp_Max;
+    default: return DkBlendOp_Add;
+    }
+}
+
+/* GL_NEVER 0x200 .. GL_ALWAYS 0x207 -> DkCompareOp_Never 1 .. Always 8 */
+static DkCompareOp cmp_op(uint32_t v, uint32_t dflt)
+{
+    if (!v || v < 0x200 || v > 0x207) v = dflt;
+    return (DkCompareOp)(v - 0x200 + 1);
+}
+
+static DkStencilOp stencil_op(uint32_t v)
+{
+    switch (v) {
+    case 0x1E01: return DkStencilOp_Replace;
+    case 0x1E02: return DkStencilOp_Incr;
+    case 0x1E03: return DkStencilOp_Decr;
+    case 0x150A: return DkStencilOp_Invert;
+    case 0x8507: return DkStencilOp_IncrWrap;
+    case 0x8508: return DkStencilOp_DecrWrap;
+    default: return DkStencilOp_Keep;
+    }
+}
+
+static void apply_state(const uint32_t *r, int has_depth)
+{
+    DkRasterizerState rs;
+    DkColorState cs;
+    DkColorWriteState cw;
+    DkBlendState bs;
+    DkDepthStencilState ds;
+    uint32_t cm = r[0x358 / 4], m = 0, stest;
+    float bias = 0.0f, slope = 0.0f, c[4];
+
+    dkRasterizerStateDefaults(&rs);
+    rs.depthClampEnable = 1;            /* nv2a_vk pipelines: depth clamp on */
+    rs.cullMode = !r[0x308 / 4] ? DkFace_None
+                : r[0x39C / 4] == 0x404 ? DkFace_Front
+                : r[0x39C / 4] == 0x408 ? DkFace_FrontAndBack : DkFace_Back;
+    /* as nv2a_vk: NV2A winding as seen on screen, rows top-first */
+    rs.frontFace = r[0x3A0 / 4] == 0x901 ? DkFrontFace_CCW : DkFrontFace_CW;
+    rs.provokingVertex = DkProvokingVertex_First;       /* Vulkan's */
+    rs.depthBiasEnableMask = DkPolygonFlag_All;         /* nv2a_vk: bias always on, 0 when off */
+    dkCmdBufBindRasterizerState(s_cb, &rs);
+
+    dkColorStateDefaults(&cs);
+    cs.blendEnableMask = r[0x304 / 4] ? 1 : 0;
+    dkCmdBufBindColorState(s_cb, &cs);
+    if (cm & 0x00010000u) m |= DkColorMask_R;
+    if (cm & 0x00000100u) m |= DkColorMask_G;
+    if (cm & 0x00000001u) m |= DkColorMask_B;
+    if (cm & 0x01000000u) m |= DkColorMask_A;
+    cw.masks = m;
+    dkCmdBufBindColorWriteState(s_cb, &cw);
+    dkBlendStateDefaults(&bs);
+    bs.colorBlendOp = bs.alphaBlendOp = blend_op(r[0x350 / 4]);
+    bs.srcColorBlendFactor = bs.srcAlphaBlendFactor = blend_factor(r[0x344 / 4]);
+    bs.dstColorBlendFactor = bs.dstAlphaBlendFactor = blend_factor(r[0x348 / 4]);
+    dkCmdBufBindBlendStates(s_cb, 0, &bs, 1);
+    byte_f4(r[0x34C / 4], c);
+    dkCmdBufSetBlendConst(s_cb, c[0], c[1], c[2], c[3]);
+
+    dkDepthStencilStateDefaults(&ds);
+    ds.depthTestEnable = has_depth && r[0x30C / 4];
+    ds.depthWriteEnable = has_depth && r[0x35C / 4];
+    ds.depthCompareOp = cmp_op(r[0x354 / 4], 0x203);
+    stest = has_depth && r[0x32C / 4];
+    ds.stencilTestEnable = stest;
+    ds.stencilFrontFailOp = ds.stencilBackFailOp = stencil_op(stest ? r[0x370 / 4] : 0);
+    ds.stencilFrontDepthFailOp = ds.stencilBackDepthFailOp = stencil_op(stest ? r[0x374 / 4] : 0);
+    ds.stencilFrontPassOp = ds.stencilBackPassOp = stencil_op(stest ? r[0x378 / 4] : 0);
+    ds.stencilFrontCompareOp = ds.stencilBackCompareOp = cmp_op(stest ? r[0x364 / 4] : 0, 0x207);
+    dkCmdBufBindDepthStencilState(s_cb, &ds);
+    dkCmdBufSetStencil(s_cb, DkFace_FrontAndBack, stest ? r[0x360 / 4] & 0xFF : 0,
+                       stest ? r[0x368 / 4] & 0xFF : 0, stest ? r[0x36C / 4] & 0xFF : 0);
+
+    /* SET_POLY_OFFSET_FILL_ENABLE: a Z16 surface's step is 256 of our Z24's */
+    if (has_depth && r[0x338 / 4]) {
+        memcpy(&slope, &r[0x384 / 4], 4);
+        memcpy(&bias, &r[0x388 / 4], 4);
+        if (((r[0x208 / 4] >> 4) & 0xF) == 1)
+            bias *= 256.0f;
+        if (!isfinite(bias)) bias = 0.0f;
+        if (!isfinite(slope)) slope = 0.0f;
+    }
+    dkCmdBufSetDepthBias(s_cb, bias, 0.0f, slope);
+}
+
+/* nv2a_vk set_surface_scissor (SET_SURFACE_CLIP_HORIZONTAL/VERTICAL). */
+static void surface_scissor(const uint32_t *r, const DkSurf *s)
+{
+    uint32_t x0 = (r[0x200 / 4] & 0xFFFF) * s->aa_sx, x1 = x0 + (r[0x200 / 4] >> 16) * s->aa_sx;
+    uint32_t y0 = (r[0x204 / 4] & 0xFFFF) * s->aa_sy, y1 = y0 + (r[0x204 / 4] >> 16) * s->aa_sy;
+    if (x1 > s->w) x1 = s->w;
+    if (y1 > s->h) y1 = s->h;
+    if (x1 > x0 && y1 > y0)
+        set_scissor(x0, y0, x1 - x0, y1 - y0);
+    else
+        set_scissor(0, 0, s->w, s->h);
+}
+
+/* ── Vertices (nv2a_vk upload_vertices) ──────────────────────────────── */
+
+typedef struct { const uint8_t *lo, *hi; uint32_t at; } VRun;
+
+static uint32_t elem_bytes(uint32_t type, uint32_t size)
+{
+    switch (type) {
+    case 0: return 4;
+    case 2: return 4 * size;
+    case 4: return size;
+    case 6: return 4;
+    default: return 2 * size;
+    }
+}
+
+static uint32_t vertex_runs(const Nv2aRawBatch *b, uint16_t direct, VRun *run, int *of_run)
+{
+    uint32_t nv = b->vertex_count, nrun = 0, a, i;
+    for (a = 0; a < NV2A_RAW_ATTRS; a++) {
+        const uint8_t *lo, *hi;
+        if (!(direct & (1u << a)))
+            continue;
+        lo = (const uint8_t *)((uintptr_t)b->direct[a].ptr & ~(uintptr_t)3);
+        hi = b->direct[a].ptr + (size_t)(nv - 1) * b->direct[a].stride
+           + elem_bytes(b->direct[a].type, b->direct[a].size);
+        for (i = 0; i < nrun; i++)
+            if (lo <= run[i].hi && run[i].lo <= hi)
+                break;
+        if (i == nrun) {
+            run[nrun].lo = lo;
+            run[nrun].hi = hi;
+            nrun++;
+        } else {
+            if (lo < run[i].lo) run[i].lo = lo;
+            if (hi > run[i].hi) run[i].hi = hi;
+        }
+        of_run[a] = (int)i;
+    }
+    for (i = 0; i + 1 < nrun; ) {
+        uint32_t j;
+        for (j = i + 1; j < nrun; j++)
+            if (run[j].lo <= run[i].hi && run[i].lo <= run[j].hi)
+                break;
+        if (j == nrun) { i++; continue; }
+        if (run[j].lo < run[i].lo) run[i].lo = run[j].lo;
+        if (run[j].hi > run[i].hi) run[i].hi = run[j].hi;
+        for (a = 0; a < NV2A_RAW_ATTRS; a++) {
+            if (!(direct & (1u << a)))
+                continue;
+            if (of_run[a] == (int)j) of_run[a] = (int)i;
+            else if (of_run[a] == (int)(nrun - 1)) of_run[a] = (int)j;
+        }
+        run[j] = run[nrun - 1];
+        nrun--;
+    }
+    return nrun;
+}
+
+/* nv2a_vk vertex_format, as a deko3d attribute; 0 when fetched as converted float4. */
+static int vertex_format(uint32_t type, uint32_t size, DkVtxAttribState *o)
+{
+    static const DkVtxAttribSize s32[5] = { 0, DkVtxAttribSize_1x32, DkVtxAttribSize_2x32,
+                                            DkVtxAttribSize_3x32, DkVtxAttribSize_4x32 };
+    static const DkVtxAttribSize s16[5] = { 0, DkVtxAttribSize_1x16, DkVtxAttribSize_2x16,
+                                            DkVtxAttribSize_3x16, DkVtxAttribSize_4x16 };
+    static const DkVtxAttribSize s8[5] = { 0, DkVtxAttribSize_1x8, DkVtxAttribSize_2x8,
+                                           DkVtxAttribSize_3x8, DkVtxAttribSize_4x8 };
+    if (size < 1 || size > 4)
+        return 0;
+    switch (type) {
+    case 0: o->size = DkVtxAttribSize_4x8; o->type = DkVtxAttribType_Unorm; o->isBgra = 1; return 1;
+    case 1: o->size = s16[size]; o->type = DkVtxAttribType_Snorm; return 1;
+    case 2: o->size = s32[size]; o->type = DkVtxAttribType_Float; return 1;
+    case 4: o->size = s8[size]; o->type = DkVtxAttribType_Unorm; return 1;
+    case 5: o->size = s16[size]; o->type = DkVtxAttribType_Sscaled; return 1;
+    case 6: if (size != 1) return 0;                        /* CMP: unpacked by the shader */
+            o->size = DkVtxAttribSize_1x32; o->type = DkVtxAttribType_Uint; return 1;
+    default: return 0;
+    }
+}
+
+static void attr_to_float4(const Nv2aRawBatch *b, uint32_t a, uint32_t v, float out[4])
+{
+    const uint8_t *p = b->direct[a].ptr + (size_t)v * b->direct[a].stride;
+    uint32_t size = b->direct[a].size, c;
+    out[0] = out[1] = out[2] = 0.0f;
+    out[3] = 1.0f;
+    switch (b->direct[a].type) {
+    case 0:
+        out[0] = p[2] / 255.0f; out[1] = p[1] / 255.0f; out[2] = p[0] / 255.0f; out[3] = p[3] / 255.0f;
+        break;
+    case 1:
+        for (c = 0; c < size && c < 4; c++) {
+            int16_t s; memcpy(&s, p + 2 * c, 2);
+            out[c] = s / 32767.0f < -1.0f ? -1.0f : s / 32767.0f;
+        }
+        break;
+    case 2:
+        for (c = 0; c < size && c < 4; c++) memcpy(&out[c], p + 4 * c, 4);
+        break;
+    case 4:
+        for (c = 0; c < size && c < 4; c++) out[c] = p[c] / 255.0f;
+        break;
+    case 6: {
+        int32_t x;
+        memcpy(&x, p, 4);
+        out[0] = (float)((int32_t)((uint32_t)x << 21) >> 21) / 1023.0f;
+        out[1] = (float)((int32_t)((uint32_t)x << 10) >> 21) / 1023.0f;
+        out[2] = (float)(x >> 22) / 511.0f;
+        break;
+    }
+    default:
+        for (c = 0; c < size && c < 4; c++) { int16_t s; memcpy(&s, p + 2 * c, 2); out[c] = (float)s; }
+        break;
+    }
+}
+
+/* Stored attributes as they are, the rest as float4, absent ones from
+ * attr_const at stride 0; one vertex buffer per attribute. */
+static void upload_vertices(const Nv2aRawBatch *b)
+{
+    VRun run[NV2A_RAW_ATTRS];
+    int of_run[NV2A_RAW_ATTRS];
+    uint32_t slot[NV2A_RAW_ATTRS], np = 0, nrun, a, i, v, nv = b->vertex_count;
+    uint32_t bytes = 0, pack_at, const_at, at;
+    uint16_t direct = 0, conv, cdirect = 0;
+    DkVtxAttribState va[NV2A_RAW_ATTRS];
+    DkVtxBufferState vs[NV2A_RAW_ATTRS];
+    DkBufExtents vb[NV2A_RAW_ATTRS];
+    DkGpuAddr g;
+    uint8_t *dst;
+
+    memset(va, 0, sizeof va);
+    for (a = 0; a < NV2A_RAW_ATTRS; a++) {
+        if (!(b->attr_direct & (1u << a)))
+            continue;
+        if (!(b->direct[a].type == 6 && b->xform != 2) &&
+            vertex_format(b->direct[a].type, b->direct[a].size, &va[a]))
+            direct |= (uint16_t)(1u << a);
+        else
+            cdirect |= (uint16_t)(1u << a);
+    }
+    conv = b->attr_present & (uint16_t)~direct;
+    nrun = vertex_runs(b, direct, run, of_run);
+    for (i = 0; i < nrun; i++) {
+        run[i].at = bytes;
+        bytes += ((uint32_t)(run[i].hi - run[i].lo) + 15) & ~15u;
+    }
+    for (a = 0; a < NV2A_RAW_ATTRS; a++)
+        if (conv & (1u << a))
+            slot[np++] = a;
+    pack_at = bytes;
+    bytes += nv * np * 16;
+    const_at = bytes;
+    bytes += NV2A_RAW_ATTRS * 16;
+    at = ring_alloc(bytes, 16);
+    dst = F->cpu + at;
+    g = F->gpu + at;
+    for (i = 0; i < nrun; i++)
+        memcpy(dst + run[i].at, run[i].lo, (size_t)(run[i].hi - run[i].lo));
+    if (np) {
+        float *out = (float *)(dst + pack_at);
+        for (v = 0; v < nv; v++)
+            for (i = 0; i < np; i++) {
+                float *o = out + ((size_t)v * np + i) * 4;
+                if (cdirect & (1u << slot[i]))
+                    attr_to_float4(b, slot[i], v, o);
+                else
+                    memcpy(o, b->attrs + ((size_t)v * NV2A_RAW_ATTRS + slot[i]) * 4, 16);
+            }
+    }
+    memcpy(dst + const_at, b->attr_const, NV2A_RAW_ATTRS * 16);
+
+    for (a = 0; a < NV2A_RAW_ATTRS; a++) {
+        va[a].bufferId = a;
+        vs[a].divisor = 0;
+        if (direct & (1u << a)) {
+            const VRun *rn = &run[of_run[a]];
+            uint32_t o = rn->at + (uint32_t)(b->direct[a].ptr - rn->lo);
+            vs[a].stride = b->direct[a].stride;
+            vb[a].addr = g + o;
+            vb[a].size = (uint32_t)(rn->hi - b->direct[a].ptr);
+        } else if (conv & (1u << a)) {
+            for (i = 0; i < np && slot[i] != a; i++) { }
+            va[a].size = DkVtxAttribSize_4x32;
+            va[a].type = DkVtxAttribType_Float;
+            va[a].isBgra = 0;
+            vs[a].stride = np * 16;
+            vb[a].addr = g + pack_at + i * 16;
+            vb[a].size = nv * np * 16 - i * 16;
+        } else {
+            va[a].size = DkVtxAttribSize_4x32;
+            va[a].type = DkVtxAttribType_Float;
+            va[a].isBgra = 0;
+            vs[a].stride = 0;
+            vb[a].addr = g + const_at + a * 16;
+            vb[a].size = 16;
+        }
+    }
+    dkCmdBufBindVtxAttribState(s_cb, va, NV2A_RAW_ATTRS);
+    dkCmdBufBindVtxBufferState(s_cb, vs, NV2A_RAW_ATTRS);
+    dkCmdBufBindVtxBuffers(s_cb, 0, vb, NV2A_RAW_ATTRS);
+}
+
+/* std140 blocks (gl_vsh.c / gl_psh.c, Vulkan dialect), as nv2a_vk's. */
+typedef struct {
+    float surf[4];
+    float m[16];
+    float vpoff[4];
+    float aa[2];
+    int32_t xform;
+    float snap_y;
+} VsBlock;
+
+typedef struct {
+    float tscale[4][4];
+    float c0[8][4], c1[8][4];
+    float fc0[4], fc1[4];
+    float fog[4];
+    int32_t afunc;
+    float aref;
+    float pad[2];
+    float fogp[4];
+} FsBlock;
+
+#define VK_CONST_SIZE (192 * 16)        /* VsC: the 192 transform constants */
+
+static uint32_t ubo_put(const void *p, uint32_t size)
+{
+    uint32_t at = ring_alloc(size, DK_UNIFORM_BUF_ALIGNMENT);
+    memcpy(F->cpu + at, p, size);
+    return at;
 }
 
 /* ── Setup ───────────────────────────────────────────────────────────── */
@@ -821,28 +1788,170 @@ static int gpu_init(void)
         return 0;
     }
 
+    /* nv2a_vk's dummies: transparent black 1x1, a 2D image and a cube */
+    if (!img_make(&s_dummy, DkImageType_2D, DkImageFormat_BGRA8_Unorm, 0, 1, 1, 1, 1) ||
+        !img_make(&s_dummy_cube, DkImageType_Cubemap, DkImageFormat_BGRA8_Unorm, 0, 1, 1, 6, 1))
+        return 0;
+
     F = &s_fr[0];
     s_cb = F->cb;
     frame_reset(F);
     list_start();
+    {
+        uint32_t off = ring_alloc(16, 256), f;
+        memset(F->cpu + off, 0, 16);
+        tex_copy(&s_dummy, 1, 1, off, 0, 0);
+        for (f = 0; f < 6; f++)
+            tex_copy(&s_dummy_cube, 1, 1, off, f, 0);
+    }
     return 1;
 }
 
 /* ── Back end ────────────────────────────────────────────────────────── */
 
+/* NV097 SET_BEGIN_END op -> deko3d primitive. nv2a_vk rewrites line loops
+ * and quads into strips and triangles; Maxwell draws both as they are. */
+static const DkPrimitive s_prims[11] = {
+    DkPrimitive_Points, DkPrimitive_Points, DkPrimitive_Lines, DkPrimitive_LineLoop,
+    DkPrimitive_LineStrip, DkPrimitive_Triangles, DkPrimitive_TriangleStrip,
+    DkPrimitive_TriangleFan, DkPrimitive_Quads,
+    DkPrimitive_TriangleStrip,          /* quad strip: as nv2a_vk */
+    DkPrimitive_TriangleFan,            /* polygon: as nv2a_vk */
+};
+
+/* nv2a_vk vk_draw_raw, one draw at a time (no instancing, no caches). */
 static void dk_draw_raw(const Nv2aRawBatch *b)
 {
+    const uint32_t *r = b->regs;
     const DkProg *p;
+    const DkShader *sh[2];
+    DkSurf *s, *sampled[4];
+    DkDepth *d;
+    uint32_t img[4], smp[4], i, a, n = b->index_count, need;
+    float tscale[4][2];
+    DkResHandle th[4];
+    DkBufExtents ub;
+    VsBlock vb;
+    FsBlock fb;
+
     if (!ready())
         return;
-    s_regs = b->regs;
+    s_regs = r;
+    s_batch = b;
     s_draws++;
+    if (b->prim < 1 || b->prim > 10 || !n || !b->vertex_count || !b->indices)
+        return;
+    room(0);
+    s = target(&b->surface, b->zeta_va, &d);
+    if (!s)
+        return;
+    s_drew_any = 1;
     p = prog_for(b);
     if (!p->vs || !p->fs) {
-        s_skipped++;                    /* K4: no DKSH, no draw */
+        s_skipped++;                    /* K4: no DKSH, no draw; the frame goes on */
         return;
     }
-    s_ready_draws++;                    /* shaders ready; the draw itself is not written yet */
+
+    /* Textures first: their uploads go before the draw in the list. */
+    for (i = 0; i < 4; i++)
+        bind_stage(r, (int)i, tscale[i], &img[i], &smp[i], &sampled[i]);
+    for (i = 0; i < 4; i++)
+        if (sampled[i] && sampled[i] == s)
+            img[i] = self_snapshot(s);
+
+    /* Everything this draw puts in the ring, reserved now (nv2a_vk's sum,
+     * plus the uniform alignment): a flush later in the draw would reuse
+     * the ring under it. */
+    need = 2 * 4096 + sizeof(VsBlock) + sizeof(FsBlock) + VK_CONST_SIZE + n * 4
+         + NV2A_RAW_ATTRS * 16 + 16 * 16 + 3 * DK_UNIFORM_BUF_ALIGNMENT;
+    for (a = 0; a < NV2A_RAW_ATTRS; a++)
+        if (b->attr_present & (1u << a)) {
+            uint32_t st = (b->attr_direct & (1u << a)) ? b->direct[a].stride : 0;
+            need += b->vertex_count * (st > 16 ? st : 16) + 16;
+        }
+    if (need > DK_DATA_BYTES - 4096)
+        return;
+    room(need);
+
+    /* Copies and 2D blits (uploads, mips, the snapshot) before any sampling;
+     * a surface rendered since the last barrier before it is sampled. */
+    if (s_copy_pending) {
+        bar(DkBarrier_Full, DkInvalidateFlags_Image);
+    } else {
+        for (i = 0; i < 4; i++)
+            if (sampled[i] && sampled[i] != s && sampled[i]->dirty) {
+                bar(DkBarrier_Fragments, DkInvalidateFlags_Image);
+                break;
+            }
+    }
+    if (s_desc_new) {
+        dkCmdBufBarrier(s_cb, DkBarrier_None, DkInvalidateFlags_Descriptors);
+        s_desc_new = 0;
+    }
+    rt_bind(s, d);
+    s->dirty = 1;
+    s->gen++;
+    for (i = 0; i < 4; i++)
+        if (sampled[i] && sampled[i] != s)
+            sampled[i]->sampled = 1;
+
+    sh[0] = p->vs;
+    sh[1] = p->fs;
+    dkCmdBufBindShaders(s_cb, DkStageFlag_GraphicsMask, sh, 2);
+    apply_state(r, d != NULL);
+    surface_scissor(r, s);
+
+    memset(&vb, 0, sizeof vb);
+    vb.surf[0] = 2.0f / (float)s->w;
+    vb.surf[1] = 2.0f / (float)s->h;
+    vb.surf[2] = 1.0f / (float)zmax_of(r);
+    vb.surf[3] = 0.0f;                  /* nv2a_vk: 0.5 - 0.5 * w / pw, 0 at render scale 1 */
+    vb.snap_y = 0.0f;
+    memcpy(vb.m, b->composite, sizeof vb.m);
+    memcpy(vb.vpoff, b->vp_offset, sizeof vb.vpoff);
+    vb.aa[0] = b->aa_sx > 0 ? b->aa_sx : 1.0f;
+    vb.aa[1] = b->aa_sy > 0 ? b->aa_sy : 1.0f;
+    vb.xform = b->xform == 1 ? 1 : 0;
+    ub.addr = F->gpu + ubo_put(&vb, sizeof vb);
+    ub.size = sizeof vb;
+    dkCmdBufBindUniformBuffers(s_cb, DkStage_Vertex, 0, &ub, 1);
+    ub.addr = F->gpu + ubo_put(b->vp_consts, VK_CONST_SIZE);
+    ub.size = VK_CONST_SIZE;
+    dkCmdBufBindUniformBuffers(s_cb, DkStage_Vertex, 1, &ub, 1);
+
+    memset(&fb, 0, sizeof fb);
+    for (i = 0; i < 4; i++) {
+        fb.tscale[i][0] = tscale[i][0];
+        fb.tscale[i][1] = tscale[i][1];
+    }
+    for (i = 0; i < 8; i++) {
+        byte_f4(r[0xA60 / 4 + i], fb.c0[i]);
+        byte_f4(r[0xA80 / 4 + i], fb.c1[i]);
+    }
+    byte_f4(r[0x1E20 / 4], fb.fc0);
+    byte_f4(r[0x1E24 / 4], fb.fc1);
+    for (i = 0; i < 4; i++)
+        fb.fog[i] = (float)((r[0x2A8 / 4] >> (8 * i)) & 0xFF) / 255.0f;
+    fb.afunc = r[0x300 / 4] ? (int32_t)r[0x33C / 4] : 0x207;
+    fb.aref = (float)(r[0x340 / 4] & 0xFF);
+    /* fogp stays 0: nv2a_vk fills it after its upload, so its GPU sees 0 too */
+    ub.addr = F->gpu + ubo_put(&fb, sizeof fb);
+    ub.size = sizeof fb;
+    dkCmdBufBindUniformBuffers(s_cb, DkStage_Fragment, 0, &ub, 1);
+
+    for (i = 0; i < 4; i++)
+        th[i] = dkMakeTextureHandle(img[i], smp[i]);
+    dkCmdBufBindTextures(s_cb, DkStage_Fragment, 0, th, 4);
+
+    upload_vertices(b);
+    {
+        /* ponytail: always 32-bit indices (nv2a_vk: 16-bit up to 65536 vertices) */
+        uint32_t at = ring_alloc(n * 4, 4);
+        memcpy(F->cpu + at, b->indices, (size_t)n * 4);
+        dkCmdBufBindIdxBuffer(s_cb, DkIdxFormat_Uint32, F->gpu + at);
+    }
+    dkCmdBufDrawIndexed(s_cb, s_prims[b->prim], n, 1, 0, 0, 0);
+    s_ready_draws++;
 }
 
 /* nv2a_vk vk_clear: the rect from SET_CLEAR_RECT, the colour in the
@@ -948,7 +2057,7 @@ static void dk_flip(void)
     slot = dkQueueAcquireImage(s_queue, s_sc);
     {
         const DkImageView *dv = &s_sc_img[slot].view;
-        dkCmdBufBarrier(s_cb, DkBarrier_Full, DkInvalidateFlags_Image);
+        bar(DkBarrier_Full, DkInvalidateFlags_Image);
         dkCmdBufBindRenderTargets(s_cb, &dv, 1, NULL);
         set_scissor(0, 0, DK_SC_W, DK_SC_H);
         dkCmdBufClearColorFloat(s_cb, 0, DkColorMask_RGBA, 0.0f, 0.0f, 0.0f, 1.0f);
@@ -979,8 +2088,6 @@ static void dk_flip(void)
         if (!said++)
             LOGE("queue in error state after flip %u\n", s_frame);
     }
-    for (p = s_surf; p < s_surf + DK_MAX_SURF; p++)
-        p->dirty = p->sampled = 0;      /* the Full barrier covered them */
     frame_next();
 
     if (++s_flips % 60 == 0)
@@ -1007,5 +2114,5 @@ void nv2a_dk_install(void)
     nv2a_shader_depth_clamp = 1;
     dksh_read_all();                    /* RECOMP_CACHE_DIR: main.c sets it before this */
     nv2a_backend_register(&s_backend);
-    fprintf(stderr, "[BOOT] NV2A deko3d renderer registered (clear and present; no draws yet)\n");
+    fprintf(stderr, "[BOOT] NV2A deko3d renderer registered (draws with DKSH; the rest skipped)\n");
 }

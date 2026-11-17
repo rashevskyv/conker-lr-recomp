@@ -741,6 +741,27 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
     Proven: `libxbox_nv2a_dk.a` compiles with the Switch toolchain (deko3d 0.5.0, no warnings) and `libxbox_nv2a_vk.a` still compiles
     after the CMP move; K1 gives the same numbers after it. Not proven: the NRO link (nv2a_dk is not in the game build) and any run.
     Next (K5+): vertex/UBO/texture upload, render targets and state, the draw, present; wire `NFSU2_DEKO3D` into the CMake and main.c.
+  - **K6 draw path (`nv2a_dk.c`, `DEKO3D=1 switch/build.sh` -> `clx-deko3d.nro`): builds and links; never run.** The picture cannot be
+    checked without a run (console or Eden): nothing below is verified on screen. What it does: two frames in flight (8 MB command
+    memory in 512 KB chunks, 48 MB data ring, fence each; a full ring/command memory submits and waits mid-frame), surfaces RGBA8 and
+    Z24S8 depth as nv2a_vk keeps them, dk_clear = vk_clear (rect as scissor, channel mask native), nv2a_vk's texture cache, keys and
+    decoders, samplers, stored vertex formats, VsU/VsC/FsU, blend/depth/stencil/cull/scissor/polygon offset from the same registers,
+    present = letterboxed linear 2D blit into the swapchain. A draw without DKSH is skipped, the frame goes on.
+    Deviations from nv2a_vk (not mapped, or mapped from reading only):
+    - No render scale (`nv2a_vk_scale_pct` ignored), no FXAA (`nv2a_vk_fxaa` ignored), no PVIDEO overlay (movies played through the
+      overlay are not shown), no OSD, no frame pacing, no dumps; `RECOMP_VK_MIPS`/`RECOMP_VK_SKIP_BLEND`/`RECOMP_VK_NAT` not read.
+    - Cube maps made of rendered faces (`cube_from_surfaces`, car-style reflections) sample a transparent black dummy cube.
+    - A texture stage that reads a depth buffer (`depth_as_color`) samples the 2D dummy: Conker's depth of field is affected.
+    - No instancing and no uniform/state/descriptor caches: one `dkCmdBufDrawIndexed` per batch, all state re-sent per draw.
+    - Line loops and quads go to Maxwell natively (`DkPrimitive_LineLoop`/`Quads`); nv2a_vk rewrites them. Indices always 32-bit.
+    - Linear (pitch) textures are packed tight on the CPU before the copy; nv2a_vk copies with a row length.
+    - `fogp` uploaded as 0, as nv2a_vk does (it fills it after its upload).
+    - Front face (0x901 -> CCW), the Y orientation (viewport swizzle -Y, origin upper left) and the depth bias units follow nv2a_vk
+      from source reading only; the bias numbers are passed unchanged, Maxwell's units against NVK's are not checked.
+    - Provoking vertex = first (Vulkan's default); depth clamp on, as nv2a_vk's pipelines.
+    - Swapchain fixed 1280x720 RGBA8 (no docked 1080p); one memory block per image; no HwCompression on surfaces.
+    - Sampler table full (512 keys) -> sampler 0. Image descriptors full (4096) -> the image is not made (the dummy is sampled).
+    - The NRO still links `libxbox_nv2a_vk.a` for the `nv2a_vk_*` menu variables (aniso and cube maps are read from them).
 - **2026-11-10 · Review after v0.57.0: open-items page https://claude.ai/artifact/RAm1jhqM3KXyu7fmatGgLu; test build 0.57.1-rv (gbatemp17 3e2cfd4 + 74f6d88, local, not pushed; on the console as `/switch/clx/clx-vulkan-0.57.1-rv.nro`, SHA-1 read back; not yet played).**
   Report source: scratchpad `conker-open-items.html`; evidence `E:\conker-data\review1110\`. Test NRO `out/clx-vulkan-0.57.1-rv.nro`, sha1
   6584e55ee2fbe58e9fd22be395db564519927e80, version string `0.57.1-rv-vk` (ELF `/root/clx/elf/clx-vulkan-6584e55e.elf`); goes to the console as
