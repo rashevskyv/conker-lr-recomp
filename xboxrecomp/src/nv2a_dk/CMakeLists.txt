@@ -21,6 +21,8 @@ else()
         ../nv2a_gl/gl_psh.c
     )
 endif()
-target_include_directories(xbox_nv2a_dk PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# PRIVATE: a PUBLIC -I reaches every game source and rebuilds the lifted
+# code when DEKO3D is switched (main.c declares nv2a_dk_install itself).
+target_include_directories(xbox_nv2a_dk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(xbox_nv2a_dk PUBLIC deko3d nx)
 target_compile_options(xbox_nv2a_dk PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -O2)
