@@ -80,6 +80,7 @@ static int        s_state;              /* 0 not tried, 1 ready, -1 failed */
 
 static uint32_t s_draws, s_ready_draws, s_skipped, s_missing_written, s_flips;
 static uint32_t s_clears, s_midflush, s_bar_full, s_bar_frag;
+static uint32_t s_prim_runs[11];        /* executed draws per NV2A prim */
 
 static const char *cache_dir(void)
 {
@@ -1014,7 +1015,14 @@ static void gen_mips(DkImg *m, uint32_t w, uint32_t h, uint32_t levels, uint32_t
         dv.mipLevelOffset = (uint8_t)l;       dv.mipLevelCount = 1;
         dkCmdBufBarrier(s_cb, DkBarrier_Full, 0);
         for (f = 0; f < layers; f++) {
-            DkImageRect sr = { 0, 0, f, w, h, 1 }, dr = { 0, 0, f, nw, nh, 1 };
+            /* A cube face as a plain 2D view: a layered view gives the 2D
+             * engine source depth 6 (Eden: "Source depth is not one"). */
+            DkImageRect sr = { 0, 0, 0, w, h, 1 }, dr = { 0, 0, 0, nw, nh, 1 };
+            if (layers > 1) {
+                sv.type = dv.type = DkImageType_2D;
+                sv.layerOffset = dv.layerOffset = (uint16_t)f;
+                sv.layerCount = dv.layerCount = 1;
+            }
             dkCmdBufBlitImage(s_cb, &sv, &sr, &dv, &dr, DkBlitFlag_FilterLinear, 0);
         }
         w = nw;
@@ -1825,12 +1833,12 @@ static int gpu_init(void)
 
 /* ── Back end ────────────────────────────────────────────────────────── */
 
-/* NV097 SET_BEGIN_END op -> deko3d primitive. nv2a_vk rewrites line loops
- * and quads into strips and triangles; Maxwell draws both as they are. */
+/* NV097 SET_BEGIN_END op -> deko3d primitive. Line loops and quads are
+ * rewritten as nv2a_vk does (prim_indices): strip + first index, triangles. */
 static const DkPrimitive s_prims[11] = {
-    DkPrimitive_Points, DkPrimitive_Points, DkPrimitive_Lines, DkPrimitive_LineLoop,
+    DkPrimitive_Points, DkPrimitive_Points, DkPrimitive_Lines, DkPrimitive_LineStrip,
     DkPrimitive_LineStrip, DkPrimitive_Triangles, DkPrimitive_TriangleStrip,
-    DkPrimitive_TriangleFan, DkPrimitive_Quads,
+    DkPrimitive_TriangleFan, DkPrimitive_Triangles,
     DkPrimitive_TriangleStrip,          /* quad strip: as nv2a_vk */
     DkPrimitive_TriangleFan,            /* polygon: as nv2a_vk */
 };
@@ -1843,7 +1851,7 @@ static void dk_draw_raw(const Nv2aRawBatch *b)
     const DkShader *sh[2];
     DkSurf *s, *sampled[4];
     DkDepth *d;
-    uint32_t img[4], smp[4], i, a, n = b->index_count, need;
+    uint32_t img[4], smp[4], i, a, n = b->index_count, nout, need;
     float tscale[4][2];
     DkResHandle th[4];
     DkBufExtents ub;
@@ -1856,6 +1864,9 @@ static void dk_draw_raw(const Nv2aRawBatch *b)
     s_batch = b;
     s_draws++;
     if (b->prim < 1 || b->prim > 10 || !n || !b->vertex_count || !b->indices)
+        return;
+    nout = b->prim == 8 ? n / 4 * 6 : b->prim == 3 ? n + 1 : n;
+    if (!nout)
         return;
     room(0);
     s = target(&b->surface, b->zeta_va, &d);
@@ -1878,7 +1889,7 @@ static void dk_draw_raw(const Nv2aRawBatch *b)
     /* Everything this draw puts in the ring, reserved now (nv2a_vk's sum,
      * plus the uniform alignment): a flush later in the draw would reuse
      * the ring under it. */
-    need = 2 * 4096 + sizeof(VsBlock) + sizeof(FsBlock) + VK_CONST_SIZE + n * 4
+    need = 2 * 4096 + sizeof(VsBlock) + sizeof(FsBlock) + VK_CONST_SIZE + nout * 4
          + NV2A_RAW_ATTRS * 16 + 16 * 16 + 3 * DK_UNIFORM_BUF_ALIGNMENT;
     for (a = 0; a < NV2A_RAW_ATTRS; a++)
         if (b->attr_present & (1u << a)) {
@@ -1962,12 +1973,24 @@ static void dk_draw_raw(const Nv2aRawBatch *b)
     upload_vertices(b);
     {
         /* ponytail: always 32-bit indices (nv2a_vk: 16-bit up to 65536 vertices) */
-        uint32_t at = ring_alloc(n * 4, 4);
-        memcpy(F->cpu + at, b->indices, (size_t)n * 4);
+        uint32_t at = ring_alloc(nout * 4, 4), *o = (uint32_t *)(F->cpu + at);
+        if (b->prim == 8) {
+            for (i = 0; i + 3 < n; i += 4) {
+                const uint32_t *q = b->indices + i;
+                *o++ = q[0]; *o++ = q[1]; *o++ = q[2];
+                *o++ = q[0]; *o++ = q[2]; *o++ = q[3];
+            }
+        } else {
+            memcpy(o, b->indices, (size_t)n * 4);
+            if (b->prim == 3)
+                o[n] = b->indices[0];
+        }
         dkCmdBufBindIdxBuffer(s_cb, DkIdxFormat_Uint32, F->gpu + at);
     }
-    dkCmdBufDrawIndexed(s_cb, s_prims[b->prim], n, 1, 0, 0, 0);
+    dkCmdBufDrawIndexed(s_cb, s_prims[b->prim], nout, 1, 0, 0, 0);
     s_ready_draws++;
+    if (!s_prim_runs[b->prim]++ && (b->prim == 3 || b->prim >= 8))
+        LOGE("first run of NV2A prim %u (%u idx -> %u) at flip %u\n", b->prim, n, nout, s_flips);
 }
 
 /* nv2a_vk vk_clear: the rect from SET_CLEAR_RECT, the colour in the
@@ -2113,6 +2136,12 @@ static void dk_flip(void)
              "%u texts in missing/, %u KB shader code, %u mid-frame flushes, barriers %u full %u frag\n",
              s_flips, s_draws, s_ready_draws, s_skipped, s_clears, s_missing_written,
              s_code_used >> 10, s_midflush, s_bar_full, s_bar_frag);
+    if (s_flips % 60 == 0)
+        LOGE("flip %u: %u draws, %u run, %u skipped; prims run: pt %u ln %u loop %u strip %u "
+             "tri %u tstrip %u fan %u quad %u qstrip %u poly %u\n", s_flips, s_draws,
+             s_ready_draws, s_skipped, s_prim_runs[1], s_prim_runs[2],
+             s_prim_runs[3], s_prim_runs[4], s_prim_runs[5], s_prim_runs[6], s_prim_runs[7],
+             s_prim_runs[8], s_prim_runs[9], s_prim_runs[10]);
 }
 
 static const Nv2aBackend s_backend = {

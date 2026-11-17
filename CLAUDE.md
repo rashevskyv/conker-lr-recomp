@@ -753,7 +753,8 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
     - Cube maps made of rendered faces (`cube_from_surfaces`, car-style reflections) sample a transparent black dummy cube.
     - A texture stage that reads a depth buffer (`depth_as_color`) samples the 2D dummy: Conker's depth of field is affected.
     - No instancing and no uniform/state/descriptor caches: one `dkCmdBufDrawIndexed` per batch, all state re-sent per draw.
-    - Line loops and quads go to Maxwell natively (`DkPrimitive_LineLoop`/`Quads`); nv2a_vk rewrites them. Indices always 32-bit.
+    - Line loops and quads are rewritten as nv2a_vk does (`prim_indices`): strip + first index, 6 indices per quad. Indices always
+      32-bit. (Before 2026-11-17 they went to Maxwell natively; see the Eden crash entry below.)
     - Linear (pitch) textures are packed tight on the CPU before the copy; nv2a_vk copies with a row length.
     - `fogp` uploaded as 0, as nv2a_vk does (it fills it after its upload).
     - Front face (0x901 -> CCW), the Y orientation (viewport swizzle -Y, origin upper left) and the depth bias units follow nv2a_vk
@@ -772,6 +773,17 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
       (`<hash16> vert|frag flip <n>`), written every 60 flips. Without `<cache>/dksh/` every draw is skipped (black screen); the DKSH
       come from `tools/deko3d/k1.py` (K1 above).
     - The NRO still links `libxbox_nv2a_vk.a` for the `nv2a_vk_*` menu variables (aniso and cube maps are read from them).
+  - **Eden crash at ~10 s with 515 DKSH (2026-11-17; cause NOT proven).** Symptom: 453 -> 515 DKSH, exit 0xC0000409; Eden log
+    36x `fermi_2d.cpp:67 Source depth is not one`, `maxwell_to_vk.cpp:378 Unimplemented topology=1522`. Bisection (Sonnet): the crash
+    needs both halves of the new 62 (q1 = 14 vert + `1a49f06894ccd237.frag`, q2 = 16 vert), lists in `E:\conker-data\dksh-test\`.
+    Facts from reading: 1522 = 0x5F2 = the low half of deko3d's `BindIdxBuffer` header (`IndexArrayStartIova`), so Eden's draw macro
+    took a command word as its primitive (a stream or HLE-macro misparse, not our NV2A->DkPrimitive table, which is right for 1..10).
+    The same topology line and ~1.9 GB of `Unmapped Device ReadBlock` are in the Eden log of the 465-DKSH run that stayed alive
+    (`E:\conker-data\dksh-test\eden_log_crash_pre-fix.txt`, by its timestamps), so they are not enough to crash. The Fermi asserts
+    come from `gen_mips` on cube maps: a layered view gives the 2D engine `src depth` = 6 (deko3d `m_arrayMode`).
+    Changes: quads -> triangles and line loops -> strip + first index on the CPU (no Maxwell quad/loop for Eden to emulate);
+    `gen_mips` blits each cube face through a 2D view with `layerOffset` (depth 1); log line every 60 flips with executed draws
+    per NV2A prim and a one-time line when prim 3 or 8..10 first runs. Result of the run: see the next line.
 - **2026-11-10 · Review after v0.57.0: open-items page https://claude.ai/artifact/RAm1jhqM3KXyu7fmatGgLu; test build 0.57.1-rv (gbatemp17 3e2cfd4 + 74f6d88, local, not pushed; on the console as `/switch/clx/clx-vulkan-0.57.1-rv.nro`, SHA-1 read back; not yet played).**
   Report source: scratchpad `conker-open-items.html`; evidence `E:\conker-data\review1110\`. Test NRO `out/clx-vulkan-0.57.1-rv.nro`, sha1
   6584e55ee2fbe58e9fd22be395db564519927e80, version string `0.57.1-rv-vk` (ELF `/root/clx/elf/clx-vulkan-6584e55e.elf`); goes to the console as
