@@ -41,6 +41,9 @@
  *   RECOMP_VK_FXAA=0                 present with a plain blit, no FXAA
  *   RECOMP_VK_VALIDATION=1           (Linux) enable the Khronos validation layer
  *   RECOMP_VK_HEADLESS=1             (Linux) no window, no present
+ *   RECOMP_VK_ASYNC_COMPILE=0        compile new shaders and pipelines on the
+ *                                    draw thread (the draw waits) instead of
+ *                                    on a worker (the draw is skipped)
  */
 #include "nv2a_vk.h"
 #include "../nv2a_gl/gl_psh.h"
@@ -2092,6 +2095,7 @@ typedef struct {
     uint32_t   used;
     uint32_t   hash;
     int        next;
+    uint32_t   busy;            /* async pipeline jobs using its modules: not evicted */
 } VkProg;
 
 #define VK_MAX_PROG 1024
@@ -2278,9 +2282,14 @@ static void spv_append(uint64_t hash, uint32_t stage, const uint32_t *w, uint32_
     fclose(f);
 }
 
+/* s_spv and vkspirv.bin: the render thread (fixed shaders, prewarm) and the
+ * async compile worker both compile. */
+static pthread_mutex_t s_spv_lock = PTHREAD_MUTEX_INITIALIZER;
+
 /* GLSL to a shader module. glslang's parser recurses deeply: it runs on a
- * thread with a 4 MB stack (the executor's is smaller). */
-static VkShaderModule compile(glslang_stage_t stage, const char *src)
+ * thread with a 4 MB stack (the executor's is smaller); big_stack: the
+ * caller is such a thread (the async compile worker). */
+static VkShaderModule compile_ex(glslang_stage_t stage, const char *src, int big_stack)
 {
     CompileJob j = { stage, src, NULL, 0, 0 };
     pthread_t t;
@@ -2289,7 +2298,7 @@ static VkShaderModule compile(glslang_stage_t stage, const char *src)
     VkShaderModule m = VK_NULL_HANDLE;
 
     uint64_t hash = text_hash(src, (uint32_t)stage);
-    const SpvEnt *hit = spv_find(hash, (uint32_t)stage);
+    const SpvEnt *hit;
 
     {   /* RECOMP_VK_GLSL_DUMP=<dir>: every generated shader, <hash>.vs/.fs */
         const char *d = getenv("RECOMP_VK_GLSL_DUMP");
@@ -2305,32 +2314,46 @@ static VkShaderModule compile(glslang_stage_t stage, const char *src)
         }
     }
 
-    if (hit) {
+    pthread_mutex_lock(&s_spv_lock);
+    if ((hit = spv_find(hash, (uint32_t)stage)) != NULL) {
         s_spv_hits++;
         ci.codeSize = (size_t)hit->nwords * 4;
         ci.pCode = hit->words;
         vkCreateShaderModule(s_dev, &ci, NULL, &m);
+        pthread_mutex_unlock(&s_spv_lock);
         return m;
     }
+    pthread_mutex_unlock(&s_spv_lock);
     VT("compile %s (%u bytes of GLSL)\n", stage == GLSLANG_STAGE_VERTEX ? "vs" : "fs",
        (unsigned)strlen(src));
-    pthread_attr_init(&at);
-    pthread_attr_setstacksize(&at, 4u << 20);
-    if (pthread_create(&t, &at, compile_thread, &j) == 0)
-        pthread_join(t, NULL);
-    else
+    if (big_stack) {
         compile_thread(&j);
-    pthread_attr_destroy(&at);
+    } else {
+        pthread_attr_init(&at);
+        pthread_attr_setstacksize(&at, 4u << 20);
+        if (pthread_create(&t, &at, compile_thread, &j) == 0)
+            pthread_join(t, NULL);
+        else
+            compile_thread(&j);
+        pthread_attr_destroy(&at);
+    }
     if (!j.ok)
         return VK_NULL_HANDLE;
     ci.codeSize = j.nwords * 4;
     ci.pCode = j.words;
     VT("  SPIR-V %u words -> vkCreateShaderModule\n", (unsigned)j.nwords);
     vkCreateShaderModule(s_dev, &ci, NULL, &m);
+    pthread_mutex_lock(&s_spv_lock);
     spv_add(hash, (uint32_t)stage, j.words, (uint32_t)j.nwords);
     spv_append(hash, (uint32_t)stage, j.words, (uint32_t)j.nwords);
+    pthread_mutex_unlock(&s_spv_lock);
     free(j.words);
     return m;
+}
+
+static VkShaderModule compile(glslang_stage_t stage, const char *src)
+{
+    return compile_ex(stage, src, 0);
 }
 
 static uint64_t prog_hash(const Nv2aRawBatch *b)
@@ -2401,18 +2424,25 @@ static void prog_rec_fill(ProgRec *rec, const Nv2aRawBatch *b, const Nv2aPshKey 
     }
 }
 
-static void prog_rec_append(const Nv2aRawBatch *b, const Nv2aPshKey *pk)
+static void prog_rec_write(const ProgRec *rec)
 {
     char path[256];
-    ProgRec rec;
     FILE *f;
     if (s_prewarming || !cache_path(path, sizeof path, "vkprog.bin"))
         return;
-    prog_rec_fill(&rec, b, pk);
     if ((f = fopen(path, "ab"))) {
-        fwrite(&rec, sizeof rec, 1, f);
+        fwrite(rec, sizeof *rec, 1, f);
         fclose(f);
     }
+}
+
+static void prog_rec_append(const Nv2aRawBatch *b, const Nv2aPshKey *pk)
+{
+    ProgRec rec;
+    if (s_prewarming)
+        return;
+    prog_rec_fill(&rec, b, pk);
+    prog_rec_write(&rec);
 }
 
 /* The batch a record describes (vertex program slots in rec). */
@@ -2427,6 +2457,56 @@ static void prog_rec_batch(const ProgRec *rec, Nv2aRawBatch *bb, uint32_t n)
     bb->vp_prog_gen = 0x80000000u + n;          /* hash it: not an executor version */
 }
 
+/* Async compile (below): render-thread side. */
+static int  cc_async(void);
+static void cc_drain(void);
+static int  cc_prog_pending(uint64_t vkey, const Nv2aPshKey *pk);
+static void cc_submit_prog(uint64_t vkey, const Nv2aPshKey *pk, const char *vsrc, const char *fsrc,
+                           const Nv2aRawBatch *b);
+static uint32_t s_cc_skip_frame, s_cc_ready_frame;
+static uint64_t s_cc_skip_total;
+
+/* A compiled program into the table: the least recently used slot (never
+ * one an async pipeline job still uses). Render thread only. */
+static VkProg *prog_install(uint64_t vkey, const Nv2aPshKey *pk, uint32_t bucket,
+                            VkShaderModule vs, VkShaderModule fs)
+{
+    VkProg *p, *victim = NULL;
+    int i;
+    for (i = 0; i < VK_MAX_PROG; i++) {
+        VkProg *c = &s_prog[i];
+        if (c->busy) continue;
+        if (!c->vs) { if (!victim || victim->vs) victim = c; }
+        else if (!victim || (victim->vs && c->used < victim->used)) victim = c;
+    }
+    p = victim;
+    if (p->vs) {
+        int *at = &s_prog_head[p->hash], me = (int)(p - s_prog) + 1;
+        while (*at) {
+            if (*at == me) { *at = p->next; break; }
+            at = &s_prog[*at - 1].next;
+        }
+        pipes_forget_prog((int)(p - s_prog));
+        vkDestroyShaderModule(s_dev, p->vs, NULL);
+        vkDestroyShaderModule(s_dev, p->fs, NULL);
+        if (p->fs_nat) vkDestroyShaderModule(s_dev, p->fs_nat, NULL);
+        s_prog_live--;
+    }
+    memset(p, 0, sizeof *p);
+    p->vs = vs;
+    p->fs = fs;
+    s_prog_live++;
+    if ((++s_prog_made % 100) == 0)
+        LOGE("%u shader programs compiled (%u live)\n", s_prog_made, s_prog_live);
+    p->vkey = vkey;
+    p->pkey = *pk;
+    p->used = s_frame;
+    p->hash = bucket;
+    p->next = s_prog_head[bucket];
+    s_prog_head[bucket] = (int)(p - s_prog) + 1;
+    return p;
+}
+
 static VkProg *prog_get(const Nv2aRawBatch *b, const Nv2aPshKey *pk)
 {
     static uint32_t last_gen;
@@ -2435,11 +2515,15 @@ static VkProg *prog_get(const Nv2aRawBatch *b, const Nv2aPshKey *pk)
     static char vsrc[320 * 1024], fsrc[64 * 1024];
     uint64_t vkey = 0;
     uint32_t bucket;
-    VkProg *p, *victim = NULL;
-    int i;
+    VkShaderModule vs, fs;
+    VkProg *p;
+    int i, async = !s_prewarming && cc_async();
     size_t n;
 
     uint16_t cmpm = prog_cmp_mask(b);
+
+    if (async)
+        cc_drain();
 
     if (b->xform == 2) {
         if (b->vp_prog_gen != last_gen || !last_vkey) {
@@ -2465,26 +2549,11 @@ static VkProg *prog_get(const Nv2aRawBatch *b, const Nv2aPshKey *pk)
             return c;
         }
     }
-    for (i = 0; i < VK_MAX_PROG; i++) {
-        VkProg *c = &s_prog[i];
-        if (!c->vs) { if (!victim || victim->vs) victim = c; }
-        else if (!victim || (victim->vs && c->used < victim->used)) victim = c;
+    /* Async: a program being compiled (or that failed) skips the draw. */
+    if (async && cc_prog_pending(vkey, pk)) {
+        s_cc_skip_frame++;
+        return NULL;
     }
-    p = victim;
-    last = NULL;
-    if (p->vs) {
-        int *at = &s_prog_head[p->hash], me = (int)(p - s_prog) + 1;
-        while (*at) {
-            if (*at == me) { *at = p->next; break; }
-            at = &s_prog[*at - 1].next;
-        }
-        pipes_forget_prog((int)(p - s_prog));
-        vkDestroyShaderModule(s_dev, p->vs, NULL);
-        vkDestroyShaderModule(s_dev, p->fs, NULL);
-        if (p->fs_nat) vkDestroyShaderModule(s_dev, p->fs_nat, NULL);
-        s_prog_live--;
-    }
-    memset(p, 0, sizeof *p);
 
     n = (size_t)snprintf(vsrc, sizeof vsrc, "%s", nv2a_gl_vsh_prelude());
     if (vkey) {
@@ -2500,23 +2569,21 @@ static VkProg *prog_get(const Nv2aRawBatch *b, const Nv2aPshKey *pk)
     }
     if (nv2a_gl_psh(pk, fsrc, sizeof fsrc) < 0)
         return NULL;
-    p->vs = compile(GLSLANG_STAGE_VERTEX, vsrc);
-    p->fs = compile(GLSLANG_STAGE_FRAGMENT, fsrc);
-    if (!p->vs || !p->fs) {
-        if (p->vs) vkDestroyShaderModule(s_dev, p->vs, NULL);
-        if (p->fs) vkDestroyShaderModule(s_dev, p->fs, NULL);
-        memset(p, 0, sizeof *p);
+    if (async) {
+        /* The worker compiles; the draw is skipped, as for a failed program.
+         * A later draw finds the program once cc_drain installed it. */
+        cc_submit_prog(vkey, pk, vsrc, fsrc, b);
+        s_cc_skip_frame++;
         return NULL;
     }
-    s_prog_live++;
-    if ((++s_prog_made % 100) == 0)
-        LOGE("%u shader programs compiled (%u live)\n", s_prog_made, s_prog_live);
-    p->vkey = vkey;
-    p->pkey = *pk;
-    p->used = s_frame;
-    p->hash = bucket;
-    p->next = s_prog_head[bucket];
-    s_prog_head[bucket] = (int)(p - s_prog) + 1;
+    vs = compile(GLSLANG_STAGE_VERTEX, vsrc);
+    fs = compile(GLSLANG_STAGE_FRAGMENT, fsrc);
+    if (!vs || !fs) {
+        if (vs) vkDestroyShaderModule(s_dev, vs, NULL);
+        if (fs) vkDestroyShaderModule(s_dev, fs, NULL);
+        return NULL;
+    }
+    p = prog_install(vkey, pk, bucket, vs, fs);
     last = p;
     prog_rec_append(b, pk);
     return p;
@@ -2604,32 +2671,80 @@ typedef struct {
 } PipeRec;
 static uint32_t s_pipes_unsaved;
 
-static void pipe_rec_append(const PipeKey *k)
+static void pipe_rec_fill(PipeRec *rec, const PipeKey *k)
+{
+    memset(rec, 0, sizeof *rec);
+    rec->magic = PIPE_REC_MAGIC;
+    rec->nat = k->nat;
+    rec->vkey = s_prog[k->prog].vkey;
+    rec->pk = s_prog[k->prog].pkey;
+    rec->blend = k->blend; rec->bsrc = k->bsrc; rec->bdst = k->bdst; rec->beq = k->beq;
+    rec->cmask = k->cmask; rec->depth = k->depth; rec->topo = k->topo;
+}
+
+static void pipe_rec_write(const PipeRec *rec)
 {
     char path[256];
-    PipeRec rec;
     FILE *f;
     if (s_prewarming || !cache_path(path, sizeof path, "vkpipes.bin"))
         return;
-    memset(&rec, 0, sizeof rec);
-    rec.magic = PIPE_REC_MAGIC;
-    rec.nat = k->nat;
-    rec.vkey = s_prog[k->prog].vkey;
-    rec.pk = s_prog[k->prog].pkey;
-    rec.blend = k->blend; rec.bsrc = k->bsrc; rec.bdst = k->bdst; rec.beq = k->beq;
-    rec.cmask = k->cmask; rec.depth = k->depth; rec.topo = k->topo;
     if ((f = fopen(path, "ab"))) {
-        fwrite(&rec, sizeof rec, 1, f);
+        fwrite(rec, sizeof *rec, 1, f);
         fclose(f);
     }
 }
 
-static VkPipeline pipe_get(const PipeKey *k)
+static void pipe_rec_append(const PipeKey *k)
+{
+    PipeRec rec;
+    if (s_prewarming)
+        return;
+    pipe_rec_fill(&rec, k);
+    pipe_rec_write(&rec);
+}
+
+static uint32_t pipe_bucket(const PipeKey *k)
 {
     const uint32_t *w = (const uint32_t *)k;
     uint32_t h = 2166136261u, i;
+    for (i = 0; i < sizeof *k / 4; i++)
+        h = (h ^ w[i]) * 16777619u;
+    return h & (PIPE_BUCKETS - 1);
+}
+
+static VkPipeline pipe_find(const PipeKey *k)
+{
     int e;
+    for (e = s_pipe_head[pipe_bucket(k)]; e; e = s_pipes[e - 1].next)
+        if (s_pipes[e - 1].pipe && !memcmp(&s_pipes[e - 1].key, k, sizeof *k))
+            return s_pipes[e - 1].pipe;
+    return VK_NULL_HANDLE;
+}
+
+/* Render thread only. */
+static void pipe_install(const PipeKey *k, VkPipeline pipe)
+{
+    uint32_t h = pipe_bucket(k);
     PipeEnt *pe;
+    if (s_npipes == VK_MAX_PIPE) {
+        LOGE("pipeline table full\n");
+        return;                               /* leaks; never seen in practice */
+    }
+    pe = &s_pipes[s_npipes];
+    pe->key = *k;
+    pe->pipe = pipe;
+    pe->hash = h;
+    pe->next = s_pipe_head[h];
+    s_pipe_head[h] = ++s_npipes;
+    s_pipes_unsaved++;
+}
+
+/* The pipeline for a key and its shaders. Touches no table: the async
+ * compile worker calls it too (the device, layout, pipeline cache and
+ * formats are fixed once ready() is done; VkPipelineCache is internally
+ * synchronized). */
+static VkPipeline pipe_create(const PipeKey *k, VkShaderModule vs, VkShaderModule fs)
+{
     VkGraphicsPipelineCreateInfo ci = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
     VkPipelineShaderStageCreateInfo st[2];
     VkPipelineVertexInputStateCreateInfo vi = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
@@ -2654,31 +2769,14 @@ static VkPipeline pipe_get(const PipeKey *k)
         VK_DYNAMIC_STATE_DEPTH_BIAS,
     };
     VkPipeline pipe = VK_NULL_HANDLE;
-    VkProg *p = &s_prog[k->prog];
-
-    for (i = 0; i < sizeof *k / 4; i++)
-        h = (h ^ w[i]) * 16777619u;
-    h &= PIPE_BUCKETS - 1;
-    for (e = s_pipe_head[h]; e; e = s_pipes[e - 1].next)
-        if (s_pipes[e - 1].pipe && !memcmp(&s_pipes[e - 1].key, k, sizeof *k))
-            return s_pipes[e - 1].pipe;
 
     memset(st, 0, sizeof st);
     st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    st[0].module = p->vs;
+    st[0].module = vs;
     st[0].pName = "main";
     st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    st[1].module = p->fs;
-    if (k->nat) {
-        if (!p->fs_nat) {
-            static char fsrc[64 * 1024];
-            if (nv2a_gl_psh_no_alpha_test(&p->pkey, fsrc, sizeof fsrc) >= 0)
-                p->fs_nat = compile(GLSLANG_STAGE_FRAGMENT, fsrc);
-        }
-        if (p->fs_nat)
-            st[1].module = p->fs_nat;
-    }
+    st[1].module = fs;
     st[1].pName = "main";
     ia.topology = k->topo == 0 ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST
                 : k->topo == 1 ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST
@@ -2724,19 +2822,317 @@ static VkPipeline pipe_get(const PipeKey *k)
         LOGE("pipeline creation failed\n");
         return VK_NULL_HANDLE;
     }
-    if (s_npipes == VK_MAX_PIPE) {
-        LOGE("pipeline table full\n");
-        return pipe;                          /* leaks; never seen in practice */
+    return pipe;
+}
+
+static int  cc_pipe_pending(const PipeKey *k);
+static void cc_submit_pipe(const PipeKey *k, const char *nat_src);
+
+static VkPipeline pipe_get(const PipeKey *k)
+{
+    VkPipeline pipe = pipe_find(k);
+    VkProg *p = &s_prog[k->prog];
+    VkShaderModule fs = p->fs;
+    static char fsrc[64 * 1024];
+    const char *nat_src = NULL;
+
+    if (pipe)
+        return pipe;
+    if (!s_prewarming && cc_async()) {
+        if (!cc_pipe_pending(k)) {
+            /* the no-alpha-test fragment shader is compiled by the job too */
+            if (k->nat && !p->fs_nat &&
+                nv2a_gl_psh_no_alpha_test(&p->pkey, fsrc, sizeof fsrc) >= 0)
+                nat_src = fsrc;
+            cc_submit_pipe(k, nat_src);
+        }
+        s_cc_skip_frame++;
+        return VK_NULL_HANDLE;
     }
-    pe = &s_pipes[s_npipes];
-    pe->key = *k;
-    pe->pipe = pipe;
-    pe->hash = h;
-    pe->next = s_pipe_head[h];
-    s_pipe_head[h] = ++s_npipes;
-    s_pipes_unsaved++;
+    if (k->nat) {
+        if (!p->fs_nat && nv2a_gl_psh_no_alpha_test(&p->pkey, fsrc, sizeof fsrc) >= 0)
+            p->fs_nat = compile(GLSLANG_STAGE_FRAGMENT, fsrc);
+        if (p->fs_nat)
+            fs = p->fs_nat;
+    }
+    if (!(pipe = pipe_create(k, p->vs, fs)))
+        return VK_NULL_HANDLE;
+    pipe_install(k, pipe);
     pipe_rec_append(k);
     return pipe;
+}
+
+/* ── Async compile (RECOMP_VK_ASYNC_COMPILE, default on) ──────────────
+ *
+ * A program or pipeline seen for the first time cost the draw thread
+ * glslang (~50 ms per stage on the console) and NVK's NIR/NAK inside
+ * vkCreateGraphicsPipelines: 270 and 646 ms frames with 3 and 6 new
+ * programs (Conker's pause menu). Now the draw thread copies what the job
+ * needs (GLSL texts, the key, the cache record) into a slot of s_cc and
+ * skips the draw, as it does for a failed program; one worker compiles; a
+ * later draw (cc_drain, at the top of prog_get) puts the result into the
+ * tables. The cache files keep their format: the worker appends the same
+ * records the synchronous path does.
+ *
+ * Threads and locks:
+ *   s_cc_lock    the slots' state and the worker's wake-up. A QUEUED or
+ *                RUNNING slot's inputs are read by the worker only, its
+ *                outputs written by the worker only; the draw thread reads
+ *                them once the slot is DONE.
+ *   s_spv_lock   s_spv and vkspirv.bin (compile_ex).
+ *   s_prog, s_pipes, s_cc_bad  the draw thread only (drain included). A
+ *                program a pipeline job uses (VkProg.busy) is never evicted,
+ *                so the job's modules stay alive and PipeKey.prog stays its.
+ *   vkprog.bin, vkpipes.bin  appended by the worker only while async is on
+ *                (prewarm writes nothing; the synchronous path is off).
+ * Prewarm (start-up) stays synchronous. RECOMP_VK_ASYNC_COMPILE=0 (Conker:
+ * CLX_ASYNC_COMPILE=0) compiles on the draw thread as before, for A/B. */
+enum { CC_FREE, CC_QUEUED, CC_RUNNING, CC_DONE };
+#define CC_SLOTS 64
+#define CC_BAD   64
+
+typedef struct {
+    int state, pipe;                    /* pipe: 0 a program job, 1 a pipeline job */
+    uint32_t seq;
+    uint64_t vkey;                      /* program */
+    Nv2aPshKey pk;
+    char *vsrc, *fsrc;                  /* fsrc: the nat text of a pipeline job */
+    ProgRec rec;
+    PipeKey key;                        /* pipeline */
+    VkShaderModule vs, fs;
+    PipeRec prec;
+    VkShaderModule out_vs, out_fs, out_nat;
+    VkPipeline out_pipe;
+} CcJob;
+
+static CcJob s_cc[CC_SLOTS];
+static pthread_mutex_t s_cc_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t s_cc_cv = PTHREAD_COND_INITIALIZER;
+static uint32_t s_cc_seq, s_cc_ndone;
+static uint64_t s_cc_bad[CC_BAD];       /* keys that failed: never queued again */
+static uint32_t s_cc_nbad;
+static int s_cc_on = -1;
+
+static uint64_t cc_key_hash(const void *k, size_t n, uint64_t h)
+{
+    const uint8_t *c = (const uint8_t *)k;
+    while (n--)
+        h = (h ^ *c++) * 1099511628211ull;
+    return h ? h : 1;
+}
+
+static uint64_t cc_prog_hash(uint64_t vkey, const Nv2aPshKey *pk)
+{
+    return cc_key_hash(pk, sizeof *pk, cc_key_hash(&vkey, sizeof vkey, 1469598103934665603ull));
+}
+
+static uint64_t cc_pipe_hash(const PipeKey *k)
+{
+    return cc_key_hash(k, sizeof *k, 0x9E3779B97F4A7C15ull);
+}
+
+static int cc_is_bad(uint64_t h)
+{
+    uint32_t i, n = s_cc_nbad < CC_BAD ? s_cc_nbad : CC_BAD;
+    for (i = 0; i < n; i++)
+        if (s_cc_bad[i] == h)
+            return 1;
+    return 0;
+}
+
+static void *cc_worker(void *arg)
+{
+    (void)arg;
+#if defined(__SWITCH__)
+    {
+        /* core 2 at priority 59: it runs when the renderer thread (0x3A
+         * there) waits, never slicing guest time on core 0 */
+        extern void xbox_nx_pin_background(void);
+        xbox_nx_pin_background();
+    }
+#endif
+    for (;;) {
+        CcJob *j = NULL;
+        int i;
+        pthread_mutex_lock(&s_cc_lock);
+        for (;;) {
+            for (i = 0; i < CC_SLOTS; i++)
+                if (s_cc[i].state == CC_QUEUED && (!j || (int32_t)(s_cc[i].seq - j->seq) < 0))
+                    j = &s_cc[i];
+            if (j)
+                break;
+            pthread_cond_wait(&s_cc_cv, &s_cc_lock);
+        }
+        j->state = CC_RUNNING;
+        pthread_mutex_unlock(&s_cc_lock);
+
+        if (!j->pipe) {
+            j->out_vs = compile_ex(GLSLANG_STAGE_VERTEX, j->vsrc, 1);
+            j->out_fs = j->out_vs ? compile_ex(GLSLANG_STAGE_FRAGMENT, j->fsrc, 1) : VK_NULL_HANDLE;
+            if (j->out_vs && j->out_fs) {
+                prog_rec_write(&j->rec);
+            } else if (j->out_vs) {
+                vkDestroyShaderModule(s_dev, j->out_vs, NULL);
+                j->out_vs = VK_NULL_HANDLE;
+            }
+        } else {
+            VkShaderModule fs = j->fs;
+            if (j->fsrc && (j->out_nat = compile_ex(GLSLANG_STAGE_FRAGMENT, j->fsrc, 1)))
+                fs = j->out_nat;
+            if ((j->out_pipe = pipe_create(&j->key, j->vs, fs)))
+                pipe_rec_write(&j->prec);
+        }
+
+        pthread_mutex_lock(&s_cc_lock);
+        j->state = CC_DONE;
+        __atomic_add_fetch(&s_cc_ndone, 1, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&s_cc_lock);
+    }
+    return NULL;
+}
+
+static int cc_async(void)
+{
+    if (s_cc_on < 0) {
+        const char *e = getenv("RECOMP_VK_ASYNC_COMPILE");
+        pthread_t t;
+        pthread_attr_t at;
+        s_cc_on = !(e && *e == '0');
+        if (s_cc_on) {
+            pthread_attr_init(&at);
+            pthread_attr_setstacksize(&at, 4u << 20);     /* glslang, as compile_ex; never joined */
+            s_cc_on = pthread_create(&t, &at, cc_worker, NULL) == 0;
+            pthread_attr_destroy(&at);
+        }
+        fprintf(stderr, "  [VK] async shader compile %s (RECOMP_VK_ASYNC_COMPILE=0 off)\n",
+                s_cc_on ? "on: new programs skip their draws until compiled" : "off");
+    }
+    return s_cc_on;
+}
+
+/* A free slot, or NULL (all busy: the draw is skipped, queued again later). */
+static CcJob *cc_slot(void)
+{
+    int i;
+    for (i = 0; i < CC_SLOTS; i++)
+        if (s_cc[i].state == CC_FREE)
+            return &s_cc[i];
+    return NULL;
+}
+
+static void cc_queue(CcJob *j)
+{
+    pthread_mutex_lock(&s_cc_lock);
+    j->seq = s_cc_seq++;
+    j->state = CC_QUEUED;
+    pthread_cond_signal(&s_cc_cv);
+    pthread_mutex_unlock(&s_cc_lock);
+}
+
+static int cc_prog_pending(uint64_t vkey, const Nv2aPshKey *pk)
+{
+    int i, hit = 0;
+    pthread_mutex_lock(&s_cc_lock);
+    for (i = 0; i < CC_SLOTS && !hit; i++)
+        hit = s_cc[i].state != CC_FREE && !s_cc[i].pipe && s_cc[i].vkey == vkey &&
+              !memcmp(&s_cc[i].pk, pk, sizeof *pk);
+    pthread_mutex_unlock(&s_cc_lock);
+    return hit || cc_is_bad(cc_prog_hash(vkey, pk));
+}
+
+static int cc_pipe_pending(const PipeKey *k)
+{
+    int i, hit = 0;
+    pthread_mutex_lock(&s_cc_lock);
+    for (i = 0; i < CC_SLOTS && !hit; i++)
+        hit = s_cc[i].state != CC_FREE && s_cc[i].pipe && !memcmp(&s_cc[i].key, k, sizeof *k);
+    pthread_mutex_unlock(&s_cc_lock);
+    return hit || cc_is_bad(cc_pipe_hash(k));
+}
+
+static void cc_submit_prog(uint64_t vkey, const Nv2aPshKey *pk, const char *vsrc, const char *fsrc,
+                           const Nv2aRawBatch *b)
+{
+    CcJob *j;
+    pthread_mutex_lock(&s_cc_lock);
+    j = cc_slot();
+    pthread_mutex_unlock(&s_cc_lock);
+    if (!j)
+        return;
+    memset(j, 0, sizeof *j);
+    j->vkey = vkey;
+    j->pk = *pk;
+    j->vsrc = strdup(vsrc);
+    j->fsrc = strdup(fsrc);
+    if (!j->vsrc || !j->fsrc) {
+        free(j->vsrc); free(j->fsrc);
+        j->vsrc = j->fsrc = NULL;
+        return;
+    }
+    prog_rec_fill(&j->rec, b, pk);
+    cc_queue(j);
+}
+
+static void cc_submit_pipe(const PipeKey *k, const char *nat_src)
+{
+    VkProg *p = &s_prog[k->prog];
+    CcJob *j;
+    pthread_mutex_lock(&s_cc_lock);
+    j = cc_slot();
+    pthread_mutex_unlock(&s_cc_lock);
+    if (!j)
+        return;
+    memset(j, 0, sizeof *j);
+    j->pipe = 1;
+    j->key = *k;
+    j->vs = p->vs;
+    j->fs = k->nat && p->fs_nat ? p->fs_nat : p->fs;
+    if (nat_src && !(j->fsrc = strdup(nat_src)))
+        return;
+    pipe_rec_fill(&j->prec, k);
+    p->busy++;
+    cc_queue(j);
+}
+
+/* Finished jobs into the tables. Draw thread. */
+static void cc_drain(void)
+{
+    int i;
+    if (!__atomic_load_n(&s_cc_ndone, __ATOMIC_ACQUIRE))
+        return;
+    pthread_mutex_lock(&s_cc_lock);
+    for (i = 0; i < CC_SLOTS; i++) {
+        CcJob *j = &s_cc[i];
+        if (j->state != CC_DONE)
+            continue;
+        if (!j->pipe) {
+            if (j->out_vs && j->out_fs) {
+                prog_install(j->vkey, &j->pk, prog_bucket(j->vkey, &j->pk), j->out_vs, j->out_fs);
+                s_cc_ready_frame++;
+            } else {
+                s_cc_bad[s_cc_nbad++ % CC_BAD] = cc_prog_hash(j->vkey, &j->pk);
+            }
+        } else {
+            VkProg *p = &s_prog[j->key.prog];
+            p->busy--;
+            if (j->out_nat) {
+                if (!p->fs_nat) p->fs_nat = j->out_nat;
+                else vkDestroyShaderModule(s_dev, j->out_nat, NULL);
+            }
+            if (j->out_pipe) {
+                pipe_install(&j->key, j->out_pipe);
+                s_cc_ready_frame++;
+            } else {
+                s_cc_bad[s_cc_nbad++ % CC_BAD] = cc_pipe_hash(&j->key);
+            }
+        }
+        free(j->vsrc);
+        free(j->fsrc);
+        j->vsrc = j->fsrc = NULL;
+        j->state = CC_FREE;
+        __atomic_sub_fetch(&s_cc_ndone, 1, __ATOMIC_RELAXED);
+    }
+    pthread_mutex_unlock(&s_cc_lock);
 }
 
 static VkProg *prog_find(uint64_t vkey, const Nv2aPshKey *pk)
@@ -5408,6 +5804,12 @@ static void vk_flip(void)
                         s_hz_progs, s_hz_prog_ns / 1e6, s_hz_texs,
                         s_hz_tex_bytes / 1048576.0, s_hz_tex_ns / 1e6, s_hz_draws);
         }
+        s_cc_skip_total += s_cc_skip_frame;
+        if ((s_cc_skip_frame || s_cc_ready_frame) && lines++ < 30)
+            fprintf(stderr, "[async] frame %u: %u draws skipped (shaders compiling), %u programs/pipelines"
+                    " ready; %llu skipped in all\n", s_frame, s_cc_skip_frame, s_cc_ready_frame,
+                    (unsigned long long)s_cc_skip_total);
+        s_cc_skip_frame = s_cc_ready_frame = 0;
         last_ns = now;
         fs_frame(s_hz_draws, s_hz_progs, s_hz_texs);
         s_hz_progs = s_hz_texs = s_hz_draws = 0;

@@ -984,6 +984,20 @@ void xbox_nx_pin_renderer(void)
     fprintf(stderr, "  [NX] renderer thread on core 2 (priority 0x3A)\n");
 }
 
+/* A background worker (nv2a_vk's async shader compiler): core 2 at the
+ * libnx default 59, below the renderer's 0x3A, so it runs only while the
+ * renderer waits and takes no slices from the guest on core 0.
+ * ponytail: a renderer busy 100% of core 2 starves it (draws stay skipped);
+ * spread it over cores 0 and 2 if a console log shows that. */
+void xbox_nx_pin_background(void)
+{
+    if (!nx_pin_on() || !(nx_core_mask() & 4u)) {
+        xbox_nx_spread_thread();
+        return;
+    }
+    svcSetThreadCoreMask(CUR_THREAD_HANDLE, 2, 1u << 2);
+}
+
 /* The kernel timer thread raises vblank and runs DPCs: interrupt work. At
  * 59 it waited behind guest threads for whole 10 ms slices. 0x2C, as the
  * audio thread; RECOMP_NX_TIMER_PRIO=0 leaves it. */

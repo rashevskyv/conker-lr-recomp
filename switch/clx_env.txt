@@ -13,6 +13,9 @@ RECOMP_GL_THREAD=1
 RECOMP_VK_THREAD=1
 RECOMP_VK_ASYNC_PRESENT=1
 RECOMP_VK_KICK=300
+# Vulkan: a new shader is compiled on a worker thread; its draws are skipped
+# until it is ready ("[async]" lines in clx_log.txt). 0 = the draw waits for it.
+#CLX_ASYNC_COMPILE=0
 # Guest lock handed over by guest priority. 0 = FIFO with 1 ms grace.
 RECOMP_GIL_EAGER=1
 RECOMP_AUDIO_VOLUME=100
