@@ -15,6 +15,10 @@
  *   K4  a batch whose shaders have no DKSH is skipped; each such text is
  *       written once to <cache>/missing/<hash16>.vert / .frag (as generated,
  *       before the uam rewrite) for `k1.py --glsl-dir`.
+ * No file access while drawing: nv2a_dk_install reads every DKSH in
+ * <cache>/dksh/ into RAM, ready() puts them all in the code block, and a
+ * text without DKSH is kept in RAM and written to missing/ by dk_flip
+ * (every 300 flips).
  * Not done: vertex, uniform and texture upload, render targets, blend and
  * depth state, the draw itself, clear, present. The screen stays black;
  * nothing here was run on a console or in an emulator.
@@ -32,6 +36,7 @@
 
 #include <deko3d.h>
 
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,6 +58,8 @@ static const char *cache_dir(void)
     const char *e = getenv("RECOMP_CACHE_DIR");
     return e && *e ? e : "";
 }
+
+static void dksh_upload_all(void);
 
 static int ready(void)
 {
@@ -82,8 +89,9 @@ static int ready(void)
     }
     s_code_cpu = (uint8_t *)dkMemBlockGetCpuAddr(s_code);
     s_state = 1;
-    fprintf(stderr, "  [DK] device, queue, %u MB code block; shaders from %sdksh/\n",
-            DK_CODE_BYTES >> 20, cache_dir());
+    dksh_upload_all();
+    fprintf(stderr, "  [DK] device, queue, %u MB code block (%u KB of DKSH from %sdksh/)\n",
+            DK_CODE_BYTES >> 20, s_code_used >> 10, cache_dir());
     return 1;
 }
 
@@ -99,98 +107,170 @@ static uint64_t text_hash(const char *t, uint32_t stage)
     return h;
 }
 
-/* One shader text: loaded, or known to have no DKSH. */
+/* One shader text: its DKSH (file bytes until ready(), then a shader), or
+ * known to have none. */
 typedef struct {
     uint64_t hash;
     uint32_t stage;
-    int      state;                     /* 0 empty slot, 1 loaded, -1 no DKSH */
+    int      state;                     /* 0 empty slot, 1 loaded, 2 file in RAM, -1 no DKSH */
     DkShader sh;
+    uint8_t *file;                      /* state 2 */
+    uint32_t size;
 } DkEnt;
 
 #define SH_SLOTS 4096                   /* ponytail: fixed table; grow when a title passes ~3000 texts */
 static DkEnt s_sh[SH_SLOTS];
 
+/* The slot of (hash, stage): its entry, or the empty slot to fill; NULL if full. */
+static DkEnt *sh_slot(uint64_t h, uint32_t stage)
+{
+    uint32_t i = (uint32_t)(h ^ (h >> 32)) & (SH_SLOTS - 1), n;
+    for (n = 0; n < SH_SLOTS; n++, i = (i + 1) & (SH_SLOTS - 1)) {
+        DkEnt *e = &s_sh[i];
+        if (!e->state || (e->hash == h && e->stage == stage))
+            return e;
+    }
+    return NULL;
+}
+
 /* DKSH: the control section, then the code (hcu-switch deko3d_backend.cpp LoadDksh). */
-static int load_dksh(const char *path, DkShader *out)
+static int dksh_init(const uint8_t *d, uint32_t size, DkShader *out)
 {
     struct { uint32_t magic, header_sz, control_sz, code_sz, programs_off, num_programs; } hdr;
     DkShaderMaker sm;
-    void *control;
     uint32_t off;
-    FILE *f = fopen(path, "rb");
-    if (!f)
+    if (size < sizeof hdr)
         return 0;
-    if (fread(&hdr, sizeof hdr, 1, f) != 1 || hdr.magic != 0x48534B44u /* "DKSH" */ ||
-        hdr.control_sz < sizeof hdr || hdr.control_sz > (1u << 20) || hdr.code_sz > (4u << 20)) {
-        fclose(f);
+    memcpy(&hdr, d, sizeof hdr);
+    if (hdr.magic != 0x48534B44u /* "DKSH" */ || hdr.control_sz < sizeof hdr ||
+        hdr.control_sz > (1u << 20) || hdr.code_sz > (4u << 20) ||
+        (uint64_t)hdr.control_sz + hdr.code_sz > size)
         return 0;
-    }
     off = (s_code_used + DK_SHADER_CODE_ALIGNMENT - 1) & ~(DK_SHADER_CODE_ALIGNMENT - 1);
     if (off + hdr.code_sz > DK_CODE_BYTES) {
-        fclose(f);
         fprintf(stderr, "  [DK] code block full\n");
         return 0;
     }
-    control = malloc(hdr.control_sz);
-    rewind(f);
-    if (!control || fread(control, hdr.control_sz, 1, f) != 1 ||
-        fread(s_code_cpu + off, hdr.code_sz, 1, f) != 1) {
-        free(control);
-        fclose(f);
-        return 0;
-    }
-    fclose(f);
+    memcpy(s_code_cpu + off, d + hdr.control_sz, hdr.code_sz);
     s_code_used = off + hdr.code_sz;
     dkShaderMakerDefaults(&sm, s_code, off);
-    sm.control = control;
+    sm.control = d;
     sm.programId = 0;
     dkShaderInitialize(out, &sm);
-    free(control);
     return 1;
 }
 
-static void write_missing(const char *src, uint64_t h, uint32_t stage)
+/* Every <cache>/dksh/<hash16>.vert.dksh / .frag.dksh into RAM (install). */
+static void dksh_read_all(void)
 {
     char path[512];
-    FILE *f;
-    snprintf(path, sizeof path, "%smissing", cache_dir());
-    mkdir(path, 0777);
-    snprintf(path, sizeof path, "%smissing/%016llx.%s", cache_dir(), (unsigned long long)h,
-             stage ? "frag" : "vert");
-    if ((f = fopen(path, "wb"))) {
-        fputs(src, f);
+    struct dirent *de;
+    DIR *dir;
+    uint32_t n = 0, bytes = 0;
+    snprintf(path, sizeof path, "%sdksh", cache_dir());
+    if (!(dir = opendir(path))) {
+        fprintf(stderr, "  [DK] no %s: every draw is skipped\n", path);
+        return;
+    }
+    while ((de = readdir(dir)) != NULL) {
+        const char *nm = de->d_name;
+        uint32_t stage;
+        uint64_t h;
+        char *end;
+        DkEnt *e;
+        FILE *f;
+        long sz;
+        if (strlen(nm) != 26)
+            continue;
+        if (!strcmp(nm + 16, ".vert.dksh")) stage = 0;
+        else if (!strcmp(nm + 16, ".frag.dksh")) stage = 4;
+        else continue;
+        h = strtoull(nm, &end, 16);
+        if (end != nm + 16 || !(e = sh_slot(h, stage)) || e->state)
+            continue;
+        snprintf(path, sizeof path, "%sdksh/%s", cache_dir(), nm);
+        if (!(f = fopen(path, "rb")))
+            continue;
+        if (fseek(f, 0, SEEK_END) == 0 && (sz = ftell(f)) > 0 && sz < (8l << 20) &&
+            fseek(f, 0, SEEK_SET) == 0 && (e->file = (uint8_t *)malloc((size_t)sz)) &&
+            fread(e->file, 1, (size_t)sz, f) == (size_t)sz) {
+            e->hash = h;
+            e->stage = stage;
+            e->size = (uint32_t)sz;
+            e->state = 2;
+            n++;
+            bytes += (uint32_t)sz;
+        } else {
+            free(e->file);
+            e->file = NULL;
+        }
         fclose(f);
-        s_missing_written++;
+    }
+    closedir(dir);
+    fprintf(stderr, "  [DK] %u DKSH read from %sdksh/ (%u KB)\n", n, cache_dir(), bytes >> 10);
+}
+
+/* The files read at install into the code block (ready()). */
+static void dksh_upload_all(void)
+{
+    uint32_t i;
+    for (i = 0; i < SH_SLOTS; i++) {
+        DkEnt *e = &s_sh[i];
+        if (e->state != 2)
+            continue;
+        e->state = dksh_init(e->file, e->size, &e->sh) ? 1 : -1;
+        free(e->file);
+        e->file = NULL;
     }
 }
 
-/* The shader for a text, or NULL when it has no DKSH (then dumped once). */
+/* Texts without DKSH, for missing/: kept here, written by dk_flip. */
+#define MISS_MAX 256
+static struct { char *src; uint64_t h; uint32_t stage; } s_miss[MISS_MAX];
+static uint32_t s_nmiss;
+
+static void missing_flush(void)
+{
+    char path[512];
+    uint32_t i;
+    FILE *f;
+    if (!s_nmiss)
+        return;
+    snprintf(path, sizeof path, "%smissing", cache_dir());
+    mkdir(path, 0777);
+    for (i = 0; i < s_nmiss; i++) {
+        snprintf(path, sizeof path, "%smissing/%016llx.%s", cache_dir(),
+                 (unsigned long long)s_miss[i].h, s_miss[i].stage ? "frag" : "vert");
+        if ((f = fopen(path, "wb"))) {
+            fputs(s_miss[i].src, f);
+            fclose(f);
+            s_missing_written++;
+        }
+        free(s_miss[i].src);
+    }
+    s_nmiss = 0;
+}
+
+/* The shader for a text, or NULL when it has no DKSH (then kept for
+ * missing/ once). Memory only: every DKSH was read at install. */
 static const DkShader *shader_for(const char *src, uint32_t stage)
 {
     uint64_t h = text_hash(src, stage);
-    uint32_t i = (uint32_t)(h ^ (h >> 32)) & (SH_SLOTS - 1), n;
-    char path[512];
-    DkEnt *e;
+    DkEnt *e = sh_slot(h, stage);
 
-    for (n = 0; n < SH_SLOTS; n++, i = (i + 1) & (SH_SLOTS - 1)) {
-        e = &s_sh[i];
-        if (!e->state)
-            break;
-        if (e->hash == h && e->stage == stage)
-            return e->state > 0 ? &e->sh : NULL;
-    }
-    if (n == SH_SLOTS)
+    if (!e)
         return NULL;                    /* table full: draw skipped, nothing dumped */
+    if (e->state)
+        return e->state == 1 ? &e->sh : NULL;
     e->hash = h;
     e->stage = stage;
-    snprintf(path, sizeof path, "%sdksh/%016llx.%s.dksh", cache_dir(), (unsigned long long)h,
-             stage ? "frag" : "vert");
-    if (load_dksh(path, &e->sh)) {
-        e->state = 1;
-        return &e->sh;
-    }
     e->state = -1;
-    write_missing(src, h, stage);
+    /* ponytail: past MISS_MAX texts per flush the rest are not dumped */
+    if (s_nmiss < MISS_MAX && (s_miss[s_nmiss].src = strdup(src))) {
+        s_miss[s_nmiss].h = h;
+        s_miss[s_nmiss].stage = stage;
+        s_nmiss++;
+    }
     return NULL;
 }
 
@@ -315,10 +395,12 @@ static void dk_draw(const Nv2aSurface *s, const Nv2aBatch *b)
 
 static void dk_flip(void)
 {
-    if (++s_flips % 300 == 0)
+    if (++s_flips % 300 == 0) {
+        missing_flush();                /* the only file access after install */
         fprintf(stderr, "  [DK] flip %u: %u draws, %u with DKSH, %u skipped (no DKSH), "
                 "%u texts in missing/, %u KB shader code\n",
                 s_flips, s_draws, s_ready_draws, s_skipped, s_missing_written, s_code_used >> 10);
+    }
 }
 
 static const Nv2aBackend s_backend = {
@@ -334,6 +416,7 @@ void nv2a_dk_install(void)
     /* The texts must be nv2a_vk's byte for byte, or no hash matches. */
     nv2a_shader_vk = 1;
     nv2a_shader_depth_clamp = 1;
+    dksh_read_all();                    /* RECOMP_CACHE_DIR: main.c sets it before this */
     nv2a_backend_register(&s_backend);
     fprintf(stderr, "[BOOT] NV2A deko3d renderer registered (skeleton: shaders only, no drawing)\n");
 }
