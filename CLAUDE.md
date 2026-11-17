@@ -783,7 +783,11 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
     come from `gen_mips` on cube maps: a layered view gives the 2D engine `src depth` = 6 (deko3d `m_arrayMode`).
     Changes: quads -> triangles and line loops -> strip + first index on the CPU (no Maxwell quad/loop for Eden to emulate);
     `gen_mips` blits each cube face through a 2D view with `layerOffset` (depth 1); log line every 60 flips with executed draws
-    per NV2A prim and a one-time line when prim 3 or 8..10 first runs. Result of the run: see the next line.
+    per NV2A prim and a one-time line when prim 3 or 8..10 first runs.
+    Run (NRO sha1 00a0a6e0626f29b573bd476d611a6e93aeb2b571, 515 DKSH, one Eden run): **still crashes**, 0xC0000409 at 29 s wall;
+    our log ends at 10.025 s, the last `[DK]` line is flip 60 at 6.5 s: 1789 draws, all run, 0 skipped; quads 544 and quad strips
+    232 already from flip 1-2, so quads/strips do not cause it. Eden's own log stopped at 2.8 s (not flushed): no crash line.
+    Next: find what changes between flip 60 and ~flip 110 (e.g. a per-draw log near 10 s, or Eden with `use_debug_asserts`/flushed log).
 - **2026-11-10 · Review after v0.57.0: open-items page https://claude.ai/artifact/RAm1jhqM3KXyu7fmatGgLu; test build 0.57.1-rv (gbatemp17 3e2cfd4 + 74f6d88, local, not pushed; on the console as `/switch/clx/clx-vulkan-0.57.1-rv.nro`, SHA-1 read back; not yet played).**
   Report source: scratchpad `conker-open-items.html`; evidence `E:\conker-data\review1110\`. Test NRO `out/clx-vulkan-0.57.1-rv.nro`, sha1
   6584e55ee2fbe58e9fd22be395db564519927e80, version string `0.57.1-rv-vk` (ELF `/root/clx/elf/clx-vulkan-6584e55e.elf`); goes to the console as
