@@ -1417,11 +1417,14 @@ static void tex_fill(VkTex *t, uint32_t va, uint32_t layer)
         ok = color == 0x0B ? decode_indexed(va, w, h, px)
                            : nv2a_backend_decode_texture(&nt, px);
         if (!ok) {
+            static uint8_t said[256];   /* once per format without the trace (magenta in a log) */
             uint32_t k;
             for (k = 0; k < w * h; k++)
                 px[k] = 0xFFFF00FFu;
-            if (s_trace)
-                LOGE("texture 0x%08X format 0x%02X not decodable\n", va, color);
+            if (s_trace || !said[color & 0xFF]) {
+                said[color & 0xFF] = 1;
+                LOGE("texture 0x%08X format 0x%02X %ux%u not decodable: magenta\n", va, color, w, h);
+            }
         }
     }
     nv2a_tex_decoded(va, color, w, h, px);       /* dump / a port's replacement art */

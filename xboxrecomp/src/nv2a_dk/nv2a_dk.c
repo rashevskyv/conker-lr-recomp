@@ -1201,9 +1201,14 @@ static void tex_fill(DkTex *t, uint32_t va, uint32_t layer)
         nt.addr_u = nt.addr_v = 1;
         ok = color == 0x0B ? decode_indexed(va, w, h, px) : nv2a_backend_decode_texture(&nt, px);
         if (!ok) {
+            static uint8_t said[256];   /* once per format (nv2a_vk's line) */
             uint32_t k;
             for (k = 0; k < w * h; k++)
                 px[k] = 0xFFFF00FFu;
+            if (!said[color & 0xFF]) {
+                said[color & 0xFF] = 1;
+                LOGE("texture 0x%08X format 0x%02X %ux%u not decodable: magenta\n", va, color, w, h);
+            }
         }
     }
     nv2a_tex_decoded(va, color, w, h, px);      /* dump / a port's replacement art */
