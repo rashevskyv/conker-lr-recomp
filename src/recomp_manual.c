@@ -1292,19 +1292,46 @@ static int clx_fps60_fix_on(void)
  * between 1 and 2 while frames take 20-30 ms, so what the game steps by ticks
  * drifts from real time. Here the ticks are the time rounded, the remainder
  * carried to the next frame; one tick at least (the step divides by it). */
+/* CLX_DT_LOG=1 (head jitter hunt, with CLX_FPS60_FIX=0 and =1): about once
+ * a second the ticks the game stepped by (sum / 60 = game seconds) against
+ * the frame times it measured (real seconds). Equal sums: game time follows
+ * real time; a gap: the game runs fast or slow. Log only. */
+static void clx_dt_log(uint32_t ticks, int64_t us, int fix)
+{
+    static int on = -1;
+    static unsigned frames, tsum;
+    static int64_t usum;
+    if (on < 0) {
+        const char *e = getenv("CLX_DT_LOG");
+        on = e && *e == '1';
+    }
+    if (!on)
+        return;
+    frames++;
+    tsum += ticks;
+    usum += us;
+    if (usum < 1000000)
+        return;
+    fprintf(stderr, "[dt] %u frames: ticks %u = %.3f s at 60 Hz, frame times %.3f s, interval %u, fix %s\n",
+            frames, tsum, tsum / 60.0, (double)usum / 1e6, MEM8(0x006C0268u), fix ? "on" : "off");
+    frames = tsum = 0;
+    usum = 0;
+}
+
 void clx_fps60_ticks(void)
 {
     static double carry;
     static int shown;
+    int64_t us = (int64_t)((uint64_t)MEM32(esp + 0x10) | (uint64_t)MEM32(esp + 0x14) << 32);
     double t;
     int32_t n;
 
     if (!clx_fps60_fix_on()) {
         carry = 0;
+        clx_dt_log(ecx, us, 0);
         return;
     }
-    t = carry + (double)(int64_t)((uint64_t)MEM32(esp + 0x10)
-                                  | (uint64_t)MEM32(esp + 0x14) << 32) * 60e-6;
+    t = carry + (double)us * 60e-6;
     n = (int32_t)(t + 0.5);
     if (n < 1) n = 1;
     if (n > 60) n = 60;
@@ -1316,6 +1343,7 @@ void clx_fps60_ticks(void)
         fprintf(stderr, "[fps60] ticks from the frame time (was %u, now %d)\n", ecx, n);
     }
     ecx = (uint32_t)n;
+    clx_dt_log(ecx, us, 1);
 }
 
 /* 2. A character's script timer, byte [character+0x214]. 0x002D5540 (edi =

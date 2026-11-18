@@ -62,6 +62,11 @@ CLX_SKIP_CUTSCENES=press
 # holes at the screen edges). 1 = "[aspect] persist: ..." lines in clx_log.txt.
 #CLX_HORPLUS_PERSIST=0
 #CLX_ASPECT_LOG=1
+# 60 fps game-logic fixes (ticks, barn roof, script timer, cutscenes); 0 = off.
+#CLX_FPS60_FIX=0
+# "[dt]" lines about once a second: the game's ticks / 60 against the frame
+# times (compare with CLX_FPS60_FIX=0 and 1).
+#CLX_DT_LOG=1
 # Camera: up/down turn speed on the right stick, x the game's own (2 = about the
 # left/right speed; 1 = original).
 #CLX_CAM_PITCH=2
