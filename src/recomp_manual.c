@@ -1263,6 +1263,140 @@ void sub_002A78D0(void)
     sub_002A78D0_gen();
 }
 
+/* -- 60 fps game logic (on while the title presents at interval 1, byte
+ * 0x006C0268 == 1; CLX_FPS60_FIX=0 turns all four off) --
+ *
+ * The game counts time in ticks (60ths of a second) and in console frames
+ * (byte 0x007FA250 = ticks / 2, the 30 Hz frames this frame took: 1 at 30
+ * fps, 0 or 1 at 60). Four places assume a 30 Hz frame. The addresses and
+ * what goes wrong there come from Mabec-games/live-and-recompiled (launcher
+ * d498f0c, GPL-3.0: facts only, this code is ours), checked against the
+ * disassembly. Two of them sit inside functions: tools/fps60_patch.py puts
+ * the calls of clx_fps60_ticks / clx_fps60_script_timer into the lifted code
+ * at their labels after every regen. */
+static int clx_fps60_fix_on(void)
+{
+    static int env = -1;
+    if (env < 0) {
+        const char *e = getenv("CLX_FPS60_FIX");
+        env = !(e && *e == '0');
+        fprintf(stderr, "[fps60] game logic fixes %s (CLX_FPS60_FIX)\n", env ? "on at 60 Hz" : "off");
+    }
+    return env && MEM8(0x006C0268u) == 1;
+}
+
+/* 1. Ticks from the frame time. At 0x002A7CBC in the frame timer 0x002A7B60
+ * ecx = the frame's ticks: the interval [0x006C0268] plus the vblanks D3D
+ * counted [0x007F9F30], at most 60; the qword [esp+0x10] = the frame's time
+ * in microseconds (rdtsc x 3 / 2200). At interval 1 the vblank count jumps
+ * between 1 and 2 while frames take 20-30 ms, so what the game steps by ticks
+ * drifts from real time. Here the ticks are the time rounded, the remainder
+ * carried to the next frame; one tick at least (the step divides by it). */
+void clx_fps60_ticks(void)
+{
+    static double carry;
+    static int shown;
+    double t;
+    int32_t n;
+
+    if (!clx_fps60_fix_on()) {
+        carry = 0;
+        return;
+    }
+    t = carry + (double)(int64_t)((uint64_t)MEM32(esp + 0x10)
+                                  | (uint64_t)MEM32(esp + 0x14) << 32) * 60e-6;
+    n = (int32_t)(t + 0.5);
+    if (n < 1) n = 1;
+    if (n > 60) n = 60;
+    carry = t - n;
+    if (carry > 0.5) carry = 0.5;
+    if (carry < -0.5) carry = -0.5;
+    if (!shown) {
+        shown = 1;
+        fprintf(stderr, "[fps60] ticks from the frame time (was %u, now %d)\n", ecx, n);
+    }
+    ecx = (uint32_t)n;
+}
+
+/* 2. A character's script timer, byte [character+0x214]. 0x002D5540 (edi =
+ * the character) steps its timers each frame, most by the console frames
+ * [0x007FA250], this one by one a frame (0x002D566C). The scripts time
+ * windows with it (the last boss takes Conker's punches while it runs), so
+ * at 60 fps they were half as long. Called at 0x002D5662: 1 = skip the
+ * decrement (no console frame passed this frame). */
+int clx_fps60_script_timer(void)
+{
+    return clx_fps60_fix_on() && MEM8(0x007FA250u) == 0;
+}
+
+/* 3. Ground hazard. 0x002D9FD0 (edi = the character, once a frame from the
+ * character update) eases [character+0x1D4] (int16) towards the ground's
+ * value [character+0x1D6] by a twelfth of the gap plus one; the caller kills
+ * the character at -94 or lower. On Barn Boys' thatched roof the target dips
+ * below that and comes back: eased 30 times a second the value never gets
+ * there, 60 times it does, and Conker died walking on the roof. Here it
+ * eases only in a frame in which a console frame passed. */
+extern void sub_002D9FD0_gen(void);
+
+void sub_002D9FD0(void)
+{
+    if (clx_fps60_fix_on() && MEM8(0x007FA250u) == 0) {
+        esp += 4;                       /* return address; edi in, nothing out */
+        return;
+    }
+    sub_002D9FD0_gen();
+}
+
+/* 4. Black cutscene parts. A part that starts inside its timeline (start =
+ * word 0x007655F4 > 0) fires its opening events (set, positions, camera)
+ * when its clock first leaves the start: the clock step 0x000501F0 (esi =
+ * slot 0/1) sets last [0x0076F0F0+s*4] = -1 if the flag [0x0076F0D8+s] is
+ * clear, last == start and now [0x0076F0F8+s*4] != start; the dispatcher
+ * 0x00056050 (cdecl: mode, slot) fires the events in last..now and in mode 0
+ * sets the flag (0x00056868), even for an empty window. At 30 fps the clock
+ * has always moved by then. At 60 now = (int)(60 x seconds) can sit on the
+ * start for a frame; the empty run sets the flag, the opening never fires
+ * and the part plays black under its subtitles (the Professor's lab in the
+ * throne room story). Here an empty mode-0 run that set the flag is noted,
+ * and the next clock step clears the flag while the clock is still on the
+ * start, so the game's own catch-up fires when the clock moves. */
+static uint8_t s_cut_owed[2];
+
+extern void sub_00056050_gen(void);
+
+void sub_00056050(void)
+{
+    uint32_t mode = MEM32(esp + 4), s = MEM32(esp + 8);
+    int watch = s < 2 && mode == 0 && clx_fps60_fix_on()
+                && MEM8(0x0076F0D8u + s) == 0
+                && MEM32(0x0076F0F0u + s * 4) == MEM32(0x0076F0F8u + s * 4);
+
+    sub_00056050_gen();
+    if (watch && MEM8(0x0076F0D8u + s))
+        s_cut_owed[s] = 1;
+}
+
+extern void sub_000501F0_gen(void);
+
+void sub_000501F0(void)
+{
+    static int logged;
+    uint32_t s = esi;
+
+    if (s < 2 && s_cut_owed[s]) {
+        s_cut_owed[s] = 0;
+        if (MEM32(0x0076F0F8u + s * 4) == MEM16(0x007655F4u)) {
+            MEM8(0x0076F0D8u + s) = 0;
+            if (logged < 20) {
+                logged++;
+                fprintf(stderr, "[fps60] cutscene slot %u: empty first run at start %u, opening kept\n",
+                        s, MEM16(0x007655F4u));
+            }
+        }
+    }
+    sub_000501F0_gen();
+}
+
 /* ── Hor+ 16:9 (CLX_ASPECT=16:9, aspect=16:9 in clx_options.txt) ──
  *
  * Conker renders 4:3 only (see main.c). 0x003FB030 (ecx = a camera context;

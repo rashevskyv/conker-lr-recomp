@@ -714,6 +714,23 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-11-18 · 60 fps game logic (branch `deko3d-port`; builds, NOT run).** Facts from Mabec-games/live-and-recompiled d498f0c
+  (GPL-3.0: addresses and behaviour only, our own code). All four act only at interval 1 ([0x6C0268] == 1, the 60 fps option);
+  `CLX_FPS60_FIX=0` turns them off. Log lines start with `[fps60]`.
+  - Ticks (sub_002A7B60, label 0x2A7CBC, `tools/fps60_patch.py`): the game took ticks = interval + vblanks counted by 0x2A8020, at
+    most 60. Now ticks = the frame time (qword [esp+0x10], microseconds) x 60 Hz, rounded, carry kept within +-0.5, clamped 1..60.
+  - Death on the barn roof (sub_002D9FD0 wrapper): it eases [edi+0x1D4] toward [edi+0x1D6] once per call; skipped when
+    [0x7FA250] (console 30 Hz frames this frame) is 0, so it runs at 30 Hz as on the Xbox.
+  - Character script timer (sub_002D5540, label 0x2D5662 -> 0x2D5674): byte +0x214 is decremented once per frame; skipped when
+    [0x7FA250] is 0.
+  - Black cutscenes (sub_00056050 / sub_000501F0 wrappers): mode 0 on a slot whose clock has not moved (last == now) sets the flag;
+    at 60 fps the first step then sees now == start word [0x7655F4] and ended the opening. The flag is cleared once for that slot.
+  - Gen check (0.174.fps60-dk): `fps60_patch: 2 sites`, three `_gen` bodies, LAHF fix present. Not checked: any run, the cutscenes,
+    the barn roof, the script timer in play. Mabec keys hazard/timer per character; ours uses the global frame byte (simpler; a
+    character that ticks on its own clock would differ).
+  - The deko3d NROs before this one were built from the stale `/root/clx/gen` without the LAHF fix (slingshot aim). This build
+    regenerates into `/root/clx-async/gen` with `/root/clx/xboxrecomp` (the worktree's lifter lacks the LAHF fix too).
+
 - **2026-11-17 · deko3d port, branch `deko3d-port` (worktree `D:\git\dev\renut-wt\conker`, local, not pushed): K5 warm cache, K1 gate passed, K2-K4 skeleton.**
   Why: the Vulkan build stutters ("jelly") when NVK compiles a new program at draw time. deko3d takes Maxwell code precompiled on the PC.
   - **K5.** `switch/build.sh` `WARM_CACHE=<dir>` (Vulkan only) stages `vkprog.bin`, `vkspirv.bin`, `vkpipes.bin` next to the NRO when the
