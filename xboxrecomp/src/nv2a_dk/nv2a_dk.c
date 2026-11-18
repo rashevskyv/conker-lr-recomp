@@ -1408,14 +1408,39 @@ static DkImg    s_zc;
 static uint32_t s_zc_w, s_zc_h, s_zc_slot, s_zc_gen, s_zc_order;
 static uint32_t ubo_put(const void *p, uint32_t size);
 
+/* A fullscreen pass's state: its two shaders, no cull, no blend, all
+ * channels, no depth or stencil. The caller has done dc_forget(). */
+static void pass_state(const DkShader *const sh[2])
+{
+    DkRasterizerState rs;
+    DkColorState cs;
+    DkColorWriteState cw;
+    DkDepthStencilState ds;
+
+    dkCmdBufBindShaders(s_cb, DkStageFlag_GraphicsMask, sh, 2);
+    dkRasterizerStateDefaults(&rs);
+    rs.cullMode = DkFace_None;
+    dkCmdBufBindRasterizerState(s_cb, &rs);
+    dkColorStateDefaults(&cs);
+    dkCmdBufBindColorState(s_cb, &cs);
+    memset(&cw, 0, sizeof cw);
+    cw.masks = DkColorMask_RGBA;
+    dkCmdBufBindColorWriteState(s_cb, &cw);
+    dkDepthStencilStateDefaults(&ds);
+    ds.depthTestEnable = ds.depthWriteEnable = ds.stencilTestEnable = 0;
+    dkCmdBufBindDepthStencilState(s_cb, &ds);
+}
+
+/* nv2a_vk's fullscreen-triangle vertex text (zc_pipe, s_pp_vs). */
+static const char s_tri_vsrc[] =
+    "#version 450\n"
+    "void main() {\n"
+    "    vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);\n"
+    "    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+    "}\n";
+
 static uint32_t depth_as_color(DkDepth *d, uint32_t fmt)
 {
-    static const char vsrc[] =
-        "#version 450\n"
-        "void main() {\n"
-        "    vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);\n"
-        "    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
-        "}\n";
     static const char fsrc[] =
         "#version 450\n"
         "layout(set = 0, binding = 0) uniform sampler2D z;\n"
@@ -1430,17 +1455,12 @@ static uint32_t depth_as_color(DkDepth *d, uint32_t fmt)
     static int tried;
     uint32_t order = nv2a_depth_texel_order(fmt), ub[4] = { order, 0, 0, 0 };
     const DkImageView *cv;
-    DkRasterizerState rs;
-    DkColorState cs;
-    DkColorWriteState cw;
-    DkDepthStencilState ds;
     DkBufExtents u;
     DkResHandle th;
 
-    memset(&cw, 0, sizeof cw);
     if (!tried) {
         tried = 1;
-        sh[0] = shader_for(vsrc, 0);
+        sh[0] = shader_for(s_tri_vsrc, 0);
         sh[1] = shader_for(fsrc, 4);
         LOGE("Z buffer 0x%08X sampled as a texture: %s\n", d->va, sh[0] && sh[1]
              ? "packed into colour" : "no DKSH for the pack shaders (missing/), the dummy is sampled");
@@ -1470,17 +1490,7 @@ static uint32_t depth_as_color(DkDepth *d, uint32_t fmt)
     dc_forget();                        /* every bind below is foreign to the draws' cache */
     set_viewport(d->w, d->h);
     set_scissor(0, 0, d->w, d->h);
-    dkCmdBufBindShaders(s_cb, DkStageFlag_GraphicsMask, sh, 2);
-    dkRasterizerStateDefaults(&rs);
-    rs.cullMode = DkFace_None;
-    dkCmdBufBindRasterizerState(s_cb, &rs);
-    dkColorStateDefaults(&cs);
-    dkCmdBufBindColorState(s_cb, &cs);
-    cw.masks = DkColorMask_RGBA;
-    dkCmdBufBindColorWriteState(s_cb, &cw);
-    dkDepthStencilStateDefaults(&ds);
-    ds.depthTestEnable = ds.depthWriteEnable = ds.stencilTestEnable = 0;
-    dkCmdBufBindDepthStencilState(s_cb, &ds);
+    pass_state(sh);
     th = dkMakeTextureHandle(d->im.slot, sampler_get(0));
     dkCmdBufBindTextures(s_cb, DkStage_Fragment, 0, &th, 1);
     u.addr = F->gpu + ubo_put(ub, sizeof ub);   /* the push constant: std140 UBO 15 (k1.py) */
@@ -2477,6 +2487,118 @@ static void osd_fps(void)
         osd_digits(tag, 3 * u, H - 13 * u, ut, 0.6f, 0.6f, 0.6f);
 }
 
+/* nv2a_vk present_fxaa: the presented surface drawn into the picture
+ * rectangle with FXAA 3.11 (nv2a_vk's s_pp texts byte for byte, so the same
+ * DKSH: 9c8cc4e85c7187d3.vert + 269cc75caf0c35e8.frag from k1.py). The
+ * overlay stays the 2D blend blit (rcp.z = 0). 0 = not drawn: FXAA off
+ * (RECOMP_VK_FXAA=0 or the menu) or no DKSH; the caller blits. */
+extern volatile int nv2a_vk_fxaa;
+
+static int present_fxaa(const DkSurf *s, int dx, int dy, int dw, int dh)
+{
+    static const char fsrc[] =
+        "#version 450\n"
+        "layout(set = 0, binding = 0) uniform sampler2D src;\n"
+        "layout(set = 0, binding = 1) uniform sampler2D ovl;\n"
+        "layout(push_constant) uniform P { vec4 rect; vec4 rcp; } pc;\n"
+        "layout(location = 0) out vec4 o;\n"
+        "float L(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }\n"
+        "float Lat(vec2 uv) { return L(textureLod(src, uv, 0.0).rgb); }\n"
+        "#define LO(x, y) L(textureLodOffset(src, uv, 0.0, ivec2(x, y)).rgb)\n"
+        "const float Q[8] = float[](1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 4.0, 8.0);\n"
+        "vec4 fx() {\n"
+        "    vec2 uv = (gl_FragCoord.xy - pc.rect.xy) / pc.rect.zw;\n"
+        "    vec2 r = pc.rcp.xy;\n"
+        "    vec4 cM = textureLod(src, uv, 0.0);\n"
+        "    float lM = L(cM.rgb), lD = LO(0, 1), lU = LO(0, -1), lL = LO(-1, 0), lR = LO(1, 0);\n"
+        "    float mx = max(lM, max(max(lD, lU), max(lL, lR)));\n"
+        "    float mn = min(lM, min(min(lD, lU), min(lL, lR)));\n"
+        "    float range = mx - mn;\n"
+        "    if (range < max(0.0312, mx * 0.125)) return vec4(cM.rgb, 1.0);\n"
+        "    float lDL = LO(-1, 1), lUR = LO(1, -1), lUL = LO(-1, -1), lDR = LO(1, 1);\n"
+        "    float lDU = lD + lU, lLR = lL + lR;\n"
+        "    float lLc = lDL + lUL, lDc = lDL + lDR, lRc = lDR + lUR, lUc = lUR + lUL;\n"
+        "    float eH = abs(-2.0 * lL + lLc) + abs(-2.0 * lM + lDU) * 2.0 + abs(-2.0 * lR + lRc);\n"
+        "    float eV = abs(-2.0 * lU + lUc) + abs(-2.0 * lM + lLR) * 2.0 + abs(-2.0 * lD + lDc);\n"
+        "    bool hor = eH >= eV;\n"
+        "    float l1 = hor ? lU : lL, l2 = hor ? lD : lR;\n"
+        "    float g1 = l1 - lM, g2 = l2 - lM;\n"
+        "    bool steep1 = abs(g1) >= abs(g2);\n"
+        "    float gs = 0.25 * max(abs(g1), abs(g2));\n"
+        "    float step = hor ? r.y : r.x, avg;\n"
+        "    if (steep1) { step = -step; avg = 0.5 * (l1 + lM); } else avg = 0.5 * (l2 + lM);\n"
+        "    vec2 cur = uv;\n"
+        "    if (hor) cur.y += step * 0.5; else cur.x += step * 0.5;\n"
+        "    vec2 off = hor ? vec2(r.x, 0.0) : vec2(0.0, r.y);\n"
+        "    vec2 uv1 = cur - off, uv2 = cur + off;\n"
+        "    float e1 = Lat(uv1) - avg, e2 = Lat(uv2) - avg;\n"
+        "    bool r1 = abs(e1) >= gs, r2 = abs(e2) >= gs;\n"
+        "    if (!r1) uv1 -= off;\n"
+        "    if (!r2) uv2 += off;\n"
+        "    for (int i = 2; i < 8 && !(r1 && r2); i++) {\n"
+        "        if (!r1) e1 = Lat(uv1) - avg;\n"
+        "        if (!r2) e2 = Lat(uv2) - avg;\n"
+        "        r1 = abs(e1) >= gs; r2 = abs(e2) >= gs;\n"
+        "        if (!r1) uv1 -= off * Q[i];\n"
+        "        if (!r2) uv2 += off * Q[i];\n"
+        "    }\n"
+        "    float d1 = hor ? uv.x - uv1.x : uv.y - uv1.y;\n"
+        "    float d2 = hor ? uv2.x - uv.x : uv2.y - uv.y;\n"
+        "    bool dir1 = d1 < d2;\n"
+        "    float px = -min(d1, d2) / (d1 + d2) + 0.5;\n"
+        "    bool ok = ((dir1 ? e1 : e2) < 0.0) != (lM < avg);\n"
+        "    float fin = ok ? px : 0.0;\n"
+        "    float la = (1.0 / 12.0) * (2.0 * (lDU + lLR) + lLc + lRc);\n"
+        "    float s1 = clamp(abs(la - lM) / range, 0.0, 1.0);\n"
+        "    float s2 = (-2.0 * s1 + 3.0) * s1 * s1;\n"
+        "    fin = max(fin, s2 * s2 * 0.75);\n"
+        "    if (hor) uv.y += fin * step; else uv.x += fin * step;\n"
+        "    return vec4(textureLod(src, uv, 0.0).rgb, 1.0);\n"
+        "}\n"
+        "void main() {\n"
+        "    vec2 uv = (gl_FragCoord.xy - pc.rect.xy) / pc.rect.zw;\n"
+        "    vec4 c = pc.rcp.w > 0.5 ? fx() : vec4(textureLod(src, uv, 0.0).rgb, 1.0);\n"
+        "    if (pc.rcp.z > 0.5) { vec4 v = textureLod(ovl, uv, 0.0); c.rgb = mix(c.rgb, v.rgb, v.a); }\n"
+        "    o = c;\n"
+        "}\n";
+    static const DkShader *sh[2];
+    static int env = -1;
+    DkViewport vp = { (float)dx, (float)dy, (float)dw, (float)dh, 0.0f, 1.0f };
+    DkResHandle th[2];
+    DkBufExtents u;
+    float pc[8];
+
+    if (env < 0) {
+        const char *e = getenv("RECOMP_VK_FXAA");
+        env = !(e && *e == '0');
+        sh[0] = shader_for(s_tri_vsrc, 0);
+        sh[1] = shader_for(fsrc, 4);
+        LOGE("present: %s\n", !env ? "linear blit (RECOMP_VK_FXAA=0)" : sh[0] && sh[1]
+             ? "FXAA pass" : "linear blit (no DKSH for the FXAA shaders, see missing/)");
+    }
+    if (!env || !nv2a_vk_fxaa || !sh[0] || !sh[1])
+        return 0;
+    th[0] = dkMakeTextureHandle(s->im.slot, sampler_get(0x303));    /* clamp to edge, linear */
+    th[1] = dkMakeTextureHandle(s_dummy.slot, sampler_get(0x303));
+    if (s_desc_new) {
+        dkCmdBufBarrier(s_cb, DkBarrier_None, DkInvalidateFlags_Descriptors);
+        s_desc_new = 0;
+    }
+    pass_state(sh);
+    dkCmdBufSetViewports(s_cb, 0, &vp, 1);
+    set_scissor((uint32_t)dx, (uint32_t)dy, (uint32_t)dw, (uint32_t)dh);
+    dkCmdBufBindTextures(s_cb, DkStage_Fragment, 0, th, 2);
+    pc[0] = (float)dx; pc[1] = (float)dy; pc[2] = (float)dw; pc[3] = (float)dh;
+    pc[4] = 1.0f / (float)s->w; pc[5] = 1.0f / (float)s->h;
+    pc[6] = 0.0f;                       /* overlay: the blit after this */
+    pc[7] = 1.0f;                       /* FXAA */
+    u.addr = F->gpu + ubo_put(pc, sizeof pc);   /* the push constant: std140 UBO 15 (k1.py) */
+    u.size = sizeof pc;
+    dkCmdBufBindUniformBuffers(s_cb, DkStage_Fragment, 15, &u, 1);
+    dkCmdBufDraw(s_cb, DkPrimitive_Triangles, 3, 1, 0, 0);
+    return 1;
+}
+
 /* nv2a_vk vk_flip: the presented surface (g_nv2a_present_va, else the last
  * drawn), letterboxed at its logical aspect, linear blit, black around; the
  * overlay alpha-blended over the picture, the FPS digits on top. */
@@ -2528,7 +2650,8 @@ static void dk_flip(void)
                 DkImageRect sr = { 0, 0, 0, s->w, s->h, 1 };
                 DkImageRect dr = { (uint32_t)dx, (uint32_t)dy, 0, (uint32_t)dw, (uint32_t)dh, 1 };
                 dkCmdBufBarrier(s_cb, DkBarrier_Full, 0);
-                dkCmdBufBlitImage(s_cb, &s->im.view, &sr, dv, &dr, DkBlitFlag_FilterLinear, 0);
+                if (!present_fxaa(s, dx, dy, dw, dh))
+                    dkCmdBufBlitImage(s_cb, &s->im.view, &sr, dv, &dr, DkBlitFlag_FilterLinear, 0);
                 pic = dr;
             }
         }
