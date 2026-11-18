@@ -4,9 +4,14 @@
 Two of the 60 fps fixes in src/recomp_manual.c act inside a function, at a
 label the lifter emits for a jump target:
 
-  sub_002A7B60 loc_002A7CBC  clx_fps60_ticks();   frame timer: ticks from the time
+  sub_002A7B60 loc_002A7CBC  clx_fps60_ticks() reads esp and ecx, writes ecx
   sub_002D5540 loc_002D5662  if (clx_fps60_script_timer()) goto loc_002D5674;
                                                    character script timer +0x214
+
+The lifter may keep a function's registers in locals (#define g_ecx L_ecx);
+the hook reads and writes the shared ones (_rr->r_*). So the ticks hook stores
+esp and ecx first and loads ecx back. Where g_* are the shared ones, the
+store and load are plain self-assignments.
 
     python3 tools/fps60_patch.py <gen dir>
 
@@ -19,7 +24,8 @@ import re
 import sys
 
 SITES = (
-    ("sub_002A7B60", "loc_002A7CBC", "clx_fps60_ticks();"),
+    ("sub_002A7B60", "loc_002A7CBC", "recomp_leaf_st_ecx(g_ecx); recomp_leaf_st_esp(g_esp); clx_fps60_ticks(); "
+                                     "g_ecx = recomp_leaf_ld_ecx();"),
     ("sub_002D5540", "loc_002D5662", "if (clx_fps60_script_timer()) goto loc_002D5674;"),
 )
 EXTERN = ("/* tools/fps60_patch.py: 60 fps hooks (src/recomp_manual.c) */",
@@ -40,7 +46,12 @@ def patch_lines(lines):
         for name, label, stmt in SITES:
             if func == name and lines[i] == label + ": ;":
                 found += 1
-                if i + 1 >= len(lines) or lines[i + 1].strip() != stmt:
+                hook = re.search(r"clx_fps60_\w+", stmt).group(0)
+                if i + 1 < len(lines) and hook in lines[i + 1]:
+                    if lines[i + 1].strip() != stmt:      # an older form of the hook
+                        lines[i + 1] = "    " + stmt
+                        inserted += 1
+                else:
                     lines.insert(i + 1, "    " + stmt)
                     inserted += 1
         i += 1
