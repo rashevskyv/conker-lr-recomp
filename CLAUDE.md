@@ -731,6 +731,20 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
   - The deko3d NROs before this one were built from the stale `/root/clx/gen` without the LAHF fix (slingshot aim). This build
     regenerates into `/root/clx-async/gen` with `/root/clx/xboxrecomp` (the worktree's lifter lacks the LAHF fix too).
 
+- **2026-11-18 · deko3d exit, FXAA, diagnostics (branch `deko3d-port`, 0.176-0.179; all build, NOT run).**
+  - Exit (ab5fbcf): main's d51edbd ported as is (wrap `__syscall_thread_create`, pause every pthread, applet Exit). It ends the
+    process to the HOME menu, not to hbmenu.
+  - FXAA (ab5fbcf): `present_fxaa` in nv2a_dk.c runs nv2a_vk's `s_pp_fs` text into the swapchain rectangle when `nv2a_vk_fxaa` or
+    `RECOMP_VK_FXAA=1`; else the old linear blit. DKSH `269cc75caf0c35e8.frag.dksh` (+ the zc vertex one). Without it: blit.
+  - `CLX_ASPECT_LOG=1` (cbcae40): "[aspect] persist: N of M calls found a new game aspect" every 600 persist calls. Log only.
+  - "not decodable: magenta" (1b438a2): once per format in nv2a_vk and nv2a_dk, without the trace (pink walls in the hive).
+  - `CLX_DT_LOG=1` (d3594de): "[dt]" once a second, ticks / 60 against the sum of frame times, with `CLX_FPS60_FIX` on or off.
+    With the fix on the two match by construction (carry +-0.5); the off case at ~45 fps needs a run.
+  - Not done: deko3d render scale (no scaled surfaces at all), deko3d speed (no profile yet). Aniso is read from `nv2a_vk_aniso`.
+  - `RECOMP_VK_THREAD` / `RECOMP_VK_ASYNC_PRESENT` default on only under `__SWITCH__`; elsewhere `=1` turns them on. Not made a
+    default for <=2-core PCs: the recorder adds a third busy thread (game, executor, recorder) on two cores; the only gain measured
+    is Switch-on-lavapipe (executor 14.6 -> 8.8 ms). No <=2-core host was measured.
+
 - **2026-11-17 · deko3d port, branch `deko3d-port` (worktree `D:\git\dev\renut-wt\conker`, local, not pushed): K5 warm cache, K1 gate passed, K2-K4 skeleton.**
   Why: the Vulkan build stutters ("jelly") when NVK compiles a new program at draw time. deko3d takes Maxwell code precompiled on the PC.
   - **K5.** `switch/build.sh` `WARM_CACHE=<dir>` (Vulkan only) stages `vkprog.bin`, `vkspirv.bin`, `vkpipes.bin` next to the NRO when the
@@ -765,7 +779,7 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
     decoders, samplers, stored vertex formats, VsU/VsC/FsU, blend/depth/stencil/cull/scissor/polygon offset from the same registers,
     present = letterboxed linear 2D blit into the swapchain. A draw without DKSH is skipped, the frame goes on.
     Deviations from nv2a_vk (not mapped, or mapped from reading only):
-    - No render scale (`nv2a_vk_scale_pct` ignored), no FXAA (`nv2a_vk_fxaa` ignored), no PVIDEO overlay (movies played through the
+    - No render scale (`nv2a_vk_scale_pct` ignored), FXAA only since 0.176 (see 2026-11-18), no PVIDEO overlay (movies played through the
       overlay are not shown), no frame pacing, no dumps; `RECOMP_VK_MIPS`/`RECOMP_VK_SKIP_BLEND`/`RECOMP_VK_NAT` not read.
     - Since dk7 (2026-11-17, not run on a console): the port's overlay (L3+R3 menu) is a 640x360 RGBA8 image blitted by the 2D
       engine with `DkBlitFlag_ModeAlphaBlend` over the picture rectangle; the FPS digits (`RECOMP_FPS_OSD`, `ovl_fps_osd`,
