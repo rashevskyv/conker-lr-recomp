@@ -743,7 +743,9 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
   - Not done: deko3d render scale (no scaled surfaces at all), deko3d speed (no profile yet). Aniso is read from `nv2a_vk_aniso`.
   - `RECOMP_VK_THREAD` / `RECOMP_VK_ASYNC_PRESENT` default on only under `__SWITCH__`; elsewhere `=1` turns them on. Not made a
     default for <=2-core PCs: the recorder adds a third busy thread (game, executor, recorder) on two cores; the only gain measured
-    is Switch-on-lavapipe (executor 14.6 -> 8.8 ms). No <=2-core host was measured.
+    is Switch-on-lavapipe (executor 14.6 -> 8.8 ms). No <=2-core host was measured. Also read, not measured: queue mode returns
+    from `nv2a_vk_install` before `g_nv2a_overlay_tick` is set; the MinGW Windows build on main renders with GL
+    (`XBOXRECOMP_WIN_GL`), so these switches act only in a build with `NFSU2_VULKAN=ON`.
 
 - **2026-11-17 · deko3d port, branch `deko3d-port` (worktree `D:\git\dev\renut-wt\conker`, local, not pushed): K5 warm cache, K1 gate passed, K2-K4 skeleton.**
   Why: the Vulkan build stutters ("jelly") when NVK compiles a new program at draw time. deko3d takes Maxwell code precompiled on the PC.
