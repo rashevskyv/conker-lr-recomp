@@ -69,6 +69,14 @@ def helper_shaders(path):
     return sorted(set(texts))
 
 
+def text_hash(text, stage):
+    """nv2a_dk.c / nv2a_vk.c text_hash: 64-bit FNV-1a over the bytes, basis xor stage (0 vertex, 4 fragment)."""
+    h = 1469598103934665603 ^ stage
+    for b in text.encode('utf-8'):
+        h = ((h ^ b) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
 def reason(err):
     """The first error line without numbers and names, to group failures."""
     lines = [l for l in err.splitlines() if 'error' in l.lower()] or err.splitlines() or ['(no output)']
@@ -116,10 +124,13 @@ def main():
                            capture_output=True, text=True)
         return stem, r.returncode, (r.stdout + r.stderr).strip()
 
+    # Named by nv2a_dk's text_hash, so nv2a_dk finds the ones it uses too (depth_as_color).
     helpers = []
-    for i, t in enumerate(helper_shaders(os.path.join(TK, 'nv2a_vk', 'nv2a_vk.c'))):
-        helpers.append('helper%d' % i)
-        with open(os.path.join(glsl, 'helper%d.%s' % (i, 'vert' if 'gl_Position' in t else 'frag')), 'w') as f:
+    for t in helper_shaders(os.path.join(TK, 'nv2a_vk', 'nv2a_vk.c')):
+        vert = 'gl_Position' in t
+        stem = '%016x' % text_hash(t, 0 if vert else 4)
+        helpers.append(stem)
+        with open(os.path.join(glsl, stem + ('.vert' if vert else '.frag')), 'w', newline='') as f:
             f.write(t)
     names = sorted(n for n in os.listdir(glsl) if n.endswith(('.vert', '.frag')))
     with ThreadPoolExecutor(a.jobs) as ex:

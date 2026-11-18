@@ -28,8 +28,7 @@
  *       (a letterboxed linear blit into a 1280x720 swapchain), the port's
  *       overlay menu (2D blend blit) and the FPS digits (scissored clears).
  * Not done (CLAUDE.md Findings, deko3d K6): render scale, cube maps made
- * of rendered faces, the depth buffer sampled as colour, the PVIDEO
- * overlay, FXAA, instancing. The overlay and the FPS digits were not run
+ * of rendered faces, the PVIDEO overlay, FXAA, instancing. The overlay and the FPS digits were not run
  * on a console.
  *
  * <cache> is RECOMP_CACHE_DIR (main.c: sdmc:/switch/clx/ on the Switch).
@@ -716,6 +715,7 @@ typedef struct {
 
 typedef struct {
     uint32_t va, w, h, used;
+    uint32_t gen;                       /* bumped by every draw or clear with it attached */
     DkImg    im;
 } DkDepth;
 
@@ -1396,6 +1396,105 @@ static void rt_scale(uint32_t w, uint32_t h, uint32_t sw, uint32_t sh,
     if (h < lh) scale[1] *= (float)h / (float)lh;
 }
 
+/* nv2a_vk depth_as_color: a Z buffer sampled as a colour texture (Conker's
+ * depth of field reads its Z24S8 buffer as LIN_R8G8B8A8, format 0x41/0x3F).
+ * A fullscreen pass packs the depth into an RGBA8 image as the NV2A's dword
+ * (z << 8) | s (stencil 0), in the byte order of the format sampled. The
+ * texts are nv2a_vk's zc_pipe texts byte for byte, so they hash the same:
+ * their DKSH come from tools/deko3d/k1.py (helpers, or missing/). deko3d
+ * samples any image, so the depth image needs no remake (nv2a_vk's
+ * SAMPLED usage). Returns the image slot, or 0 (no DKSH: the dummy). */
+static DkImg    s_zc;
+static uint32_t s_zc_w, s_zc_h, s_zc_slot, s_zc_gen, s_zc_order;
+static uint32_t ubo_put(const void *p, uint32_t size);
+
+static uint32_t depth_as_color(DkDepth *d, uint32_t fmt)
+{
+    static const char vsrc[] =
+        "#version 450\n"
+        "void main() {\n"
+        "    vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);\n"
+        "    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+        "}\n";
+    static const char fsrc[] =
+        "#version 450\n"
+        "layout(set = 0, binding = 0) uniform sampler2D z;\n"
+        "layout(push_constant) uniform P { uint order; } pc;\n"
+        "layout(location = 0) out vec4 o;\n"
+        "void main() {\n"
+        "    uint v = uint(texelFetch(z, ivec2(gl_FragCoord.xy), 0).r * 16777215.0 + 0.5);\n"
+        "    uvec4 sh = ((uvec4(pc.order) >> uvec4(0u, 2u, 4u, 6u)) & 3u) * 8u;\n"
+        "    o = vec4((uvec4(v << 8) >> sh) & 255u) / 255.0;\n"
+        "}\n";
+    static const DkShader *sh[2];
+    static int tried;
+    uint32_t order = nv2a_depth_texel_order(fmt), ub[4] = { order, 0, 0, 0 };
+    const DkImageView *cv;
+    DkRasterizerState rs;
+    DkColorState cs;
+    DkColorWriteState cw;
+    DkDepthStencilState ds;
+    DkBufExtents u;
+    DkResHandle th;
+
+    memset(&cw, 0, sizeof cw);
+    if (!tried) {
+        tried = 1;
+        sh[0] = shader_for(vsrc, 0);
+        sh[1] = shader_for(fsrc, 4);
+        LOGE("Z buffer 0x%08X sampled as a texture: %s\n", d->va, sh[0] && sh[1]
+             ? "packed into colour" : "no DKSH for the pack shaders (missing/), the dummy is sampled");
+    }
+    if (!sh[0] || !sh[1])
+        return 0;
+    if (s_zc.mem && s_zc_slot == d->im.slot && s_zc_gen == d->gen && s_zc_order == order)
+        return s_zc.slot;
+    if (s_zc.mem && (s_zc_w != d->w || s_zc_h != d->h))
+        img_free(&s_zc);
+    if (!s_zc.mem) {
+        if (!img_make(&s_zc, DkImageType_2D, DkImageFormat_RGBA8_Unorm, DkImageFlags_UsageRender,
+                      d->w, d->h, 1, 1))
+            return 0;
+        s_zc_w = d->w;
+        s_zc_h = d->h;
+    }
+    /* Depth writes before -> this read; earlier reads of the copy -> this write. */
+    bar(s_copy_pending ? DkBarrier_Full : DkBarrier_Fragments, DkInvalidateFlags_Image);
+    if (s_desc_new) {
+        dkCmdBufBarrier(s_cb, DkBarrier_None, DkInvalidateFlags_Descriptors);
+        s_desc_new = 0;
+    }
+    cv = &s_zc.view;
+    dkCmdBufBindRenderTargets(s_cb, &cv, 1, NULL);
+    rt_forget();
+    dc_forget();                        /* every bind below is foreign to the draws' cache */
+    set_viewport(d->w, d->h);
+    set_scissor(0, 0, d->w, d->h);
+    dkCmdBufBindShaders(s_cb, DkStageFlag_GraphicsMask, sh, 2);
+    dkRasterizerStateDefaults(&rs);
+    rs.cullMode = DkFace_None;
+    dkCmdBufBindRasterizerState(s_cb, &rs);
+    dkColorStateDefaults(&cs);
+    dkCmdBufBindColorState(s_cb, &cs);
+    cw.masks = DkColorMask_RGBA;
+    dkCmdBufBindColorWriteState(s_cb, &cw);
+    dkDepthStencilStateDefaults(&ds);
+    ds.depthTestEnable = ds.depthWriteEnable = ds.stencilTestEnable = 0;
+    dkCmdBufBindDepthStencilState(s_cb, &ds);
+    th = dkMakeTextureHandle(d->im.slot, sampler_get(0));
+    dkCmdBufBindTextures(s_cb, DkStage_Fragment, 0, &th, 1);
+    u.addr = F->gpu + ubo_put(ub, sizeof ub);   /* the push constant: std140 UBO 15 (k1.py) */
+    u.size = sizeof ub;
+    dkCmdBufBindUniformBuffers(s_cb, DkStage_Fragment, 15, &u, 1);
+    dkCmdBufDraw(s_cb, DkPrimitive_Triangles, 3, 1, 0, 0);
+    /* The copy -> the draw that samples it. */
+    bar(DkBarrier_Fragments, DkInvalidateFlags_Image);
+    s_zc_slot = d->im.slot;
+    s_zc_gen = d->gen;
+    s_zc_order = order;
+    return s_zc.slot;
+}
+
 /* nv2a_vk bind_stage: texture stage i as an image and a sampler descriptor. */
 static void bind_stage(const uint32_t *regs, int i, float scale[2], uint32_t *img, uint32_t *smp,
                        DkSurf **sampled)
@@ -1406,6 +1505,7 @@ static void bind_stage(const uint32_t *regs, int i, float scale[2], uint32_t *im
     uint32_t control0 = regs[base + 3], format = regs[base + 1], color = (format >> 8) & 0xFF;
     uint32_t va, w, h, pitch = 0, addr, filter, key, levels = 1, minf;
     DkSurf *rt;
+    DkDepth *zd;
 
     if (cube_env < 0) {
         const char *e = getenv("RECOMP_VK_CUBE");
@@ -1459,9 +1559,18 @@ static void bind_stage(const uint32_t *regs, int i, float scale[2], uint32_t *im
         *img = rt->im.slot;
         *sampled = rt;
         rt_scale(w, h, rt->w, rt->h, rt->aa_sx, rt->aa_sy, scale);
-    } else if (depth_at(va)) {
-        /* ponytail: nv2a_vk packs the Z buffer into colour (depth_as_color,
-         * Conker's depth of field); here the stage samples the dummy */
+    } else if ((zd = depth_at(va)) != NULL) {
+        uint32_t slot = depth_as_color(zd, color);
+        int k;
+        if (slot) {
+            *img = slot;
+            for (k = 0; k < DK_MAX_SURF; k++)       /* its surface's logical size */
+                if (s_surf[k].im.mem && s_surf[k].w == zd->w && s_surf[k].h == zd->h) {
+                    rt_scale(w, h, s_surf[k].w, s_surf[k].h, s_surf[k].aa_sx, s_surf[k].aa_sy,
+                             scale);
+                    break;
+                }
+        }
     } else {
         *img = tex_get(va, color, w, h, pitch, 0, levels);
     }
@@ -2082,6 +2191,8 @@ static void dk_draw_raw(const Nv2aRawBatch *b)
     rt_bind(s, d);
     s->dirty = 1;
     s->gen++;
+    if (d)
+        d->gen++;
     for (i = 0; i < 4; i++)
         if (sampled[i] && sampled[i] != s)
             sampled[i]->sampled = 1;
@@ -2220,6 +2331,8 @@ static void dk_clear(const Nv2aSurface *sf, const Nv2aRenderState *rs,
     s_clears++;
     s->dirty = 1;
     s->gen++;
+    if (d && (flags & 3))
+        d->gen++;
 }
 
 static void dk_draw(const Nv2aSurface *s, const Nv2aBatch *b)

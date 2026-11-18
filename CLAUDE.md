@@ -774,7 +774,13 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
       (no error callback) when `Queue::flush` fails, and logged nothing. dk7 adds a strong `diagAbortWithResult` (switch_nx.c:
       `[CRASH] abort, result ...`) and `--wrap=nvGpuChannelKickoff` (nv2a_dk.c: `gpfifo kickoff failed: rc ...`); the cause is open.
     - Cube maps made of rendered faces (`cube_from_surfaces`, car-style reflections) sample a transparent black dummy cube.
-    - A texture stage that reads a depth buffer (`depth_as_color`) samples the 2D dummy: Conker's depth of field is affected.
+    - Since 2026-11-18 (0.175.zc-dk, not run): a texture stage that reads a depth buffer goes through `depth_as_color` as in
+      nv2a_vk: a fullscreen pass packs Z24S8 into an RGBA8 image (`(z << 8) | s`, byte order by `nv2a_depth_texel_order`),
+      cached by depth slot, `DkDepth.gen` (bumped by draws and depth clears) and order. The depth image is sampled directly
+      (deko3d needs no SAMPLED remake). The texts are nv2a_vk's `zc_pipe` texts, so their DKSH are
+      `9c8cc4e85c7187d3.vert.dksh` + `83bd5506687574fc.frag.dksh` (k1.py now names nv2a_vk's helper shaders by text hash; made
+      with `/root/renut-tmnt/uam-build/uam`). Without them the log says "no DKSH for the pack shaders" and the dummy is sampled.
+      Not done: render scale of the blur targets (deko3d has no render scale at all).
     - No instancing: one `dkCmdBufDrawIndexed` per batch. Since 2026-11-17 binds equal to the last ones in the list are skipped (see below).
     - Line loops and quads are rewritten as nv2a_vk does (`prim_indices`): strip + first index, 6 indices per quad. Indices always
       32-bit. (Before 2026-11-17 they went to Maxwell natively; see the Eden crash entry below.)
