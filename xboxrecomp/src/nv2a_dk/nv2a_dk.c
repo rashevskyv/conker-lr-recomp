@@ -2206,7 +2206,9 @@ static void dk_draw_raw(const Nv2aRawBatch *b)
     rt_bind(s, d);
     s->dirty = 1;
     s->gen++;
-    if (d)
+    /* a draw with Z write and stencil test off leaves depth_as_color's
+     * packed copy valid (no repack of the whole screen per such draw) */
+    if (d && (r[0x35C / 4] || r[0x32C / 4]))
         d->gen++;
     for (i = 0; i < 4; i++)
         if (sampled[i] && sampled[i] != s)
