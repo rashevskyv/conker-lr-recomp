@@ -1417,6 +1417,28 @@ void sub_000501F0(void)
  * for projection matrices, gdb access watchpoints and the disassembly. */
 extern void sub_003FB030_gen(void);
 
+/* CLX_ASPECT_LOG=1 (16:9 camera shake hunt): every 600 persist-mode calls,
+ * how many found an aspect the game wrote again since our last widening.
+ * Many per frame mean the game rewrites the 4:3 aspect, and code that reads
+ * the context between that write and this call sees 4:3. Log only. */
+static void aspect_log(uint32_t ctx, float aspect, int rewrote)
+{
+    static int on = -1;
+    static unsigned calls, rewrites;
+    if (on < 0) {
+        const char *e = getenv("CLX_ASPECT_LOG");
+        on = e && *e == '1';
+    }
+    if (!on)
+        return;
+    rewrites += (unsigned)rewrote;
+    if (++calls < 600)
+        return;
+    fprintf(stderr, "[aspect] persist: %u of %u calls found a new game aspect (last ctx 0x%08X, "
+            "aspect read %.4f)\n", rewrites, calls, ctx, aspect);
+    calls = rewrites = 0;
+}
+
 void sub_003FB030(void)
 {
     static int shown = -1, persist = -1;
@@ -1467,6 +1489,9 @@ void sub_003FB030(void)
         if (a != tab[slot].mine) {
             tab[slot].mine = a * (4.0f / 3.0f);
             MEMF(c + 0x108) = tab[slot].mine;
+            aspect_log(c, a, 1);
+        } else {
+            aspect_log(c, a, 0);
         }
         sub_003FB030_gen();
         return;

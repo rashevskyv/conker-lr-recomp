@@ -57,6 +57,11 @@ CLX_SKIP_CUTSCENES=press
 # Picture: Conker renders 4:3 only (no 16:9 mode in the game), shown with side
 # bars. RECOMP_WIDESCREEN=1 stretches it to the full 16:9 screen instead.
 #RECOMP_WIDESCREEN=1
+# 16:9 Hor+ (aspect=16:9 in the menu): 0 = the wider aspect only for the
+# projection call, not kept in the camera (a camera-shake test; may bring back
+# holes at the screen edges). 1 = "[aspect] persist: ..." lines in clx_log.txt.
+#CLX_HORPLUS_PERSIST=0
+#CLX_ASPECT_LOG=1
 # Camera: up/down turn speed on the right stick, x the game's own (2 = about the
 # left/right speed; 1 = original).
 #CLX_CAM_PITCH=2
