@@ -1001,12 +1001,15 @@ static void prof_start(void)
  * Clock managers (sys-clk "sys:clk", Horizon OC "hoc:clk") set clocks
  * themselves -- Horizon OC puts stock rates back every tick when the game has
  * no profile -- and fighting them every second froze consoles (nfsu2-sw
- * issue #25). So: when one is running, the NFSU2_*_MHZ lines and
- * CLX_DOCK_BOOST are ignored (the manager's profile rules;
- * NFSU2_CLOCK_FORCE=1 overrides); a rate already at or above the request is
- * left alone, at boot and later (never lower someone else's overclock); and
- * a module that is put back more than 5 times in 30 s with no
- * dock/focus/sleep change in between is given up to whoever does it. */
+ * issue #25). So: when Horizon OC is running, the NFSU2_*_MHZ lines and
+ * CLX_DOCK_BOOST are ignored (its profile rules; NFSU2_CLOCK_FORCE=1
+ * overrides); a rate already at or above the request is left alone, at boot
+ * and later (never lower someone else's overclock); and a module that is put
+ * back more than 5 times in 30 s with no dock/focus/sleep change in between
+ * is given up to whoever does it. Kefir's sys-clk sets only the modules its
+ * profile names (every tick) and leaves the rest alone: the game sets its
+ * clocks, and a module put back twice in 5 s (applet event or not) is the
+ * profile's, which wins. */
 static struct {
     const char *env, *name;
     PcvModule mod;
@@ -1021,6 +1024,7 @@ static struct {
     { "NFSU2_MEM_MHZ", "memory", PcvModule_EMC, PcvModuleId_EMC,    1600000000u },
 };
 static int s_clk_rst = -1;                 /* 1 clkrst, 0 pcv, -1 not up */
+static int s_clk_sysclk;                   /* sys-clk runs: its profile wins */
 static volatile int s_clk_stop;
 static Thread s_clk_thread;
 static int s_clk_thread_up;
@@ -1206,12 +1210,12 @@ static void clk_keeper(void *arg)
             /* The system's own resets come with an applet event (fast > 0);
              * a reset without one is another program setting clocks. */
             now = armGetSystemTick();
-            if (!fast) {
-                if (!s_clk[i].fights || now - s_clk[i].fight_t0 > 30 * freq) {
+            if (!fast || s_clk_sysclk) {
+                if (!s_clk[i].fights || now - s_clk[i].fight_t0 > (s_clk_sysclk ? 5 : 30) * freq) {
                     s_clk[i].fights = 0;
                     s_clk[i].fight_t0 = now;
                 }
-                if (++s_clk[i].fights > 5) {
+                if (++s_clk[i].fights > (s_clk_sysclk ? 1 : 5)) {
                     printf("[clock] %s keeps going back to %u MHz: another clock tool "
                            "is running, leaving %s to it\n", s_clk[i].name, hz / 1000000u,
                            s_clk[i].name);
@@ -1259,14 +1263,14 @@ static void clk_apply(void)
     }
     if (any) {
         const char *f = getenv("NFSU2_CLOCK_FORCE");
-        const char *tool = clk_service_running("hoc:clk") ? "Horizon OC"
-                         : clk_service_running("sys:clk") ? "sys-clk" : NULL;
-        if (tool && !(f && *f == '1')) {
-            printf("[clock] %s is running: NFSU2_*_MHZ / CLX_DOCK_BOOST ignored, set "
-                   "clocks in its profile (NFSU2_CLOCK_FORCE=1 overrides)\n", tool);
+        if (clk_service_running("hoc:clk") && !(f && *f == '1')) {
+            printf("[clock] Horizon OC is running: NFSU2_*_MHZ / CLX_DOCK_BOOST ignored, set "
+                   "clocks in its profile (NFSU2_CLOCK_FORCE=1 overrides)\n");
             any = 0;
         }
     }
+    if (any && (s_clk_sysclk = clk_service_running("sys:clk")))
+        printf("[clock] sys-clk is running: the game sets its clocks, a sys-clk profile wins over them\n");
     if (any) {
         if (hosversionAtLeast(8, 0, 0) && R_SUCCEEDED(clkrstInitialize()))
             s_clk_rst = 1;
@@ -1314,6 +1318,8 @@ static void clk_apply(void)
                s_clk[i].old_hz / 1000000u, now / 1000000u, s_clk[i].want_hz / 1000000u,
                R_FAILED(rc) ? " -- refused" : "");
     }
+    printf("[clock] the game set CPU %u, GPU %u, memory %u MHz\n", s_clk[0].set_hz / 1000000u,
+           s_clk[1].set_hz / 1000000u, s_clk[2].set_hz / 1000000u);
     atexit(clk_restore);
     clk_start_keeper();
 }
