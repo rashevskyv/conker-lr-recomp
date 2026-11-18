@@ -714,20 +714,28 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
-- **2026-11-18 · 60 fps game logic (branch `deko3d-port`; builds, NOT run).** Facts from Mabec-games/live-and-recompiled d498f0c
-  (GPL-3.0: addresses and behaviour only, our own code). All four act only at interval 1 ([0x6C0268] == 1, the 60 fps option);
-  `CLX_FPS60_FIX=0` turns them off. Log lines start with `[fps60]`.
+- **2026-11-18 · 60 fps game logic (branch `deko3d-port`; builds, NOT run).** Addresses from Mabec-games/live-and-recompiled
+  d498f0c (GPL-3.0: facts only, no code) and cdetv/conker-live-recompiled (MIT: the roof and cutscene findings); the code and
+  comments in `src/recomp_manual.c` are our own. All of it acts only at interval 1 ([0x6C0268] == 1, the 60 fps option);
+  `CLX_FPS60_FIX=0` turns it off. Log lines start with `[fps60]`.
   - Ticks (sub_002A7B60, label 0x2A7CBC, `tools/fps60_patch.py`): the game took ticks = interval + vblanks counted by 0x2A8020, at
-    most 60. Now ticks = the frame time (qword [esp+0x10], microseconds) x 60 Hz, rounded, carry kept within +-0.5, clamped 1..60.
+    most 60. Now ticks = the frame time (qword [esp+0x10], microseconds) x 60, rounded, the error (at most half a tick, kept in
+    millionths of a tick) carried to the next frame, clamped 1..60.
+    **Bug until 0dbc546:** the lifter keeps this function's registers in locals (`#define g_ecx L_ecx`); the bare hook call wrote
+    `_rr->r_ecx` and the function went on with its own ecx, so the fix never applied. The hook line now stores esp/ecx, calls,
+    loads ecx back; `tools/test_fps60_patch.py` compiles a local-register sample and fails on the old form.
   - Death on the barn roof (sub_002D9FD0 wrapper): it eases [edi+0x1D4] toward [edi+0x1D6] once per call; skipped when
     [0x7FA250] (console 30 Hz frames this frame) is 0, so it runs at 30 Hz as on the Xbox.
   - Character script timer (sub_002D5540, label 0x2D5662 -> 0x2D5674): byte +0x214 is decremented once per frame; skipped when
-    [0x7FA250] is 0.
-  - Black cutscenes (sub_00056050 / sub_000501F0 wrappers): mode 0 on a slot whose clock has not moved (last == now) sets the flag;
-    at 60 fps the first step then sees now == start word [0x7655F4] and ended the opening. The flag is cleared once for that slot.
-  - Gen check (0.174.fps60-dk): `fps60_patch: 2 sites`, three `_gen` bodies, LAHF fix present. Not checked: any run, the cutscenes,
-    the barn roof, the script timer in play. Mabec keys hazard/timer per character; ours uses the global frame byte (simpler; a
-    character that ticks on its own clock would differ).
+    [0x7FA250] is 0. Hazard and timer use the global frame byte, not a per-character clock (a character on its own clock differs).
+  - Black cutscenes (one sub_00056050 wrapper): a mode-0 dispatch on a playing slot ([0x76F0E0+s] == 1) with the opening not done
+    ([0x76F0D8+s] == 0) and last == now == the first clock value (word [0x7655F4]) fires nothing but marks the opening done; the
+    wrapper clears the byte right after. Only the clock step 0x501F0 reads it (setters: 0x4E9E0 init, the dispatcher), so when the
+    clock moves it sets last = -1 and the opening fires once. The window is (last, now], so the empty run fired nothing and there is
+    no second start. Until the rewrite the clear waited for the next clock step (sub_000501F0 wrapper, now gone) and did not check
+    the slot state.
+  - Gen check (0.174.fps60-dk): `fps60_patch: 2 sites`, `_gen` bodies, LAHF fix present. Not checked: any run, the cutscenes,
+    the barn roof, the script timer in play.
   - The deko3d NROs before this one were built from the stale `/root/clx/gen` without the LAHF fix (slingshot aim). This build
     regenerates into `/root/clx-async/gen` with `/root/clx/xboxrecomp` (the worktree's lifter lacks the LAHF fix too).
 
