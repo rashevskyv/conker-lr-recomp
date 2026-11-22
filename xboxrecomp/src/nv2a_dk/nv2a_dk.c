@@ -86,6 +86,9 @@ static uint32_t   s_code_used;
 static int        s_state;              /* 0 not tried, 1 ready, -1 failed */
 
 static uint32_t s_draws, s_ready_draws, s_skipped, s_missing_written, s_flips;
+
+/* [ft] meter: ns summed over the flips since the last line (one line per 60 flips). */
+static struct { u64 fence, submit, flush, acquire, present, total; uint32_t imgs, mk, rm; } s_ft;
 static uint32_t s_clears, s_midflush, s_bar_full, s_bar_frag;
 static uint32_t s_prim_runs[11];        /* executed draws per NV2A prim */
 static uint32_t s_kick_max;             /* most gpfifo entries in one kickoff */
@@ -578,6 +581,7 @@ static void garb_free(DkFrame *f)
     uint32_t i;
     for (i = 0; i < f->ngarb; i++) {
         dkMemBlockDestroy(f->garb[i].mem);
+        s_ft.rm++;
         if (f->garb[i].slot)
             s_free_slot[s_nfree++] = f->garb[i].slot;
     }
@@ -695,6 +699,8 @@ static int img_make(DkImg *m, DkImageType type, DkImageFormat fmt, uint32_t flag
      * a heap when the handle count or the allocation time shows up */
     dkMemBlockMakerDefaults(&mm, s_dev, (uint32_t)size);
     mm.flags = DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image;
+    s_ft.imgs++;
+    s_ft.mk++;
     if (!(m->mem = dkMemBlockCreate(&mm))) {
         LOGE("image %ux%u fmt %u: %u KB memory block failed\n", w, h, fmt, (uint32_t)(size >> 10));
         return 0;
@@ -2404,8 +2410,10 @@ static void frame_next(void)
     F = &s_fr[(F - s_fr + 1) % DK_FRAMES];
     s_cb = F->cb;
     if (F->pending) {
+        u64 t = armGetSystemTick();
         if (dkFenceWait(&F->fence, 2000000000ll) != DkResult_Success)
             LOGE("frame fence: GPU 2 s late\n");
+        s_ft.fence += armTicksToNs(armGetSystemTick() - t);
         F->pending = 0;
     }
     frame_reset(F);
@@ -2657,14 +2665,22 @@ static void dk_flip(void)
     DkImg *ov;
     DkImageRect pic = { 0, 0, 0, DK_SC_W, DK_SC_H, 1 };
     int slot;
-    u64 t_in;
+    u64 t_in, t0, t1;
+    static int early = -1;              /* CLX_DK_EARLYFLUSH=0 turns the flush off */
 
     if (!ready())
         return;
+    if (early < 0) {
+        const char *e = getenv("CLX_DK_EARLYFLUSH");
+        early = !(e && e[0] == '0');
+        LOGE("early flush %s\n", early ? "on" : "off");
+    }
     t_in = armGetSystemTick();
     {
         static u64 last;
         u64 ms = last ? armTicksToNs(t_in - last) / 1000000ull : 0;
+        if (last)
+            s_ft.total += armTicksToNs(t_in - last);
         if (ms > 200)
             LOGE("no flip for %llu ms (flip %u)\n", (unsigned long long)ms, s_flips + 1);
         last = t_in;
@@ -2676,9 +2692,17 @@ static void dk_flip(void)
     ov = ovl_img();
 
     /* The frame's work first, so it runs while the image is acquired. */
+    t0 = armGetSystemTick();
     dkQueueSubmitCommands(s_queue, dkCmdBufFinishList(s_cb));
+    t1 = armGetSystemTick();
+    s_ft.submit += armTicksToNs(t1 - t0);
+    if (early)                          /* deko3d kicks the gpfifo only on a flush: start the scene now, as hcu */
+        dkQueueFlush(s_queue);
+    t0 = armGetSystemTick();
+    s_ft.flush += armTicksToNs(t0 - t1);
     dc_forget();                        /* the present is a list of its own */
     slot = dkQueueAcquireImage(s_queue, s_sc);
+    s_ft.acquire += armTicksToNs(armGetSystemTick() - t0);
     {
         const DkImageView *dv = &s_sc_img[slot].view;
         bar(DkBarrier_Full, DkInvalidateFlags_Image);
@@ -2716,7 +2740,9 @@ static void dk_flip(void)
     }
     dkQueueSignalFence(s_queue, &F->fence, false);
     F->pending = 1;
+    t0 = armGetSystemTick();
     dkQueuePresentImage(s_queue, s_sc, slot);
+    s_ft.present += armTicksToNs(armGetSystemTick() - t0);
     if (dkQueueIsInErrorState(s_queue)) {
         static int said;
         if (!said++)
@@ -2737,6 +2763,17 @@ static void dk_flip(void)
              "max %u gpfifo entries per kickoff\n",
              s_flips, s_draws, s_ready_draws, s_skipped, s_clears, s_missing_written,
              s_code_used >> 10, s_midflush, s_bar_full, s_bar_frag, s_kick_max);
+    if (s_flips % 60 == 0) {
+        /* [ft] average ms per flip over the last 60: fence = frame_next's wait for the GPU, submit/flush =
+         * the scene list, acquire, present, total = flip to flip; imgs = img_make calls and mk/rm =
+         * memory block create/destroy per flip (images only). No GPU timestamps. */
+        double k = 1.0 / 60e6;
+        LOGE("[ft] flip %u: total %.2f fence %.2f submit %.2f flush %.2f acquire %.2f present %.2f ms; "
+             "per flip imgs %.1f mk %.1f rm %.1f\n", s_flips, s_ft.total * k, s_ft.fence * k,
+             s_ft.submit * k, s_ft.flush * k, s_ft.acquire * k, s_ft.present * k,
+             s_ft.imgs / 60.0, s_ft.mk / 60.0, s_ft.rm / 60.0);
+        memset(&s_ft, 0, sizeof s_ft);
+    }
     if (s_flips % 60 == 0)
         LOGE("flip %u: %u draws, %u run, %u skipped; prims run: pt %u ln %u loop %u strip %u "
              "tri %u tstrip %u fan %u quad %u qstrip %u poly %u\n", s_flips, s_draws,

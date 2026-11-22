@@ -714,6 +714,10 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-11-22 · deko3d frame meter and early flush (`nv2a_dk.c`; builds, NOT run).** `dk_flip` now calls `dkQueueFlush` right after the scene submit,
+  before the acquire (as hcu does), so the GPU starts the scene at once. `CLX_DK_EARLYFLUSH=0` in `clx_env.txt` turns it off (log line `early flush on|off`).
+  One `[ft]` line per 60 flips in `clx_log*.txt`: average ms per flip of `total` (flip to flip), `fence` (wait for the GPU in frame_next), `submit`, `flush`,
+  `acquire`, `present`; and per flip `imgs` (img_make calls), `mk`/`rm` (image memory blocks created/destroyed). No GPU timestamps.
 - **2026-11-18 · 60 fps game logic (branch `deko3d-port`; builds, NOT run).** Addresses from Mabec-games/live-and-recompiled
   d498f0c (GPL-3.0: facts only, no code) and cdetv/conker-live-recompiled (MIT: the roof and cutscene findings); the code and
   comments in `src/recomp_manual.c` are our own. All of it acts only at interval 1 ([0x6C0268] == 1, the 60 fps option);
