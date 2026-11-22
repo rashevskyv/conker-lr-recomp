@@ -1191,11 +1191,12 @@ void sub_002F99A0(void)
         other = ret == 0x0003CB1Cu ? 0 : ret;
     }
     if (ret != 0x0003CB1Cu && ret != 0x002FBC10u) {
-        /* Invert too: the slingshot's aim has the game's own "Invert Aim"
-         * (pause Options). Flipping it here sent shots the other way
-         * (user report, 0.45 with camera_invert_y=1). Vehicles keep the
-         * title's tuning as well. */
-        free_cam = 0, kk = 1.0f, invert_y = 0;
+        /* Vehicles keep the title's tuning. The slingshot's aim keeps
+         * camera_invert_y: stick and gyro share it (clx_aim_inverted) and
+         * it stacks with the game's own Invert Aim (pause Options). */
+        free_cam = 0, kk = 1.0f;
+        if (ret != 0x002BBB54u)
+            invert_y = 0;
         clx_mouse_set_mode(0);
     } else {
         int pan = ret == 0x002FBC10u;   /* frying pan / first-person aim */
@@ -1206,9 +1207,9 @@ void sub_002F99A0(void)
                 fprintf(stderr, "[cam] player camera (0x0003CB17): pitch x%g, auto-follow %s\n",
                         (double)k, free_cam ? "off" : "on");
         } else {
-            /* The pan's aim camera keeps the title's tuning; only the mouse
-             * stick is fed into it. */
-            free_cam = 0, kk = 1.0f, invert_y = 0;
+            /* The pan's aim camera keeps the title's tuning and
+             * camera_invert_y (34bc6fe); the mouse stick is fed into it. */
+            free_cam = 0, kk = 1.0f;
         }
         /* clx_mouse.c adds the mouse deflection to the pad report itself, so
          * every camera/aim user sees it exactly like the right stick. This
@@ -1235,8 +1236,8 @@ void sub_002F99A0(void)
      * argument. Not while a scripted view (+0x80) sets both angles.
      * Up/down goes by the vertical aim inversion: the aim is inverted (stick
      * up looks down) when the game does not negate Y (its Invert Aim is on,
-     * the default) and camera_invert_y does not turn it back for this user
-     * (it does not reach the aim camera here), or both do the reverse; then
+     * the default) and camera_invert_y does not turn it back, or both do the
+     * reverse (camera_invert_y flips the stick of the aim camera too); then
      * the far edge of the pad up looks down too. */
     if (g_clx.gyro_aim && (ret == 0x002FBC10u || ret == 0x002BBB54u) &&
         cam >= 0x10000u && cam < 0x03FFF000u &&
@@ -1244,7 +1245,7 @@ void sub_002F99A0(void)
         static uint32_t last_cam;
         static float last_add;
         float up = 0.0f;
-        int neg = clx_aim_y_negated(), inverted = neg == (invert_y != 0);
+        int neg = clx_aim_y_negated(), inverted = clx_aim_inverted(neg, invert_y);
         if (cam == last_cam)
             MEMF(cam + 8) -= last_add;
         last_cam = cam;

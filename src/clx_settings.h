@@ -56,6 +56,7 @@ void clx_prompt(const char *text, unsigned ms);
  * dt seconds; 0 = nothing to add, 2 = it logged this frame. inverted = the
  * vertical aim is inverted now (stick up looks down; the gyro goes with it). */
 int clx_gyro_aim(float dt, int inverted, float *right, float *up);
+int clx_aim_inverted(int game_negates, int invert_y);
 
 /* The in-game menu (clx_menu.c): usb_gamepad_hook. */
 void clx_menu_hook(unsigned char *report, unsigned host_buttons);
