@@ -1248,6 +1248,16 @@ static uint32_t tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t h, uin
     }
     if (dump || (nv2a_tex_hook && w <= 128 && h <= 128))
         bc = 0;
+    {
+        /* CLX_DK_NOBC=1: every DXT decoded to BGRA8 (bisect: green only with BC images?) */
+        static int nobc = -1;
+        if (nobc < 0) {
+            const char *e = getenv("CLX_DK_NOBC");
+            nobc = e && *e && *e != '0';
+        }
+        if (nobc)
+            bc = 0;
+    }
     if (bc && color == 0x0C) fmt = DkImageFormat_RGBA_BC1;
     if (bc && color == 0x0E) fmt = DkImageFormat_RGBA_BC2;
     if (bc && color == 0x0F) fmt = DkImageFormat_RGBA_BC3;
@@ -1572,6 +1582,21 @@ static void bind_stage(const uint32_t *regs, int i, float scale[2], uint32_t *im
     s_palette_va = s_batch->pal_va[i];
     rt = cube ? NULL : surf_find(va);
     if (cube) {
+        /* once per distinct cube stage: what the green-wet-surfaces bisect needs in the log */
+        static uint32_t seen[32][4];
+        static uint32_t nseen;
+        uint32_t k, key1 = color | (levels << 8) | ((format & 4) << 12) | (cube_on << 16);
+        for (k = 0; k < nseen && (seen[k][0] != va || seen[k][1] != key1 || seen[k][2] != w); k++) { }
+        if (k == nseen && nseen < 32) {
+            uint32_t fb = cube_face_bytes(color, w, h, (format >> 16) & 0xF), f, nf = 0;
+            for (f = 0; f < 6; f++)
+                nf += surf_find(va + f * fb) != NULL;
+            seen[nseen][0] = va; seen[nseen][1] = key1; seen[nseen][2] = w; nseen++;
+            LOGE("cube stage %d: 0x%08X fmt 0x%02X %ux%u levels %u cube-bit %u, %u of 6 faces are render targets -> %s\n",
+                 i, va, color, w, h, levels, (format >> 2) & 1, nf,
+                 !(cube_on && (format & 4)) ? "dummy (cube off / bit clear)"
+                 : nf ? "dummy (rendered faces not ported)" : "static cube image");
+        }
         if (cube_on && (format & 4)) {
             uint32_t face = cube_face_bytes(color, w, h, (format >> 16) & 0xF), f;
             int any = 0;
