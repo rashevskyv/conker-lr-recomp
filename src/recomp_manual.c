@@ -1108,6 +1108,39 @@ void clx_camera_curve_mouse(int on)
 
 extern void sub_002F99A0_gen(void);
 
+/* 1 = the game negates the right stick's Y on its way into the pad block
+ * (+0x18): its Invert Aim is off and stick up looks up. 0x0004D470 negates
+ * it when its stack byte is set; 0x0004D320 gets that byte from 0x0004D1F0:
+ * single player = "the option byte 0x0084B140 is 0" (the save's INVERT_AIM;
+ * 0x00352410 sets its default, 1 = inverted, stick up looks down;
+ * 0x0084B141 is VIBRATION), with a profile (multiplayer) = the profile's
+ * byte +0x11B5. */
+static int clx_aim_y_negated(void)
+{
+    uint32_t p;
+    if (MEM8(0x007819D5u)) {
+        p = MEM32(0x0084A5F8u);
+        p = p >= 0x10000u && p < 0x03FFF000u ? MEM32(p + 0x564) : 0xFFFFFFFFu;
+        if (!p || (p >= 0x10000u && p < 0x03FFF000u && MEM8(p))) {
+            p = MEM32(0x00862CD0u);
+            return p >= 0x10000u && p < 0x03FFF000u && MEM8(p + 0x11B5);
+        }
+    }
+    return !MEM8(0x0084B140u);
+}
+
+/* gyro_aim: the pad's turn joins the yaw step the routine left at +8 (see
+ * the wrapper below). gyro = clx_gyro_aim's answer; 2 logs what went in. */
+static void clx_gyro_step(uint32_t cam, uint32_t ret, int gyro, float right)
+{
+    if (!gyro)
+        return;
+    if (gyro == 2)
+        fprintf(stderr, "[gyro] camera user 0x%08X: yaw step %.2f (stick) + %.2f (gyro) deg\n",
+                ret - 5, (double)MEMF(cam + 8), (double)right);
+    MEMF(cam + 8) += right;
+}
+
 void sub_002F99A0(void)
 {
     static float k = -1.0f;
@@ -1115,8 +1148,8 @@ void sub_002F99A0(void)
     uint32_t cam = ecx, cfg, inp = eax, ret = MEM32(esp);
     int32_t ry = 0;
     float saved = 0.0f, follow = 0.0f, kk;
-    float mouse_yaw = 0.0f, mouse_pitch = 0.0f;
-    int mouse_on = 0;
+    float mouse_yaw = 0.0f, mouse_pitch = 0.0f, gyro_right = 0.0f;
+    int mouse_on = 0, gyro = 0;
 
     if (k < 0.0f) {
         const char *e = getenv("CLX_CAM_PITCH");
@@ -1189,8 +1222,47 @@ void sub_002F99A0(void)
                 free_cam = 1;                /* no swing-back while the mouse drives it */
         }
     }
+    /* gyro_aim (clx_gyro.c): the pad's rotation in this frame, on top of
+     * the stick. Up/down goes into the pitch at +0x40 before the call (the
+     * routine lowers it by the stick's rate and holds it in the settings'
+     * limits; higher = up). Left/right goes into the frame's yaw step at +8
+     * after the call (degrees, positive = right): both aim users take the
+     * horizontal from that step in their next frame (0x002FBBE4 adds it to
+     * the weapon's turn, 0x002BBA6D subtracts it from its yaw) and never
+     * from the yaw angle at +4, which 0x002BBB27 overwrites. The routine
+     * compares the sign of the last step for the stick's hold ramp, so last
+     * frame's addition comes off first. The frame time is the stack
+     * argument. Not while a scripted view (+0x80) sets both angles.
+     * Up/down goes by the vertical aim inversion: the aim is inverted (stick
+     * up looks down) when the game does not negate Y (its Invert Aim is on,
+     * the default) and camera_invert_y does not turn it back for this user
+     * (it does not reach the aim camera here), or both do the reverse; then
+     * the far edge of the pad up looks down too. */
+    if (g_clx.gyro_aim && (ret == 0x002FBC10u || ret == 0x002BBB54u) &&
+        cam >= 0x10000u && cam < 0x03FFF000u &&
+        cfg >= 0x10000u && cfg < 0x03FFF000u && !MEM32(cam + 0x80)) {
+        static uint32_t last_cam;
+        static float last_add;
+        float up = 0.0f;
+        int neg = clx_aim_y_negated(), inverted = neg == (invert_y != 0);
+        if (cam == last_cam)
+            MEMF(cam + 8) -= last_add;
+        last_cam = cam;
+        last_add = 0.0f;
+        gyro = clx_gyro_aim(MEMF(esp + 4), inverted, &last_add, &up);
+        if (gyro)
+            MEMF(cam + 0x40) += up;
+        else
+            last_add = 0.0f;
+        if (gyro == 2)
+            fprintf(stderr, "[gyro] vertical aim %s (the game negates Y: %d, camera_invert_y here: %d),"
+                    " gyro flips: x %d, y %d\n", inverted ? "inverted" : "not inverted", neg, invert_y != 0,
+                    g_clx.gyro_invert_x != 0, g_clx.gyro_invert_y != 0);
+        gyro_right = last_add;
+    }
     if (cfg < 0x00010000u || cfg >= 0x04000000u || (kk == 1.0f && !free_cam && !invert_y)) {
         sub_002F99A0_gen();
+        clx_gyro_step(cam, ret, gyro, gyro_right);
         return;
     }
     /* CLX_CAM_FREE=1: with the right stick idle the function adds
@@ -1224,6 +1296,7 @@ void sub_002F99A0(void)
         saved = MEMF(cfg);
         MEMF(cfg) = saved * kk;
         sub_002F99A0_gen();
+        clx_gyro_step(cam, ret, gyro, gyro_right);
         MEMF(cfg) = saved;
         if (free_cam) {
             MEMF(cfg + 0x0C) = r0; MEMF(cfg + 0x10) = r1;

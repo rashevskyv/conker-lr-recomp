@@ -49,6 +49,12 @@ static const Item k_items[] = {
     { "FRAME RATE", &g_clx.fps60, 2, { 0, 1 }, { "30", "60" }, RESTART },
     { "CAMERA", &g_clx.cam_free, 2, { 0, 1 }, { "CLASSIC", "FREE" }, 0 },
     { "INVERT CAMERA UP/DOWN", &g_clx.cam_invert, 2, { 0, 1 }, { "OFF", "ON" }, 0 },
+#if defined(__SWITCH__)
+    { "GYRO AIM", &g_clx.gyro_aim, 2, { 0, 1 }, { "OFF", "ON" }, 0 },
+    { "GYRO SENSITIVITY", &g_clx.gyro_sens, 6, { 50, 75, 100, 150, 200, 300 }, { 0 }, 0 },
+    { "GYRO FLIP LEFT/RIGHT", &g_clx.gyro_invert_x, 2, { 0, 1 }, { "OFF", "ON" }, 0 },
+    { "GYRO FLIP UP/DOWN", &g_clx.gyro_invert_y, 2, { 0, 1 }, { "OFF", "ON" }, 0 },
+#endif
     { "SUBTITLE BOX", &g_clx.bubble_wide, 2, { 1, 0 }, { "WIDE", "CLASSIC" }, 0 },
     { "FPS COUNTER", &g_clx.fps_osd, 2, { 0, 1 }, { "OFF", "ON" }, 0 },
     { "BUTTON ICONS", &g_clx.glyphs, 3, { 1, 0, 2 }, { "SWITCH", "XBOX", "PLAYSTATION" }, RESTART },
@@ -220,7 +226,8 @@ static void value_text(const Item *it, char *val, int len)
     switch (it->kind) {
     case VALUE:
         snprintf(val, (size_t)len, "%d%s", *it->val,
-                 it->val == &g_clx.scale_handheld || it->val == &g_clx.scale_docked ? "%" : "");
+                 it->val == &g_clx.scale_handheld || it->val == &g_clx.scale_docked ||
+                 it->val == &g_clx.gyro_sens ? "%" : "");
         for (k = 0; k < it->n; k++)
             if (it->v[k] == *it->val && it->name[k])
                 snprintf(val, (size_t)len, "%s", it->name[k]);

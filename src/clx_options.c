@@ -4,6 +4,11 @@
  *   fps=30 | 60                60 Hz (experimental; from the next start)
  *   camera=classic | free      free: no automatic swing behind Conker
  *   camera_invert_y=0 | 1      flip the right stick's vertical axis (camera_invert=1 too)
+ *   gyro_aim=0 | 1             Switch: the pad's motion sensor turns the aim (slingshot, weapons)
+ *                              on top of the right stick; off by default
+ *   gyro_sens=100              % of the pad's own rotation (25-400)
+ *   gyro_invert_x=1, gyro_invert_y=1   reverse a gyro direction (up/down goes by the aim inversion by itself)
+ *   gyro_roll=0                % of a pure sideways roll added to the gyro's turn (-400..400; not in the menu)
  *   bubble=wide | classic      subtitle box 40 x 6 lines (default) or the game's 20 x 4
  *   bubble_wrap= bubble_lines= bubble_height=   override the box (not in the menu)
  *   fps_counter=0 | 1          FPS digits top-left (RECOMP_FPS_OSD)
@@ -69,9 +74,9 @@ void clx_bind_reset(void)
 
 ClxSettings g_clx = {
 #if defined(__SWITCH__)
-    0, 0, 0, 0, 1, 0, 100, 150, 225, 16, 1, 1    /* Switch button icons */
+    0, 0, 0, 0, 1, 0, 100, 150, 225, 16, 1, 1, 0, 100    /* Switch button icons */
 #else
-    0, 0, 0, 0, 1, 0, 100, 100, 225, 16, 1, 0    /* PC: render scale 100%, Xbox icons */
+    0, 0, 0, 0, 1, 0, 100, 100, 225, 16, 1, 0, 0, 100    /* PC: render scale 100%, Xbox icons */
 #endif
 };
 
@@ -109,6 +114,11 @@ void clx_options_load(void)
             else if (!strcmp(line, "camera")) g_clx.cam_free = !strcmp(v, "free");
             else if (!strcmp(line, "camera_invert_y") || !strcmp(line, "camera_invert"))
                 g_clx.cam_invert = on(v);
+            else if (!strcmp(line, "gyro_aim")) g_clx.gyro_aim = on(v);
+            else if (!strcmp(line, "gyro_sens")) g_clx.gyro_sens = atoi(v);
+            else if (!strcmp(line, "gyro_invert_x")) g_clx.gyro_invert_x = on(v);
+            else if (!strcmp(line, "gyro_invert_y")) g_clx.gyro_invert_y = on(v);
+            else if (!strcmp(line, "gyro_roll")) g_clx.gyro_roll = atoi(v);
             else if (!strcmp(line, "bubble")) g_clx.bubble_wide = strncmp(v, "classic", 7) != 0;
             else if (!strcmp(line, "bubble_wrap")) setenv("CLX_BUBBLE_WRAP", v, 0);
             else if (!strcmp(line, "bubble_lines")) setenv("CLX_BUBBLE_LINES", v, 0);
@@ -138,6 +148,9 @@ void clx_options_load(void)
     if ((e = getenv("CLX_FPS"))) g_clx.fps60 = atoi(e) == 60;
     if ((e = getenv("CLX_CAM_FREE"))) g_clx.cam_free = *e == '1';
     if ((e = getenv("CLX_CAM_INVERT_Y"))) g_clx.cam_invert = *e == '1';
+    if ((e = getenv("CLX_GYRO_AIM"))) g_clx.gyro_aim = *e == '1';
+    if (g_clx.gyro_sens < 25 || g_clx.gyro_sens > 400) g_clx.gyro_sens = 100;
+    if (g_clx.gyro_roll < -400 || g_clx.gyro_roll > 400) g_clx.gyro_roll = 0;
     if ((e = getenv("CLX_BUBBLE"))) g_clx.bubble_wide = strncmp(e, "classic", 7) != 0;
     g_clx.fps_osd = on(getenv("RECOMP_FPS_OSD"));
     if ((e = getenv("RECOMP_AUDIO_VOLUME"))) g_clx.volume = atoi(e);
@@ -158,7 +171,8 @@ void clx_options_load(void)
 
 /* The keys the menu owns; any other line of the file is kept as it was. */
 static const char *const k_keys[] = {
-    "aspect", "fps", "camera", "camera_invert_y", "camera_invert", "bubble", "fps_counter",
+    "aspect", "fps", "camera", "camera_invert_y", "camera_invert", "gyro_aim", "gyro_sens",
+    "gyro_invert_x", "gyro_invert_y", "bubble", "fps_counter",
     "volume", "scale_handheld", "scale_docked", "aniso", "fxaa", "button_glyphs",
 };
 
@@ -195,10 +209,12 @@ int clx_options_save(void)
                 fputs(line, out);
         fclose(in);
     }
-    fprintf(out, "aspect=%s\nfps=%d\ncamera=%s\ncamera_invert_y=%d\nbubble=%s\nfps_counter=%d\n"
+    fprintf(out, "aspect=%s\nfps=%d\ncamera=%s\ncamera_invert_y=%d\ngyro_aim=%d\ngyro_sens=%d\ngyro_invert_x=%d\ngyro_invert_y=%d\nbubble=%s\nfps_counter=%d\n"
             "volume=%d\nscale_handheld=%d\nscale_docked=%d\naniso=%d\nfxaa=%d\nbutton_glyphs=%s\n",
             g_clx.aspect169 ? "16:9" : "4:3", g_clx.fps60 ? 60 : 30,
             g_clx.cam_free ? "free" : "classic", g_clx.cam_invert ? 1 : 0,
+            g_clx.gyro_aim ? 1 : 0, g_clx.gyro_sens,
+            g_clx.gyro_invert_x ? 1 : 0, g_clx.gyro_invert_y ? 1 : 0,
             g_clx.bubble_wide ? "wide" : "classic", g_clx.fps_osd ? 1 : 0, g_clx.volume,
             g_clx.scale_handheld, g_clx.scale_docked, g_clx.aniso, g_clx.fxaa ? 1 : 0,
             g_clx.glyphs == 0 ? "xbox" : g_clx.glyphs == 2 ? "ps" : "switch");

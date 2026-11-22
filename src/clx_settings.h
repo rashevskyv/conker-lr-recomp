@@ -24,6 +24,11 @@ typedef struct {
     volatile int aniso;          /* 1..16 (Vulkan) */
     volatile int fxaa;           /* (Vulkan) */
     volatile int glyphs;         /* button icons: 0 Xbox, 1 Switch, 2 PlayStation */
+    volatile int gyro_aim;       /* 1 = the pad's motion sensor turns the aim camera (clx_gyro.c; Switch) */
+    volatile int gyro_sens;      /* 25..400: % of the pad's own rotation */
+    volatile int gyro_invert_x;  /* 1 = gyro left/right reversed */
+    volatile int gyro_invert_y;  /* 1 = gyro up/down reversed (on top of the vertical aim inversion) */
+    volatile int gyro_roll;      /* -400..400: % of a sideways roll added to the gyro's turn (file only) */
 } ClxSettings;
 
 extern ClxSettings g_clx;
@@ -46,6 +51,11 @@ void clx_buttons_hook(unsigned int va, unsigned int color, unsigned int w, unsig
 /* A one-line prompt at the bottom of the screen for ms milliseconds
  * (clx_menu.c; NULL hides it; nothing while the menu is open). */
 void clx_prompt(const char *text, unsigned ms);
+
+/* Gyro aim (clx_gyro.c): degrees to turn the aim right and up in a frame of
+ * dt seconds; 0 = nothing to add, 2 = it logged this frame. inverted = the
+ * vertical aim is inverted now (stick up looks down; the gyro goes with it). */
+int clx_gyro_aim(float dt, int inverted, float *right, float *up);
 
 /* The in-game menu (clx_menu.c): usb_gamepad_hook. */
 void clx_menu_hook(unsigned char *report, unsigned host_buttons);

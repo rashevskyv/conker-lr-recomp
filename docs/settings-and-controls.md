@@ -17,6 +17,9 @@ closes it. Closing saves `clx_options.txt`.
 | Frame rate | 30, 60 (60 is experimental) | after a restart |
 | Camera | classic, free (no swing back behind Conker) | at once |
 | Invert camera up/down | off, on | at once |
+| Gyro aim (Switch) | off, on: turn the console or the pad to aim (slingshot, frying pan, bat), on top of the right stick | at once |
+| Gyro sensitivity (Switch) | 50 to 300 %: 100 turns the aim as far as the pad turns | at once |
+| Gyro flip left/right, up/down (Switch) | off, on: reverse a gyro direction (`gyro_invert_x`, `gyro_invert_y`) | at once |
 | Subtitle box | wide (40 characters x 6 lines), classic (the game's 20 x 4) | at once |
 | FPS counter | off, on | at once |
 | Button icons | Switch, Xbox, PlayStation (default: Switch on the Switch, Xbox on a PC) | after a restart |

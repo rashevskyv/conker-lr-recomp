@@ -59,6 +59,7 @@ set(GAME_SOURCES
     src/clx_menu.c
     src/clx_buttons.c
     src/clx_mouse.c
+    src/clx_gyro.c
 )
 
 if(WIN32)
