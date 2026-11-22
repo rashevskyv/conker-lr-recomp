@@ -73,3 +73,7 @@ runs/
 *.log
 .mcp.json
 run/
+
+# Made from the user's XBE by tools/make_logo.py (switch/build.sh): never commit.
+src/logo.h
+assets/icon.jpg

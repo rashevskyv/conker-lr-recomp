@@ -132,4 +132,4 @@ Start the Windows build with `clx.bat` (`clx.sh` on Linux). Mouse and borderless
 fullscreen are enabled from `clx_options.txt` with `mouse=1` and
 `fullscreen=borderless`; both are in the shipped PC options file.
 
-Not available yet: key rebinding inside the menu, a window-size setting.
+Not yet: a window-size setting.
