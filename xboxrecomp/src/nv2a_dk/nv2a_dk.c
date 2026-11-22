@@ -98,15 +98,31 @@ static uint32_t s_kick_max;             /* most gpfifo entries in one kickoff */
 Result __real_nvGpuChannelKickoff(NvGpuChannel *c);
 Result __wrap_nvGpuChannelKickoff(NvGpuChannel *c)
 {
-    uint32_t n = c->num_entries;
+    uint32_t n = c->num_entries, tries = 0;
     Result rc = __real_nvGpuChannelKickoff(c);
+    /* Console, save load: rc 0xD5C (nvdrv "insufficient memory"), 302 entries.
+     * A failed kickoff keeps its entries, so ask again for up to 2 s while the
+     * GPU drains. A dead channel fails every time; deko3d then aborts as before. */
+    while (R_FAILED(rc) && tries < 200) {
+        if (!tries) {
+            NvError ne = { 0 };
+            NvNotification nn = { 0 };
+            nvGpuChannelGetErrorInfo(c, &ne);
+            nvGpuChannelGetErrorNotification(c, &nn);
+            LOGE("gpfifo kickoff failed: rc 0x%X (module %u, desc %u), %u entries, flip %u; "
+                 "channel error type %u info %u, notification %u; retrying\n",
+                 rc, R_MODULE(rc), R_DESCRIPTION(rc), n, s_flips + 1, ne.type, ne.info[0], nn.info32);
+            fflush(stderr);
+        }
+        svcSleepThread(10000000);
+        tries++;
+        rc = __real_nvGpuChannelKickoff(c);
+    }
     if (n > s_kick_max)
         s_kick_max = n;
-    if (R_FAILED(rc)) {
-        LOGE("gpfifo kickoff failed: rc 0x%X (module %u, desc %u), %u entries, flip %u\n",
-             rc, R_MODULE(rc), R_DESCRIPTION(rc), n, s_flips + 1);
-        fflush(stderr);
-    }
+    if (tries)
+        LOGE("gpfifo kickoff %s after %u retries (rc 0x%X)\n",
+             R_FAILED(rc) ? "still failing" : "ok", tries, rc);
     return rc;
 }
 

@@ -1502,6 +1502,9 @@ static uint32_t linear_twin(uint32_t fmt)
     case 0x1A: return 0x20;                /* A8L8      -> LIN_A8L8      */
     case 0x28: return 0x17;                /* G8B8      -> LIN_G8B8      */
     case 0x29: return 0x16;                /* R8B8      -> LIN_R8B8      */
+    case 0x3A: return 0x3F;                /* A8B8G8R8  -> LIN_A8B8G8R8  */
+    case 0x3B: return 0x40;                /* B8G8R8A8  -> LIN_B8G8R8A8  */
+    case 0x3C: return 0x41;                /* R8G8B8A8  -> LIN_R8G8B8A8  */
     default:   return fmt;                 /* already linear, or unhandled */
     }
 }
