@@ -28,8 +28,8 @@
  *       stencil, cull and scissor as nv2a_vk sets them, and the present
  *       (a letterboxed linear blit into a 1280x720 swapchain), the port's
  *       overlay menu (2D blend blit) and the FPS digits (scissored clears).
- * Not done (CLAUDE.md Findings, deko3d K6): render scale, cube maps made
- * of rendered faces, the PVIDEO overlay, FXAA, instancing. The overlay and the FPS digits were not run
+ * Not done (CLAUDE.md Findings, deko3d K6): instancing (speed only).
+ * The overlay and the FPS digits were not run
  * on a console.
  *
  * <cache> is RECOMP_CACHE_DIR (main.c: sdmc:/switch/clx/ on the Switch).
@@ -75,7 +75,7 @@
 #define DK_SC_W 1280                    /* ponytail: fixed swapchain, no docked 1080p */
 #define DK_SC_H 720
 #define DK_SC_N 3
-#define DK_MAX_SURF  32                 /* as nv2a_vk */
+#define DK_MAX_SURF  128                /* as nv2a_vk */
 #define DK_MAX_DEPTH 16
 #define DK_GARB 512                     /* images freed per frame before a mid-frame flush */
 
@@ -741,10 +741,12 @@ static void img_free(DkImg *m)
     memset(m, 0, sizeof *m);
 }
 
-/* ── Surfaces and depth buffers (nv2a_vk's, at render scale 1) ───────── */
+/* ── Surfaces and depth buffers (nv2a_vk's) ──────────────────────────── */
 
+/* w x h is the title's size, pw x ph the stored one (render scale). */
 typedef struct {
     uint32_t va, w, h, aa_sx, aa_sy, used, gen;
+    uint32_t pw, ph;
     int      dirty;                     /* rendered since the last barrier */
     int      sampled;                   /* sampled since the last barrier */
     DkImg    im;
@@ -752,6 +754,7 @@ typedef struct {
 
 typedef struct {
     uint32_t va, w, h, used;
+    uint32_t pw, ph;                    /* as its surface's */
     uint32_t gen;                       /* bumped by every draw or clear with it attached */
     DkImg    im;
 } DkDepth;
@@ -773,11 +776,72 @@ static void rt_forget(void)
     s_rt_bound = 0;
 }
 
+/* nv2a_vk's render scale and square pixels (stored_size): the port's options
+ * set nv2a_vk_scale_pct and xbox_wide_ratio; RECOMP_GL_SCALE forces a scale,
+ * RECOMP_VK_SQUARE=0 turns square pixels off. */
+extern volatile int nv2a_vk_scale_pct, nv2a_vk_square;
+extern volatile float xbox_wide_ratio;
+static float s_scale = 1.0f, s_wide = 16.0f / 9.0f;
+static int   s_square;
+
+static int scale_changed(void)
+{
+    static float env_scale = -1.0f;
+    static int square_env;
+    int pct = nv2a_vk_scale_pct, sq;
+    float k, wide = xbox_wide_ratio;
+
+    if (env_scale < 0.0f) {
+        const char *e = getenv("RECOMP_GL_SCALE");
+        env_scale = e && atof(e) > 0.0 ? (float)atof(e) : 0.0f;
+        e = getenv("RECOMP_VK_SQUARE");
+        square_env = !(e && *e == '0');
+    }
+    k = env_scale > 0.0f ? env_scale : pct >= 50 ? (float)pct / 100.0f : 1.0f;
+    k = k < 0.5f ? 0.5f : k > 4.0f ? 4.0f : k;
+    sq = square_env && xbox_video_widescreen() && nv2a_vk_square;
+    if (k == s_scale && sq == s_square && (!sq || wide == s_wide))
+        return 0;
+    s_scale = k;
+    s_square = sq;
+    s_wide = wide;
+    LOGE("rendering at %gx%s\n", (double)k, sq ? ", square pixels" : "");
+    return 1;
+}
+
+static void stored_size(uint32_t w, uint32_t h, uint32_t aa_sx, uint32_t *pw, uint32_t *ph)
+{
+    float kx = s_scale * (s_square ? s_wide * 0.75f / (float)(aa_sx > 1 ? aa_sx : 1) : 1.0f);
+    float ky = s_scale;
+    if ((float)w * kx > 4096.0f) kx = 4096.0f / (float)w;
+    if ((float)h * ky > 4096.0f) ky = 4096.0f / (float)h;
+    *pw = (uint32_t)((float)w * kx + 0.5f);
+    *ph = (uint32_t)((float)h * ky + 0.5f);
+    if (!*pw) *pw = 1;
+    if (!*ph) *ph = 1;
+}
+
+/* A title coordinate in a surface of size l stored at size p. */
+static uint32_t to_stored(uint32_t v, uint32_t p, uint32_t l)
+{
+    return l ? (v * p + l / 2) / l : v;
+}
+
 static void set_scissor(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 {
     DkScissor sc = { x, y, w, h };
     if (!dc_same(DC_SC, &sc, sizeof sc))
         dkCmdBufSetScissors(s_cb, 0, &sc, 1);
+}
+
+static void set_viewport(uint32_t w, uint32_t h);
+
+/* The title's rectangle x0,y0-x1,y1 of surface s as a stored scissor. */
+static void scissor_of(const DkSurf *s, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
+{
+    x0 = to_stored(x0, s->pw, s->w); x1 = to_stored(x1, s->pw, s->w);
+    y0 = to_stored(y0, s->ph, s->h); y1 = to_stored(y1, s->ph, s->h);
+    set_scissor(x0, y0, x1 - x0, y1 - y0);
 }
 
 static void set_viewport(uint32_t w, uint32_t h)
@@ -799,6 +863,7 @@ static DkSurf *surf_get(uint32_t va, uint32_t w, uint32_t h, uint32_t aa_sx, uin
 {
     DkSurf *s = surf_find(va), *victim = NULL;
     const DkImageView *cv;
+    uint32_t pw, ph;
     int i;
 
     /* nv2a_vk: keep the surface while the clip fits, grow it when it does not */
@@ -819,30 +884,33 @@ static DkSurf *surf_get(uint32_t va, uint32_t w, uint32_t h, uint32_t aa_sx, uin
         img_free(&s->im);
     }
     memset(s, 0, sizeof *s);
+    stored_size(w, h, aa_sx, &pw, &ph);
     if (!img_make(&s->im, DkImageType_2D, DkImageFormat_RGBA8_Unorm,
-                  DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine, w, h, 1, 1)) {
+                  DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine, pw, ph, 1, 1)) {
         LOGE("surface 0x%08X %ux%u: image creation failed\n", va, w, h);
         return NULL;
     }
     s->va = va; s->w = w; s->h = h; s->used = s_frame;
+    s->pw = pw; s->ph = ph;
     s->aa_sx = aa_sx; s->aa_sy = aa_sy;
     /* nv2a_vk clears a new surface to opaque black */
     cv = &s->im.view;
     dkCmdBufBindRenderTargets(s_cb, &cv, 1, NULL);
-    set_scissor(0, 0, w, h);
+    set_scissor(0, 0, pw, ph);
     dkCmdBufClearColorFloat(s_cb, 0, DkColorMask_RGBA, 0.0f, 0.0f, 0.0f, 1.0f);
     s->dirty = 1;
     s_rt_bound = 0;
     return s;
 }
 
-static DkDepth *depth_get(uint32_t va, uint32_t w, uint32_t h)
+static DkDepth *depth_get(uint32_t va, uint32_t w, uint32_t h, uint32_t pw, uint32_t ph)
 {
     DkDepth *d, *victim = NULL;
     int i;
 
     for (i = 0; i < DK_MAX_DEPTH; i++) {
-        if (s_depth[i].im.mem && s_depth[i].va == va && s_depth[i].w == w && s_depth[i].h == h) {
+        if (s_depth[i].im.mem && s_depth[i].va == va && s_depth[i].w == w && s_depth[i].h == h
+            && s_depth[i].pw == pw && s_depth[i].ph == ph) {
             s_depth[i].used = s_frame;
             return &s_depth[i];
         }
@@ -855,14 +923,15 @@ static DkDepth *depth_get(uint32_t va, uint32_t w, uint32_t h)
         img_free(&d->im);
     }
     memset(d, 0, sizeof *d);
-    if (!img_make(&d->im, DkImageType_2D, DkImageFormat_Z24S8, DkImageFlags_UsageRender, w, h, 1, 1)) {
+    if (!img_make(&d->im, DkImageType_2D, DkImageFormat_Z24S8, DkImageFlags_UsageRender, pw, ph, 1, 1)) {
         LOGE("depth 0x%08X %ux%u: image creation failed\n", va, w, h);
         return NULL;
     }
     d->va = va; d->w = w; d->h = h; d->used = s_frame;
+    d->pw = pw; d->ph = ph;
     /* nv2a_vk: the first pass clears a new depth buffer to 1.0, stencil 0 */
     dkCmdBufBindRenderTargets(s_cb, NULL, 0, &d->im.view);
-    set_scissor(0, 0, w, h);
+    set_scissor(0, 0, pw, ph);
     dkCmdBufClearDepthStencil(s_cb, true, 1.0f, 0xFF, 0);
     s_rt_bound = 0;
     return d;
@@ -882,7 +951,7 @@ static DkSurf *target(const Nv2aSurface *sf, uint32_t zeta_va, DkDepth **dout)
         return NULL;
     s = surf_get(sf->color_va, w, h, sf->aa_sx ? sf->aa_sx : 1, sf->aa_sy ? sf->aa_sy : 1);
     if (s && zeta_va)
-        *dout = depth_get(zeta_va, s->w, s->h);
+        *dout = depth_get(zeta_va, s->w, s->h, s->pw, s->ph);
     if (s)
         s_last = s;
     return s;
@@ -913,7 +982,7 @@ static void rt_bind(DkSurf *s, DkDepth *d)
     if (s_rt_bound && s_rt == s && s_rt_d == d)
         return;
     dkCmdBufBindRenderTargets(s_cb, &cv, 1, d ? &d->im.view : NULL);
-    set_viewport(s->w, s->h);
+    set_viewport(s->pw, s->ph);
     s_rt = s;
     s_rt_d = d;
     s_rt_bound = 1;
@@ -1356,14 +1425,14 @@ static uint32_t s_snap_w, s_snap_h, s_snap_va, s_snap_gen, s_snap_list;
 
 static uint32_t self_snapshot(DkSurf *sf)
 {
-    DkImageRect rc = { 0, 0, 0, sf->w, sf->h, 1 };
-    if (sf->w != s_snap_w || sf->h != s_snap_h) {
+    DkImageRect rc = { 0, 0, 0, sf->pw, sf->ph, 1 };
+    if (sf->pw != s_snap_w || sf->ph != s_snap_h) {
         img_free(&s_snap);
         s_snap_w = s_snap_h = 0;
-        if (!img_make(&s_snap, DkImageType_2D, DkImageFormat_RGBA8_Unorm, 0, sf->w, sf->h, 1, 1))
+        if (!img_make(&s_snap, DkImageType_2D, DkImageFormat_RGBA8_Unorm, 0, sf->pw, sf->ph, 1, 1))
             return sf->im.slot;
-        s_snap_w = sf->w;
-        s_snap_h = sf->h;
+        s_snap_w = sf->pw;
+        s_snap_h = sf->ph;
         s_snap_va = 0;
     }
     if (s_snap_va == sf->va && s_snap_gen == sf->gen && s_snap_list == s_list_gen)
@@ -1521,14 +1590,14 @@ static uint32_t depth_as_color(DkDepth *d, uint32_t fmt)
         return 0;
     if (s_zc.mem && s_zc_slot == d->im.slot && s_zc_gen == d->gen && s_zc_order == order)
         return s_zc.slot;
-    if (s_zc.mem && (s_zc_w != d->w || s_zc_h != d->h))
+    if (s_zc.mem && (s_zc_w != d->pw || s_zc_h != d->ph))
         img_free(&s_zc);
     if (!s_zc.mem) {
         if (!img_make(&s_zc, DkImageType_2D, DkImageFormat_RGBA8_Unorm, DkImageFlags_UsageRender,
-                      d->w, d->h, 1, 1))
+                      d->pw, d->ph, 1, 1))
             return 0;
-        s_zc_w = d->w;
-        s_zc_h = d->h;
+        s_zc_w = d->pw;
+        s_zc_h = d->ph;
     }
     /* Depth writes before -> this read; earlier reads of the copy -> this write. */
     bar(s_copy_pending ? DkBarrier_Full : DkBarrier_Fragments, DkInvalidateFlags_Image);
@@ -1540,8 +1609,8 @@ static uint32_t depth_as_color(DkDepth *d, uint32_t fmt)
     dkCmdBufBindRenderTargets(s_cb, &cv, 1, NULL);
     rt_forget();
     dc_forget();                        /* every bind below is foreign to the draws' cache */
-    set_viewport(d->w, d->h);
-    set_scissor(0, 0, d->w, d->h);
+    set_viewport(d->pw, d->ph);
+    set_scissor(0, 0, d->pw, d->ph);
     pass_state(sh);
     th = dkMakeTextureHandle(d->im.slot, sampler_get(0));
     dkCmdBufBindTextures(s_cb, DkStage_Fragment, 0, &th, 1);
@@ -1555,6 +1624,99 @@ static uint32_t depth_as_color(DkDepth *d, uint32_t fmt)
     s_zc_gen = d->gen;
     s_zc_order = order;
     return s_zc.slot;
+}
+
+/* nv2a_vk cube_from_surfaces: a cube map whose faces the title renders (six
+ * targets, one per face). The faces exist only as surface images, so the cube
+ * is assembled from them on the GPU, again whenever a face was drawn into. */
+typedef struct {
+    uint32_t va, w, h, face, size, used;
+    DkImg    im;
+    DkSurf  *src[6];
+    uint32_t gen[6];
+} DkCube;
+#define DK_MAX_CUBE 4
+static DkCube s_cube[DK_MAX_CUBE];
+
+static DkImageView cube_face_view(const DkImg *m, uint32_t f)
+{
+    DkImageView v = m->view;                    /* one face as a plain 2D view */
+    v.type = DkImageType_2D;
+    v.layerOffset = (uint16_t)f;
+    v.layerCount = 1;
+    v.mipLevelOffset = 0;
+    v.mipLevelCount = 1;
+    return v;
+}
+
+static uint32_t cube_from_surfaces(uint32_t va, uint32_t w, uint32_t h, uint32_t face)
+{
+    DkCube *c = NULL;
+    DkSurf *faces[6];
+    uint32_t f, size = 0, levels;
+    int i, copied = 0;
+
+    for (f = 0; f < 6; f++) {
+        faces[f] = surf_find(va + f * face);
+        if (faces[f] && to_stored(w, faces[f]->pw, faces[f]->w) > size)
+            size = to_stored(w, faces[f]->pw, faces[f]->w);
+    }
+    if (!size)
+        return s_dummy_cube.slot;
+    levels = full_levels(size, size);
+    for (i = 0; i < DK_MAX_CUBE; i++)
+        if (s_cube[i].im.mem && s_cube[i].va == va && s_cube[i].w == w && s_cube[i].h == h
+            && s_cube[i].face == face && s_cube[i].size == size) {
+            c = &s_cube[i];
+            break;
+        }
+    if (!c) {
+        for (i = 0; i < DK_MAX_CUBE; i++)
+            if (!c || !s_cube[i].im.mem || (c->im.mem && s_cube[i].used < c->used))
+                c = &s_cube[i];
+        if (c->im.mem)
+            img_free(&c->im);
+        memset(c, 0, sizeof *c);
+        if (!img_make(&c->im, DkImageType_Cubemap, DkImageFormat_RGBA8_Unorm,
+                      DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine, size, size, 6, levels)) {
+            memset(c, 0, sizeof *c);
+            return s_dummy_cube.slot;
+        }
+        for (f = 0; f < 6; f++) {               /* faces never rendered stay empty */
+            DkImageView v = cube_face_view(&c->im, f);
+            const DkImageView *pv = &v;
+            dkCmdBufBindRenderTargets(s_cb, &pv, 1, NULL);
+            set_scissor(0, 0, size, size);
+            dkCmdBufClearColorFloat(s_cb, 0, DkColorMask_RGBA, 0.0f, 0.0f, 0.0f, 0.0f);
+        }
+        rt_forget();
+        c->va = va; c->w = w; c->h = h; c->face = face; c->size = size;
+        LOGE("cube 0x%08X %ux%u made from rendered faces (stored %u)\n", va, w, h, size);
+    }
+    c->used = s_frame;
+    for (f = 0; f < 6; f++) {
+        DkSurf *sf = faces[f];
+        if (!sf || (c->src[f] == sf && c->gen[f] == sf->gen))
+            continue;
+        if (!copied) {
+            bar(DkBarrier_Full, DkInvalidateFlags_Image);
+            copied = 1;
+        }
+        {
+            DkImageView v = cube_face_view(&c->im, f);
+            DkImageRect sr = { 0, 0, 0, to_stored(w, sf->pw, sf->w), to_stored(h, sf->ph, sf->h), 1 };
+            DkImageRect dr = { 0, 0, 0, size, size, 1 };
+            dkCmdBufBlitImage(s_cb, &sf->im.view, &sr, &v, &dr, DkBlitFlag_FilterLinear, 0);
+        }
+        c->src[f] = sf;
+        c->gen[f] = sf->gen;
+    }
+    if (copied) {
+        if (levels > 1)
+            gen_mips(&c->im, size, size, levels, 6);
+        bar(DkBarrier_Full, DkInvalidateFlags_Image);
+    }
+    return c->im.slot;
 }
 
 /* nv2a_vk bind_stage: texture stage i as an image and a sampler descriptor. */
@@ -1616,7 +1778,7 @@ static void bind_stage(const uint32_t *regs, int i, float scale[2], uint32_t *im
             LOGE("cube stage %d: 0x%08X fmt 0x%02X %ux%u levels %u cube-bit %u, %u of 6 faces are render targets -> %s\n",
                  i, va, color, w, h, levels, (format >> 2) & 1, nf,
                  !(cube_on && (format & 4)) ? "dummy (cube off / bit clear)"
-                 : nf ? "dummy (rendered faces not ported)" : "static cube image");
+                 : nf ? "cube of rendered faces" : "static cube image");
         }
         if (cube_on && (format & 4)) {
             uint32_t face = cube_face_bytes(color, w, h, (format >> 16) & 0xF), f;
@@ -1624,8 +1786,7 @@ static void bind_stage(const uint32_t *regs, int i, float scale[2], uint32_t *im
             for (f = 0; f < 6; f++)
                 any |= surf_find(va + f * face) != NULL;
             if (any) {
-                /* ponytail: nv2a_vk assembles the cube from the rendered
-                 * faces (cube_from_surfaces); here it stays the dummy */
+                *img = cube_from_surfaces(va, w, h, face);
                 levels = 2;
                 dyn_cube = 1;
             } else {
@@ -1818,9 +1979,9 @@ static void surface_scissor(const uint32_t *r, const DkSurf *s)
     if (x1 > s->w) x1 = s->w;
     if (y1 > s->h) y1 = s->h;
     if (x1 > x0 && y1 > y0)
-        set_scissor(x0, y0, x1 - x0, y1 - y0);
+        scissor_of(s, x0, y0, x1, y1);
     else
-        set_scissor(0, 0, s->w, s->h);
+        scissor_of(s, 0, 0, s->w, s->h);
 }
 
 /* ── Vertices (nv2a_vk upload_vertices) ──────────────────────────────── */
@@ -2287,7 +2448,7 @@ static void dk_draw_raw(const Nv2aRawBatch *b)
     vb.surf[0] = 2.0f / (float)s->w;
     vb.surf[1] = 2.0f / (float)s->h;
     vb.surf[2] = 1.0f / (float)zmax_of(r);
-    vb.surf[3] = 0.0f;                  /* nv2a_vk: 0.5 - 0.5 * w / pw, 0 at render scale 1 */
+    vb.surf[3] = 0.5f - 0.5f * (float)s->w / (float)s->pw;      /* nv2a_vk, see nv2a_snap */
     vb.snap_y = 0.0f;
     memcpy(vb.m, b->composite, sizeof vb.m);
     memcpy(vb.vpoff, b->vp_offset, sizeof vb.vpoff);
@@ -2395,7 +2556,7 @@ static void dk_clear(const Nv2aSurface *sf, const Nv2aRenderState *rs,
         }
     }
     rt_bind(s, d);
-    set_scissor(x0, y0, x1 - x0, y1 - y0);     /* deko3d clears honour the scissor */
+    scissor_of(s, x0, y0, x1, y1);              /* deko3d clears honour the scissor */
     if (flags & 0xF0) {
         /* CLEAR_SURFACE R 0x10, G 0x20, B 0x40, A 0x80 = DkColorMask_R..A << 4 */
         byte_f4(argb, c);
@@ -2660,7 +2821,7 @@ static int present_fxaa(const DkSurf *s, int dx, int dy, int dw, int dh)
     set_scissor((uint32_t)dx, (uint32_t)dy, (uint32_t)dw, (uint32_t)dh);
     dkCmdBufBindTextures(s_cb, DkStage_Fragment, 0, th, 2);
     pc[0] = (float)dx; pc[1] = (float)dy; pc[2] = (float)dw; pc[3] = (float)dh;
-    pc[4] = 1.0f / (float)s->w; pc[5] = 1.0f / (float)s->h;
+    pc[4] = 1.0f / (float)s->pw; pc[5] = 1.0f / (float)s->ph;
     pc[6] = 0.0f;                       /* overlay: the blit after this */
     pc[7] = 1.0f;                       /* FXAA */
     u.addr = F->gpu + ubo_put(pc, sizeof pc);   /* the push constant: std140 UBO 15 (k1.py) */
@@ -2673,6 +2834,32 @@ static int present_fxaa(const DkSurf *s, int dx, int dy, int dw, int dh)
 /* nv2a_vk vk_flip: the presented surface (g_nv2a_present_va, else the last
  * drawn), letterboxed at its logical aspect, linear blit, black around; the
  * overlay alpha-blended over the picture, the FPS digits on top. */
+static int s_overlay_flip;
+static u64 s_guest_flip_tick;
+
+/* A new scale or aspect: drop the surfaces, the next draws make them again.
+ * ponytail: their pixels are lost for a frame (nv2a_vk copies them over);
+ * this runs only on a menu change or docking. */
+static void rescale_surfaces(void)
+{
+    int i;
+    for (i = 0; i < DK_MAX_SURF; i++)
+        if (s_surf[i].im.mem) {
+            img_free(&s_surf[i].im);
+            memset(&s_surf[i], 0, sizeof s_surf[i]);
+        }
+    for (i = 0; i < DK_MAX_DEPTH; i++)
+        if (s_depth[i].im.mem) {
+            img_free(&s_depth[i].im);
+            memset(&s_depth[i], 0, sizeof s_depth[i]);
+        }
+    for (i = 0; i < DK_MAX_CUBE; i++)
+        memset(s_cube[i].src, 0, sizeof s_cube[i].src);
+    s_rt = s_last = NULL;
+    s_rt_d = NULL;
+    s_rt_bound = 0;
+}
+
 static void dk_flip(void)
 {
     extern uint32_t g_nv2a_present_va;
@@ -2700,7 +2887,9 @@ static void dk_flip(void)
             LOGE("no flip for %llu ms (flip %u)\n", (unsigned long long)ms, s_flips + 1);
         last = t_in;
     }
-    p = g_nv2a_present_va ? surf_find(g_nv2a_present_va) : NULL;
+    if (!s_overlay_flip)
+        s_guest_flip_tick = t_in;
+    p = g_nv2a_present_va && !s_overlay_flip ? surf_find(g_nv2a_present_va) : NULL;
     if (p)
         s = p;
     s_frame++;
@@ -2729,12 +2918,12 @@ static void dk_flip(void)
             float ww = (float)DK_SC_W, wh = (float)DK_SC_H, scale;
             int dw, dh, dx, dy;
             if (xbox_video_widescreen() && lw < lh * 1.5f)
-                lw = lh * 16.0f / 9.0f;
+                lw = lh * xbox_wide_ratio;
             scale = ww / lw < wh / lh ? ww / lw : wh / lh;
             dw = (int)(lw * scale); dh = (int)(lh * scale);
             dx = ((int)ww - dw) / 2; dy = ((int)wh - dh) / 2;
             if (dw > 0 && dh > 0) {
-                DkImageRect sr = { 0, 0, 0, s->w, s->h, 1 };
+                DkImageRect sr = { 0, 0, 0, s->pw, s->ph, 1 };
                 DkImageRect dr = { (uint32_t)dx, (uint32_t)dy, 0, (uint32_t)dw, (uint32_t)dh, 1 };
                 dkCmdBufBarrier(s_cb, DkBarrier_Full, 0);
                 if (!present_fxaa(s, dx, dy, dw, dh))
@@ -2764,6 +2953,8 @@ static void dk_flip(void)
             LOGE("queue in error state after flip %u\n", s_frame);
     }
     frame_next();
+    if (scale_changed())
+        rescale_surfaces();
     {
         u64 ms = armTicksToNs(armGetSystemTick() - t_in) / 1000000ull;
         if (ms > 100)
@@ -2797,6 +2988,86 @@ static void dk_flip(void)
              s_prim_runs[8], s_prim_runs[9], s_prim_runs[10]);
 }
 
+/* nv2a_vk_overlay_tick: movies shown through the NV2A's video overlay
+ * (PVIDEO, a YUY2 surface) while the title flips nothing. */
+#define DK_OVL_SURF_VA 0xFE0F0000u
+
+static void dk_overlay_tick(void)
+{
+    static u64 last;
+    static uint32_t last_src, last_vb;
+    const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
+    const volatile uint32_t *pv = (const volatile uint32_t *)(mem + 0xFD008000u);
+    uint32_t src, pitch, ox, oy, ow, oh, dsdx, dtdy, s0, x, y, vb, n, off, *px;
+    u64 now;
+    DkSurf *sf;
+
+    if (!s_sc || !(pv[0x700 / 4] & 1u))
+        return;
+    now = armGetSystemTick();
+    if (armTicksToNs(now - s_guest_flip_tick) < 100000000ull || armTicksToNs(now - last) < 16000000ull)
+        return;
+    src = (pv[0x900 / 4] + pv[0x920 / 4]) & 0x07FFFFFFu;
+    vb = pv[0x928 / 4] ^ pv[0x950 / 4];
+    if (src == last_src && vb == last_vb)       /* the frame already on screen */
+        return;
+    last_src = src;
+    last_vb = vb;
+    last = now;
+    pitch = pv[0x958 / 4] & 0x1FFFu;
+    ox = pv[0x948 / 4] & 0xFFFFu; oy = pv[0x948 / 4] >> 16;
+    ow = pv[0x950 / 4] & 0xFFFFu; oh = pv[0x950 / 4] >> 16;
+    dsdx = pv[0x938 / 4]; dtdy = pv[0x940 / 4];
+    s0 = (pv[0x930 / 4] & 0xFFFFu) >> 4;
+    if (!pitch || !ow || !oh || ow > 4096 || oh > 4096)
+        return;
+    room(0);
+    sf = surf_get(DK_OVL_SURF_VA, 640, 480, 1, 1);
+    if (!sf)
+        return;
+    n = sf->pw * sf->ph * 4;
+    if (n > DK_DATA_BYTES - (64u << 10))
+        return;
+    room(n);
+    off = ring_alloc(n, 256);
+    px = (uint32_t *)(F->cpu + off);
+    for (y = 0; y < sf->ph; y++) {
+        uint32_t sy = (uint32_t)((uint64_t)y * 480 / sf->ph);
+        uint32_t *row = px + (size_t)y * sf->pw;
+        const uint8_t *line = NULL;
+        if (sy >= oy && sy < oy + oh) {
+            uint32_t ty = (uint32_t)(((uint64_t)(sy - oy) * dtdy) >> 20);
+            line = mem + 0x80000000u + src + (size_t)ty * pitch;
+        }
+        for (x = 0; x < sf->pw; x++) {
+            uint32_t sx = (uint32_t)((uint64_t)x * 640 / sf->pw), tx;
+            const uint8_t *q;
+            int Y, U, V, r, g, b;
+            if (!line || sx < ox || sx >= ox + ow) { row[x] = 0xFF000000u; continue; }
+            tx = s0 + (uint32_t)(((uint64_t)(sx - ox) * dsdx) >> 20);
+            if (tx * 2 + 4 > pitch) tx = pitch / 2 - 2;
+            q = line + (tx & ~1u) * 2;                  /* Y0 U Y1 V */
+            Y = (tx & 1) ? q[2] : q[0];
+            U = q[1] - 128; V = q[3] - 128;
+            Y = (Y - 16) * 298;
+            r = (Y + 409 * V + 128) >> 8;
+            g = (Y - 100 * U - 208 * V + 128) >> 8;
+            b = (Y + 516 * U + 128) >> 8;
+            r = r < 0 ? 0 : r > 255 ? 255 : r;
+            g = g < 0 ? 0 : g > 255 ? 255 : g;
+            b = b < 0 ? 0 : b > 255 ? 255 : b;
+            row[x] = 0xFF000000u | (uint32_t)b << 16 | (uint32_t)g << 8 | (uint32_t)r;  /* RGBA8 */
+        }
+    }
+    tex_copy(&sf->im, sf->pw, sf->ph, off, 0, 0);
+    sf->dirty = 1;
+    s_last = sf;
+    s_drew_any = 1;
+    s_overlay_flip = 1;
+    dk_flip();
+    s_overlay_flip = 0;
+}
+
 static const Nv2aBackend s_backend = {
     dk_clear,
     dk_draw,
@@ -2812,5 +3083,10 @@ void nv2a_dk_install(void)
     nv2a_shader_depth_clamp = 1;
     dksh_read_all();                    /* RECOMP_CACHE_DIR: main.c sets it before this */
     nv2a_backend_register(&s_backend);
+    scale_changed();                    /* the boot mode's scale, from the first frame */
+    {
+        extern void (*g_nv2a_overlay_tick)(void);
+        g_nv2a_overlay_tick = dk_overlay_tick;
+    }
     fprintf(stderr, "[BOOT] NV2A deko3d renderer registered (draws with DKSH; the rest skipped)\n");
 }
