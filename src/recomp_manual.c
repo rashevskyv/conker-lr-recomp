@@ -1896,3 +1896,40 @@ void sub_000BEB00(void)
     }
     sub_000BEB00_gen();
 }
+
+/* ── Pause shortened long sounds (the game's own bug) ──
+ * A looped emitter (0x30730, countdown at [[this+0x48]+4]) and a timed one
+ * (0x30BC0, countdown at this+0x48) subtract the frame's ticks [0x7FA208] in
+ * the pause menu too, so a long sound ended early after a few pauses. While
+ * paused ([0x7FA275]) the ticks are added back before the update takes them.
+ * CLX_FIX_PAUSE_SOUND=0 turns it off.
+ * After giacomozama (284a554) and Conker: Live & Recompiled. */
+static int clx_pause_fix(void)
+{
+    static int on = -1, said;
+    if (!MEM8(0x007FA275u) || !clx_fix_on(&on, "CLX_FIX_PAUSE_SOUND"))
+        return 0;
+    clx_fix_said(&said, "sound countdowns held while paused");
+    return 1;
+}
+
+extern void sub_00030730_gen(void);
+
+void sub_00030730(void)
+{
+    if (clx_pause_fix()) {
+        uint32_t d = MEM32(ecx + 0x48);
+        if (d >= 0x00010000u && d < 0x04000000u && (int32_t)MEM32(d + 4) >= 1)
+            MEM32(d + 4) += MEM32(0x007FA208u);
+    }
+    sub_00030730_gen();
+}
+
+extern void sub_00030BC0_gen(void);
+
+void sub_00030BC0(void)
+{
+    if (clx_pause_fix() && (int32_t)MEM32(ecx + 0x48) >= 1)
+        MEM32(ecx + 0x48) += MEM32(0x007FA208u);
+    sub_00030BC0_gen();
+}
