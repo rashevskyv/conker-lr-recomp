@@ -1833,3 +1833,77 @@ void clx_fps60_weapon_speed(float *distance_x2)
     *distance_x2 *= 2.0f;
     clx_fix_said(&said, "weapon walk speed counted per console frame");
 }
+
+/* ── It's War exit softlock (any frame rate; the game's own bug) ──
+ * Leaving the beach (level 4, task 140 "BeachEscape") first moves the respawn
+ * point to the harbour (level 19) and sets the task's progress bit; the
+ * departure cutscene starts on the next update. If Conker dies in between, the
+ * save has the harbour without the departure and the story cannot go on. So:
+ * a dying Conker does not trigger the exit, and once the exit is committed he
+ * takes no damage until the level changes. CLX_FIX_WAR_EXIT=0 turns it off.
+ * Found by giacomozama's port (d4b26c6, PR 16). */
+static int clx_war_fix(void)
+{
+    static int on = -1;
+    return clx_fix_on(&on, "CLX_FIX_WAR_EXIT") && MEM32(0x007FA1F8u) == 4 /* level */
+        && !MEM8(0x007819D5u);                  /* not multiplayer */
+}
+
+static int clx_war_leaving(uint32_t actor)
+{
+    static int said;
+    uint32_t progress;
+
+    if (!clx_war_fix() || !actor || actor != MEM32(0x0084A5F8u) /* player */
+            || MEM32(0x007FA1F4u) != 19 /* next level */)
+        return 0;
+    progress = MEM32(0x0084B290u);
+    if (!progress || !(MEM8(progress + 140 / 8) & (1u << (140 % 8))))
+        return 0;
+    clx_fix_said(&said, "It's War exit: no damage during the departure");
+    return 1;
+}
+
+/* 0x364130: a script query; 0x1B = "does the player touch trigger N". */
+extern void sub_00364130_gen(void);
+
+void sub_00364130(void)
+{
+    static int said;
+
+    if (clx_war_fix() && MEM32(0x008018FCu) == 140 /* current task */
+            && MEM32(esp + 4) == 0 && MEM32(esp + 8) == 0x1B) {
+        uint32_t args = MEM32(esp + 12), player = MEM32(0x0084A5F8u);
+        if (args && MEM32(args + 8) == 0x4027 /* the departure trigger */
+                && (!player || !MEM16(player + 0x3AE) /* health */
+                    || (MEM32(player + 0x200) & 0x200) /* dying */)) {
+            clx_fix_said(&said, "It's War exit: not taken by a dying Conker");
+            eax = 0;
+            esp += 4;
+            return;
+        }
+    }
+    sub_00364130_gen();
+}
+
+/* The two damage routines, the actor in eax. */
+extern void sub_002EDDD0_gen(void);
+extern void sub_002DE9A0_gen(void);
+
+void sub_002EDDD0(void)
+{
+    if (clx_war_leaving(eax)) {
+        esp += 4;
+        return;
+    }
+    sub_002EDDD0_gen();
+}
+
+void sub_002DE9A0(void)
+{
+    if (clx_war_leaving(eax)) {
+        esp += 4;
+        return;
+    }
+    sub_002DE9A0_gen();
+}
