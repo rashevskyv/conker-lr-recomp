@@ -1711,3 +1711,35 @@ void sub_000501F0(void)
         clx_fix_said(&said, "cutscene still on its start frame: opening events kept");
     }
 }
+
+/* 0x2D9FD0 (once a frame per character) eases the ground hazard [+0x1D4]
+ * toward the ground's target; at -94 the character dies. On the barn roof the
+ * target dips and recovers: eased 30 times a second the value never gets
+ * there, eased 60 times it does, and Conker dies. At fps=60 it now eases only
+ * on frames that complete a console frame (two ticks of [0x7FA20C]).
+ * Found by giacomozama (c4a39f6) and Mabec Games / cdetv (0f4055e). */
+extern void sub_002D9FD0_gen(void);
+
+void sub_002D9FD0(void)
+{
+    static int on = -1, said, ease = 1;
+    static uint32_t frame, ticks;
+    uint32_t now = MEM32(0x007F9F60u);          /* frame counter */
+
+    if (!g_clx.fps60 || !clx_fix_on(&on, "CLX_FIX_HAZARD")) {
+        sub_002D9FD0_gen();
+        return;
+    }
+    if (now != frame) {
+        uint32_t before = ticks / 2;
+        frame = now;
+        ticks += MEM32(0x007FA20Cu);
+        ease = ticks / 2 != before;
+    }
+    if (!ease) {
+        clx_fix_said(&said, "ground hazard eased at the console's rate");
+        esp += 4;                               /* ret */
+        return;
+    }
+    sub_002D9FD0_gen();
+}
