@@ -1907,3 +1907,68 @@ void sub_002DE9A0(void)
     }
     sub_002DE9A0_gen();
 }
+
+/* ── A bullet's clean-up cut off another sound (the game's own bug) ──
+ * Two bullet effect makers (0xBEB70, 0xBF3B0) start a fly-by sound through
+ * 0x22D90 and keep its emitter slot at effect+0xF8; the clean-up (0xBEB00)
+ * removes that slot. If the fly-by ended first, the container had already
+ * given the slot to the next sound, often a voice line. We note which effect
+ * owns each slot; the clean-up removes only its own.
+ * CLX_FIX_BULLET_SOUND=0 turns it off.
+ * After giacomozama (095765a) and Conker: Live & Recompiled. */
+#define CLX_EMIT_SLOTS 0x80
+static uint32_t s_emit_owner[CLX_EMIT_SLOTS], s_emit_pending;
+
+static uint32_t clx_emit_container(void)       /* [[[0x847024]+0x40]+4] */
+{
+    uint32_t m = MEM32(0x00847024u);
+    if (m < 0x00010000u || m >= 0x04000000u) return 0;
+    m = MEM32(m + 0x40);
+    if (m < 0x00010000u || m >= 0x04000000u) return 0;
+    return MEM32(m + 4);
+}
+
+extern void sub_00022D90_gen(void);
+
+void sub_00022D90(void)
+{
+    uint32_t ret = MEM32(esp);
+    /* from the two makers, the fourth stack word is effect+0x60 */
+    s_emit_pending = (ret == 0x000BF39Du || ret == 0x000BF9C9u) ? MEM32(esp + 0x10) - 0x60 : 0;
+    sub_00022D90_gen();
+}
+
+/* CAudioSoundEmitterContainer::Add(container, emitter), returns the slot. */
+extern void sub_0002E4F0_gen(void);
+
+void sub_0002E4F0(void)
+{
+    uint32_t container = MEM32(esp + 4);
+    uint32_t owner = MEM32(esp) == 0x00022F7Cu ? s_emit_pending : 0;
+
+    s_emit_pending = 0;
+    sub_0002E4F0_gen();
+    if (eax < CLX_EMIT_SLOTS && container == clx_emit_container())
+        s_emit_owner[eax] = owner;
+}
+
+extern void sub_000BEB00_gen(void);
+
+void sub_000BEB00(void)
+{
+    static int on = -1, said;
+    uint32_t fx = MEM32(esp + 4);
+
+    if (clx_fix_on(&on, "CLX_FIX_BULLET_SOUND") && fx >= 0x00010000u && fx < 0x04000000u) {
+        uint32_t slot = MEM32(fx + 0xF8);
+        if (slot < CLX_EMIT_SLOTS) {
+            if (s_emit_owner[slot] == fx) {
+                s_emit_owner[slot] = 0;
+            } else {
+                MEM32(fx + 0xF8) = 0xFFFFFFFFu; /* the makers' "no sound" */
+                clx_fix_said(&said, "bullet clean-up kept the sound that reused its slot");
+            }
+        }
+    }
+    sub_000BEB00_gen();
+}
