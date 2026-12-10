@@ -221,9 +221,15 @@ if(NINTENDO_SWITCH)
         NAME "${NFSU2_SWITCH_APP_NAME}"
         AUTHOR "${NFSU2_SWITCH_AUTHOR}"
         VERSION "${NFSU2_SWITCH_VERSION}")
+    # CLX_ROMFS_DIR: a folder with dksh/*.dksh to build into the NRO (deko3d).
+    # Made on the PC by tools/deko3d/k1.py from the game's shaders: never commit it.
+    set(CLX_ROMFS_DIR "" CACHE PATH "romfs folder for the NRO")
+    set(NFSU2_NRO_ARGS NACP "${NFSU2_NACP}")
     if(NFSU2_SWITCH_ICON)
-        nx_create_nro(${PROJECT_NAME} NACP "${NFSU2_NACP}" ICON "${NFSU2_SWITCH_ICON}")
-    else()
-        nx_create_nro(${PROJECT_NAME} NACP "${NFSU2_NACP}")
+        list(APPEND NFSU2_NRO_ARGS ICON "${NFSU2_SWITCH_ICON}")
     endif()
+    if(CLX_ROMFS_DIR)
+        list(APPEND NFSU2_NRO_ARGS ROMFS "${CLX_ROMFS_DIR}")
+    endif()
+    nx_create_nro(${PROJECT_NAME} ${NFSU2_NRO_ARGS})
 endif()

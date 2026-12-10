@@ -17,7 +17,8 @@
  *       before the uam rewrite) for `k1.py --glsl-dir`, with one line in
  *       <cache>/missing/missing.log: "<hash16> vert|frag flip <n>".
  * No file access while drawing: nv2a_dk_install reads every DKSH in
- * <cache>/dksh/ into RAM, ready() puts them all in the code block, and a
+ * romfs:/dksh/ (built into the NRO) and <cache>/dksh/ (additions) into RAM,
+ * ready() puts them all in the code block, and a
  * text without DKSH is kept in RAM and written to missing/ by dk_flip
  * (every 60 flips).
  *   K6  nv2a_vk's draw path on deko3d: two frames in flight (command
@@ -239,16 +240,17 @@ static int dksh_init(const uint8_t *d, uint32_t size, DkShader *out)
     return 1;
 }
 
-/* Every <cache>/dksh/<hash16>.vert.dksh / .frag.dksh into RAM (install). */
-static void dksh_read_all(void)
+/* Every <root>dksh/<hash16>.vert.dksh / .frag.dksh into RAM. A hash already
+ * loaded is left alone. */
+static void dksh_read_dir(const char *root)
 {
     char path[512];
     struct dirent *de;
     DIR *dir;
     uint32_t n = 0, bytes = 0;
-    snprintf(path, sizeof path, "%sdksh", cache_dir());
+    snprintf(path, sizeof path, "%sdksh", root);
     if (!(dir = opendir(path))) {
-        fprintf(stderr, "  [DK] no %s: every draw is skipped\n", path);
+        fprintf(stderr, "  [DK] no %s\n", path);
         return;
     }
     while ((de = readdir(dir)) != NULL) {
@@ -267,7 +269,7 @@ static void dksh_read_all(void)
         h = strtoull(nm, &end, 16);
         if (end != nm + 16 || !(e = sh_slot(h, stage)) || e->state)
             continue;
-        snprintf(path, sizeof path, "%sdksh/%s", cache_dir(), nm);
+        snprintf(path, sizeof path, "%sdksh/%s", root, nm);
         if (!(f = fopen(path, "rb")))
             continue;
         if (fseek(f, 0, SEEK_END) == 0 && (sz = ftell(f)) > 0 && sz < (8l << 20) &&
@@ -286,7 +288,20 @@ static void dksh_read_all(void)
         fclose(f);
     }
     closedir(dir);
-    fprintf(stderr, "  [DK] %u DKSH read from %sdksh/ (%u KB)\n", n, cache_dir(), bytes >> 10);
+    fprintf(stderr, "  [DK] %u DKSH read from %sdksh/ (%u KB)\n", n, root, bytes >> 10);
+}
+
+/* The set built into the NRO (romfs, when the build has one), then the SD
+ * folder for hashes the NRO does not have: a new shader needs no rebuild. */
+static void dksh_read_all(void)
+{
+    if (R_SUCCEEDED(romfsInit())) {
+        dksh_read_dir("romfs:/");
+        romfsExit();                    /* the files are in RAM now */
+    } else {
+        fprintf(stderr, "  [DK] no shaders built into this NRO\n");
+    }
+    dksh_read_dir(cache_dir());
 }
 
 /* The files read at install into the code block (ready()). */

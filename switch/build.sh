@@ -69,6 +69,9 @@ if [ "${DEKO3D:-0}" = "1" ]; then
     DK_ARGS=(-DNFSU2_DEKO3D=ON)
 fi
 
+# CLX_ROMFS_DIR: folder with dksh/*.dksh to build into the deko3d NRO.
+DK_ARGS+=(-DCLX_ROMFS_DIR="${CLX_ROMFS_DIR:-}")
+
 # NFSU2_SWITCH_VERSION_OVERRIDE: NRO version text instead of the git one (max 15 bytes).
 VER_ARGS=()
 [ -n "${NFSU2_SWITCH_VERSION_OVERRIDE:-}" ] && VER_ARGS=(-DNFSU2_SWITCH_VERSION_OVERRIDE="$NFSU2_SWITCH_VERSION_OVERRIDE")
