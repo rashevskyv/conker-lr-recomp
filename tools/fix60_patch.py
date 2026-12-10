@@ -31,6 +31,11 @@ SITES = [
      "eax = RECOMP_CVT_SI(xmm0.f[0], 0); /* cvttss2si */", "after",
      "clx_fps60_air_substeps(esi, &eax, &xmm3.f[0], &xmm4.f[0]);",
      "extern void clx_fps60_air_substeps(uint32_t chr, uint32_t *count, float *loss, float *share);"),
+    # 0x312FAB: a weapon mode's measured speed, after the distance x 2
+    ("recomp_0042.c", "sub_00312F80", "loc_00312F98",
+     "xmm0.f[0] = xmm0.f[0] * MEMF(0x648CE0); /* mulss */", "after",
+     "clx_fps60_weapon_speed(&xmm0.f[0]);",
+     "extern void clx_fps60_weapon_speed(float *distance_x2);"),
 ]
 
 
