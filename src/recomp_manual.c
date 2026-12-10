@@ -1820,3 +1820,16 @@ void clx_fps60_air_substeps(uint32_t chr, uint32_t *count, float *loss, float *s
     }
     clx_fix_said(&said, "airborne substeps follow the console's count");
 }
+
+/* 0x312F80 measures Conker's speed with a weapon out as the frame's distance
+ * x 2, which fits a two-tick frame. At 60 it read half, under the limit for
+ * the run clips: Conker walked with the bat unless the stick was diagonal.
+ * Found by giacomozama (6221397). */
+void clx_fps60_weapon_speed(float *distance_x2)
+{
+    static int on = -1, said;
+    if (!clx_fps60_tick(&on, "CLX_FIX_WEAPON_RUN"))
+        return;
+    *distance_x2 *= 2.0f;
+    clx_fix_said(&said, "weapon walk speed counted per console frame");
+}
