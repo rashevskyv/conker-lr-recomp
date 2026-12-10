@@ -714,6 +714,14 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-12-10 · Release v0.58.0 prepared, not published (waits for the owner's word in the building session). The cheese face works on the console (owner).**
+  Packages, notes and `publish.sh` in `E:\conker-data\release\r058`. Switch NRO `clx-deko3d-0.58.0-dk.nro` sha1 21c910b9e9eb2d505a2001725cbcc9cdec908355
+  with 663 DKSH in romfs (`0ec811f`: romfs first, SD `dksh/` adds). The set: the console's 657 + every `vkprog.bin` we have + `missing/`
+  (`r058/shaders.sh`; WSL copy `/root/clx-async/dksh-build/romfs`). DKSH are game-derived: in the NRO only, never in git.
+  Public source = local branches `rel058` (public main + 10 Vulkan-line commits) and `rel058-dk` (one squash of this branch's code on top,
+  with the LAHF-fixed lifter; no CLAUDE.md, logo or icon). Never push `deko3d-port` itself: its history holds game-derived files.
+  Not on deko3d yet: AIM SPEED, rumble lines, vignette, grass wind, language, render scale, video overlay, bump water.
+  Not run: this NRO on a console, the Windows exe, the APK. Linux: 90 s headless boot, 0 failed ICALLs.
 - **2026-12-10 · Cheese with no eyes (deko3d): draws skipped for lack of DKSH. 9 DKSH added to the console; not yet seen in game.**
   Run of 0.223.5d538c-dk: `8142 skipped (no DKSH)` in `clx_log_vk.txt`, 3 new texts in `sdmc:/switch/clx/missing/` (19:27), 6 older
   ones (Nov 22) never compiled. All 9 compiled with `tools/deko3d/k1.py --glsl-dir <missing/> --uam /root/renut-tmnt/uam-build/uam`
