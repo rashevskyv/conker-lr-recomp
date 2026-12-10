@@ -1790,3 +1790,33 @@ void clx_fps60_collision_lift(uint32_t chr, uint32_t *x_bits, uint32_t y_bits, f
     memcpy(x_bits, &x, 4);
     clx_fix_said(&said, "floor lift keeps half its sideways shove");
 }
+
+/* 0x2EBAD0 moves an airborne character in int(time scale x 10) vertical
+ * substeps. In slow motion (Heist's dive, factor 0.2) the console has 1 per
+ * two-tick frame and a one-tick frame has int(0.999999) = 0: Conker hung in
+ * the air and flew into the wall. Each console frame now gets the console's
+ * count, split over its ticks. An odd count runs as twice as many half
+ * substeps (no shaking); two halves raise y by a quarter of a substep's drop
+ * (loss x share) more than one whole, so that is taken off first.
+ * Found by giacomozama (0d4e86d). */
+void clx_fps60_air_substeps(uint32_t chr, uint32_t *count, float *loss, float *share)
+{
+    static int on = -1, said;
+    uint32_t ticks = MEM32(0x007FA20Cu);
+    int32_t per;
+
+    if (!g_clx.fps60 || ticks < 1 || ticks > 60 || !clx_fix_on(&on, "CLX_FIX_AIR_STEPS"))
+        return;
+    per = (int32_t)(MEMF(0x007FDB8Cu) * 2.0f / (float)ticks * 10.0f);
+    if (per <= 0) {
+        *count = 0;
+    } else if (per % 2 == 0) {
+        *count = (uint32_t)(per / 2) * ticks;
+    } else {
+        *count = (uint32_t)per * ticks;         /* half substeps */
+        MEMF(chr + 0x7C) -= (float)*count * 0.125f * *share * *loss;
+        *share *= 0.5f;
+        *loss *= 0.5f;
+    }
+    clx_fix_said(&said, "airborne substeps follow the console's count");
+}

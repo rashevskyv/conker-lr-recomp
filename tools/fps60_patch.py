@@ -26,6 +26,11 @@ SITES = [
      "MEM32(ebx + 0x78) = ecx;", "before",
      "clx_fps60_collision_lift(ebx, &ecx, edx, &xmm0.f[0]);",
      "extern void clx_fps60_collision_lift(uint32_t chr, uint32_t *x, uint32_t y, float *z);"),
+    # 0x2EBB36: airborne substep count (eax), loss (xmm3), share into y (xmm4)
+    ("recomp_0039.c", "sub_002EBAD0", "loc_002EBB0E",
+     "eax = RECOMP_CVT_SI(xmm0.f[0], 0); /* cvttss2si */", "after",
+     "clx_fps60_air_substeps(esi, &eax, &xmm3.f[0], &xmm4.f[0]);",
+     "extern void clx_fps60_air_substeps(uint32_t chr, uint32_t *count, float *loss, float *share);"),
 ]
 
 
