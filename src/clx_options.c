@@ -1,9 +1,10 @@
 /* clx_options.txt: the user's settings, one KEY=VALUE per line.
  *
- *   aspect=4:3 | 16:9          Hor+ 16:9 (wider view; HUD stretched)
+ *   aspect=4:3 | 16:9 | 21:9   Hor+ 16:9 or 21:9 (wider view; HUD stretched)
  *   fps=30 | 60                60 Hz (experimental; from the next start)
  *   camera=classic | free      free: no automatic swing behind Conker
  *   camera_invert_y=0 | 1      flip the right stick's vertical axis (camera_invert=1 too)
+ *   aim_speed=100              % of the game's aim speed: slingshot and weapon aim camera (CLX_AIM_SPEED)
  *   gyro_aim=0 | 1             Switch: the pad's motion sensor turns the aim (slingshot, weapons)
  *                              on top of the right stick; off by default
  *   gyro_sens=100              % of the pad's own rotation (25-400)
@@ -18,6 +19,18 @@
  *   aniso=16                   anisotropic filtering 1/2/4/8/16 (Vulkan)
  *   fxaa=1                     FXAA on the presented frame (Vulkan)
  *   button_glyphs=switch|xbox|ps   button icons (default switch on the Switch, xbox on a PC)
+ *   rumble_damage=1            the pad rumbles when Conker is hurt (the game only
+ *                              rumbles for a few scripted events); 0 = off
+ *   rumble_hit=1               a short rumble when Conker's weapon hits an enemy; 0 = off
+ *   gyro_aim=0 | 1             Switch: the pad's motion sensor turns the aim (slingshot, weapons)
+ *                              on top of the right stick; off by default
+ *   gyro_sens=100              % of the pad's own rotation (25-400)
+ *   gyro_invert_x=1, gyro_invert_y=1   reverse a gyro direction (up/down goes by the aim inversion by itself)
+ *   gyro_roll=0                % of a pure sideways roll added to the gyro's turn (-400..400; not in the menu)
+ *   vignette=1                 the game's darkened screen edges in the levels; 0 = off
+ *   grass_wind=1               distant grass sways in the wind like the near grass; 0 = the game's
+ *   language=english           menus and subtitles: english, french, german, spanish,
+ *                              italian, japanese (the disc's text; the voices stay English)
  *   fullscreen=borderless|window   borderless fullscreen on a PC (Alt+Enter/F11 toggles)
  *   mouse=0|1                  native mouse camera (F8 toggles at run time)
  *   key_<control>=<key>        PC keyboard: the key for a pad control, SDL key names
@@ -28,6 +41,7 @@
  * the environment wins over the file at boot (CLX_ASPECT, CLX_FPS, ...), except
  * fps_counter and volume: the file wins (clx_env.txt ships RECOMP_FPS_OSD=1). */
 #include "clx_settings.h"
+#include "kernel/xbox_eeprom.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -74,9 +88,9 @@ void clx_bind_reset(void)
 
 ClxSettings g_clx = {
 #if defined(__SWITCH__)
-    0, 0, 0, 0, 1, 0, 100, 150, 225, 16, 1, 1, 0, 100    /* Switch button icons */
+    0, 0, 0, 0, 100, 1, 0, 100, 150, 225, 16, 1, 1, 1, 1, 1, 1, 1, 0, 100 /* Switch button icons */
 #else
-    0, 0, 0, 0, 1, 0, 100, 100, 225, 16, 1, 0, 0, 100    /* PC: render scale 100%, Xbox icons */
+    0, 0, 0, 0, 100, 1, 0, 100, 100, 225, 16, 1, 0, 1, 1, 1, 1, 1, 0, 100 /* PC: render scale 100%, Xbox icons */
 #endif
 };
 
@@ -95,6 +109,33 @@ static int on(const char *v)
     return v && (*v == '1' || !strncmp(v, "on", 2));
 }
 
+static const char *const k_aspects[] = { "4:3", "16:9", "21:9" };
+
+/* XC_LANGUAGE values the disc has text for (aid/text/<Name>). */
+static const char *const k_languages[] = {
+    "", "english", "japanese", "german", "french", "spanish", "italian",
+};
+
+const char *clx_language_name(int language)
+{
+    return k_languages[language >= 1 && language <= 6 ? language : 1];
+}
+
+static int aspect_parse(const char *v)
+{
+    return !strcmp(v, "21:9") ? 2 : !strcmp(v, "16:9") ? 1 : 0;
+}
+
+const char *clx_aspect_name(int aspect)
+{
+    return k_aspects[aspect >= 0 && aspect <= 2 ? aspect : 0];
+}
+
+float clx_aspect_ratio(int aspect)
+{
+    return aspect == 2 ? 21.0f / 9.0f : aspect == 1 ? 16.0f / 9.0f : 4.0f / 3.0f;
+}
+
 void clx_options_load(void)
 {
     FILE *f = fopen(clx_options_path(), "r");
@@ -109,11 +150,12 @@ void clx_options_load(void)
             *v++ = 0;
             if ((nl = strpbrk(v, "\r\n")))
                 *nl = 0;
-            if (!strcmp(line, "aspect")) g_clx.aspect169 = !strcmp(v, "16:9");
+            if (!strcmp(line, "aspect")) g_clx.aspect = aspect_parse(v);
             else if (!strcmp(line, "fps")) g_clx.fps60 = atoi(v) == 60;
             else if (!strcmp(line, "camera")) g_clx.cam_free = !strcmp(v, "free");
             else if (!strcmp(line, "camera_invert_y") || !strcmp(line, "camera_invert"))
                 g_clx.cam_invert = on(v);
+            else if (!strcmp(line, "aim_speed")) g_clx.aim_speed = atoi(v);
             else if (!strcmp(line, "gyro_aim")) g_clx.gyro_aim = on(v);
             else if (!strcmp(line, "gyro_sens")) g_clx.gyro_sens = atoi(v);
             else if (!strcmp(line, "gyro_invert_x")) g_clx.gyro_invert_x = on(v);
@@ -131,6 +173,11 @@ void clx_options_load(void)
             else if (!strcmp(line, "fxaa")) g_clx.fxaa = atoi(v) != 0;
             else if (!strcmp(line, "button_glyphs"))
                 g_clx.glyphs = !strcmp(v, "xbox") ? 0 : !strcmp(v, "ps") ? 2 : 1;
+            else if (!strcmp(line, "rumble_damage")) g_clx.rumble_damage = on(v);
+            else if (!strcmp(line, "rumble_hit")) g_clx.rumble_hit = on(v);
+            else if (!strcmp(line, "vignette")) g_clx.vignette = on(v);
+            else if (!strcmp(line, "grass_wind")) g_clx.grass_wind = on(v);
+            else if (!strcmp(line, "language")) g_clx.language = (int)xbox_eeprom_language(v);
             else if (!strcmp(line, "fullscreen"))
                 setenv("CLX_BORDERLESS",
                        (!strcmp(v, "borderless") || !strcmp(v, "fullscreen") || on(v)) ? "1" : "0", 0);
@@ -144,14 +191,22 @@ void clx_options_load(void)
         fclose(f);
     }
     /* The environment (clx_env.txt) wins, as before the menu existed. */
-    if ((e = getenv("CLX_ASPECT"))) g_clx.aspect169 = !strcmp(e, "16:9");
+    if ((e = getenv("CLX_ASPECT"))) g_clx.aspect = aspect_parse(e);
     if ((e = getenv("CLX_FPS"))) g_clx.fps60 = atoi(e) == 60;
     if ((e = getenv("CLX_CAM_FREE"))) g_clx.cam_free = *e == '1';
     if ((e = getenv("CLX_CAM_INVERT_Y"))) g_clx.cam_invert = *e == '1';
+    if ((e = getenv("CLX_AIM_SPEED"))) g_clx.aim_speed = atoi(e);
+    if (g_clx.aim_speed < 25 || g_clx.aim_speed > 400) g_clx.aim_speed = 100;
     if ((e = getenv("CLX_GYRO_AIM"))) g_clx.gyro_aim = *e == '1';
     if (g_clx.gyro_sens < 25 || g_clx.gyro_sens > 400) g_clx.gyro_sens = 100;
     if (g_clx.gyro_roll < -400 || g_clx.gyro_roll > 400) g_clx.gyro_roll = 0;
     if ((e = getenv("CLX_BUBBLE"))) g_clx.bubble_wide = strncmp(e, "classic", 7) != 0;
+    if ((e = getenv("CLX_RUMBLE_DAMAGE"))) g_clx.rumble_damage = *e == '1';
+    if ((e = getenv("CLX_RUMBLE_HIT"))) g_clx.rumble_hit = *e == '1';
+    if ((e = getenv("CLX_VIGNETTE"))) g_clx.vignette = *e == '1';
+    if ((e = getenv("CLX_GRASS_WIND"))) g_clx.grass_wind = *e == '1';
+    if ((e = getenv("RECOMP_LANGUAGE"))) g_clx.language = (int)xbox_eeprom_language(e);
+    if (g_clx.language < 1 || g_clx.language > 6) g_clx.language = 1;
     g_clx.fps_osd = on(getenv("RECOMP_FPS_OSD"));
     if ((e = getenv("RECOMP_AUDIO_VOLUME"))) g_clx.volume = atoi(e);
     if (g_clx.volume < 0 || g_clx.volume > 100) g_clx.volume = 100;
@@ -160,20 +215,26 @@ void clx_options_load(void)
     if (g_clx.aniso < 1) g_clx.aniso = 1;
     if (g_clx.aniso > 16) g_clx.aniso = 16;
     /* What the boot code reads (main.c, the renderers). */
-    setenv("CLX_ASPECT", g_clx.aspect169 ? "16:9" : "4:3", 0);
-    printf("[options] %s: aspect %s, fps %d, camera %s%s, subtitles %s, FPS counter %s, volume %d,"
-           " scale handheld %d%% docked %d%%, aniso %dx, FXAA %s\n", clx_options_path(),
-           g_clx.aspect169 ? "16:9" : "4:3", g_clx.fps60 ? 60 : 30,
-           g_clx.cam_free ? "free" : "classic", g_clx.cam_invert ? " (inverted)" : "",
+    setenv("CLX_ASPECT", clx_aspect_name(g_clx.aspect), 0);
+    setenv("RECOMP_LANGUAGE", clx_language_name(g_clx.language), 1);
+    printf("[options] %s: aspect %s, fps %d, camera %s%s, aim speed %d%%, subtitles %s, FPS counter %s,"
+           " volume %d, scale handheld %d%% docked %d%%, aniso %dx, FXAA %s, vignette %s, grass wind %s,"
+           " language %s\n", clx_options_path(),
+           clx_aspect_name(g_clx.aspect), g_clx.fps60 ? 60 : 30,
+           g_clx.cam_free ? "free" : "classic", g_clx.cam_invert ? " (inverted)" : "", g_clx.aim_speed,
            g_clx.bubble_wide ? "wide" : "classic", g_clx.fps_osd ? "on" : "off", g_clx.volume,
-           g_clx.scale_handheld, g_clx.scale_docked, g_clx.aniso, g_clx.fxaa ? "on" : "off");
+           g_clx.scale_handheld, g_clx.scale_docked, g_clx.aniso, g_clx.fxaa ? "on" : "off",
+           g_clx.vignette ? "on" : "off", g_clx.grass_wind ? "on" : "off",
+           clx_language_name(g_clx.language));
 }
 
 /* The keys the menu owns; any other line of the file is kept as it was. */
 static const char *const k_keys[] = {
-    "aspect", "fps", "camera", "camera_invert_y", "camera_invert", "gyro_aim", "gyro_sens",
-    "gyro_invert_x", "gyro_invert_y", "bubble", "fps_counter",
+    "aspect", "fps", "camera", "camera_invert_y", "camera_invert", "aim_speed", "gyro_aim", "gyro_sens",
+    "gyro_invert_x", "gyro_invert_y",
+    "bubble", "fps_counter",
     "volume", "scale_handheld", "scale_docked", "aniso", "fxaa", "button_glyphs",
+    "vignette", "grass_wind", "language",
 };
 
 static int owned(const char *line)
@@ -209,15 +270,18 @@ int clx_options_save(void)
                 fputs(line, out);
         fclose(in);
     }
-    fprintf(out, "aspect=%s\nfps=%d\ncamera=%s\ncamera_invert_y=%d\ngyro_aim=%d\ngyro_sens=%d\ngyro_invert_x=%d\ngyro_invert_y=%d\nbubble=%s\nfps_counter=%d\n"
-            "volume=%d\nscale_handheld=%d\nscale_docked=%d\naniso=%d\nfxaa=%d\nbutton_glyphs=%s\n",
-            g_clx.aspect169 ? "16:9" : "4:3", g_clx.fps60 ? 60 : 30,
-            g_clx.cam_free ? "free" : "classic", g_clx.cam_invert ? 1 : 0,
+    fprintf(out, "aspect=%s\nfps=%d\ncamera=%s\ncamera_invert_y=%d\naim_speed=%d\ngyro_aim=%d\n"
+            "gyro_sens=%d\ngyro_invert_x=%d\ngyro_invert_y=%d\nbubble=%s\n"
+            "fps_counter=%d\nvolume=%d\nscale_handheld=%d\nscale_docked=%d\naniso=%d\nfxaa=%d\n"
+            "button_glyphs=%s\nvignette=%d\ngrass_wind=%d\nlanguage=%s\n",
+            clx_aspect_name(g_clx.aspect), g_clx.fps60 ? 60 : 30,
+            g_clx.cam_free ? "free" : "classic", g_clx.cam_invert ? 1 : 0, g_clx.aim_speed,
             g_clx.gyro_aim ? 1 : 0, g_clx.gyro_sens,
             g_clx.gyro_invert_x ? 1 : 0, g_clx.gyro_invert_y ? 1 : 0,
             g_clx.bubble_wide ? "wide" : "classic", g_clx.fps_osd ? 1 : 0, g_clx.volume,
             g_clx.scale_handheld, g_clx.scale_docked, g_clx.aniso, g_clx.fxaa ? 1 : 0,
-            g_clx.glyphs == 0 ? "xbox" : g_clx.glyphs == 2 ? "ps" : "switch");
+            g_clx.glyphs == 0 ? "xbox" : g_clx.glyphs == 2 ? "ps" : "switch",
+            g_clx.vignette ? 1 : 0, g_clx.grass_wind ? 1 : 0, clx_language_name(g_clx.language));
 #if CLX_PC_INPUT
     {
         int i;

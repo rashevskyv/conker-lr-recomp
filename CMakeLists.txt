@@ -3,8 +3,9 @@ cmake_minimum_required(VERSION 3.20)
 # ============================================================================
 # Conker: Live & Reloaded (Xbox, Rare 2005) - Static Recompilation
 #
-# Hosts: Windows (MSVC, D3D11), Linux (GCC, SDL2 + OpenGL) and Nintendo
-# Switch homebrew (devkitA64 + libnx, built with switch/build.sh).
+# Hosts: Windows (MSVC, D3D11), Linux (GCC, SDL2 + OpenGL), Nintendo
+# Switch homebrew (devkitA64 + libnx, built with switch/build.sh) and
+# Android arm64 (NDK, SDL2 + Vulkan, built with android/build.sh).
 # ============================================================================
 
 project(clx_recomp C)
@@ -45,6 +46,11 @@ if(NFSU2_DEKO3D AND NOT (NINTENDO_SWITCH AND NFSU2_VULKAN))
     message(FATAL_ERROR "NFSU2_DEKO3D needs the Switch build with NFSU2_VULKAN=ON")
 endif()
 set(XBOXRECOMP_DEKO3D ${NFSU2_DEKO3D} CACHE BOOL "" FORCE)
+# Windows: MinGW builds with the OpenGL pushbuffer renderer (see xboxrecomp/CMakeLists.txt);
+# MSVC keeps the toolkit's D3D11 layer, which does not run this title.
+if(WIN32 AND NOT MSVC)
+    set(XBOXRECOMP_WIN_GL ON CACHE BOOL "" FORCE)
+endif()
 
 add_subdirectory(${XBOXRECOMP_DIR} ${CMAKE_BINARY_DIR}/xboxrecomp)
 
@@ -57,12 +63,23 @@ set(GAME_SOURCES
     src/switch_saltynx.c
     src/clx_options.c
     src/clx_menu.c
+    src/clx_rumble.c
     src/clx_buttons.c
     src/clx_mouse.c
     src/clx_gyro.c
 )
 
-if(WIN32)
+if(ANDROID)
+    # SDLActivity loads libmain.so and calls its SDL_main (src/android.c).
+    list(APPEND GAME_SOURCES src/android.c)
+    add_library(${PROJECT_NAME} SHARED ${GAME_SOURCES} ${RECOMP_GEN_SOURCES})
+    set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME main)
+    target_link_libraries(${PROJECT_NAME} PRIVATE log android dl)
+    # No undefined symbols left for the loader to find at run time; segments
+    # aligned for phones with 16 KB pages.
+    target_link_options(${PROJECT_NAME} PRIVATE "LINKER:--no-undefined"
+                        "LINKER:-z,max-page-size=16384")
+elseif(MSVC)
     add_executable(${PROJECT_NAME} WIN32 ${GAME_SOURCES} ${RECOMP_GEN_SOURCES})
 else()
     add_executable(${PROJECT_NAME} ${GAME_SOURCES} ${RECOMP_GEN_SOURCES})
@@ -107,17 +124,23 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 )
 
 if(WIN32)
-    target_link_libraries(${PROJECT_NAME} PRIVATE
-        d3d11 dxgi dxguid xinput winmm dbghelp)
+    if(XBOXRECOMP_WIN_GL)
+        target_compile_definitions(${PROJECT_NAME} PRIVATE CLX_PC_GL=1)
+        target_link_libraries(${PROJECT_NAME} PRIVATE winmm dbghelp ws2_32 bcrypt)
+    else()
+        target_link_libraries(${PROJECT_NAME} PRIVATE
+            d3d11 dxgi dxguid xinput winmm dbghelp)
+    endif()
     if(MSVC)
         target_link_options(${PROJECT_NAME} PRIVATE /LARGEADDRESSAWARE)
         target_compile_options(${PROJECT_NAME} PRIVATE /bigobj)
     endif()
-else()
+endif()
+if(NOT MSVC)
     # The generated chunks are huge straight-line functions; -O1 keeps GCC's
     # memory and time per chunk sane while still allocating registers. The
-    # Switch's CPU is the bottleneck there, so it gets -O2.
-    if(NINTENDO_SWITCH)
+    # Switch's and a phone's CPU is the bottleneck there, so they get -O2.
+    if(NINTENDO_SWITCH OR ANDROID)
         set(NFSU2_GEN_OPT "-O2" CACHE STRING "Optimisation for the lifted code")
     else()
         set(NFSU2_GEN_OPT "-O1" CACHE STRING "Optimisation for the lifted code")

@@ -13,16 +13,17 @@
 # Environment:
 #   DEVKITPRO        default /opt/devkitpro (switch-dev, switch-sdl2, switch-mesa)
 #   XBOXRECOMP_DIR   toolkit (default: the vendored xboxrecomp/)
-#   NFSU2_GEN_DIR    lifted C from tools/regen.sh (default /root/clx/gen)
-#   NFSU2_GAME_SRC   extracted disc to stage (default /root/clx/game)
+#   NFSU2_GEN_DIR    lifted C from tools/regen.sh (default out/work/gen)
+#   NFSU2_GAME_SRC   extracted disc to stage (default out/work/game)
+#   STAGE_GAME=0     do not stage the disc (default 1): only the NRO and settings
 #   SD_ROOT          staging SD root (default <repo>/switch_sd)
-#   BUILD_DIR        default /root/clx/build-switch
+#   BUILD_DIR        default out/work/build-switch
 #   JOBS             parallel compile jobs (default: nproc, capped by memory)
 #   VULKAN=1         (default) the Vulkan renderer: stages clx-vulkan.nro, built in
-#                    BUILD_DIR (default /root/clx/build-switch-vk) against
+#                    BUILD_DIR (default out/work/build-switch-vk) against
 #                    NVK_SDK (mesa-switch NVK: lib/libvulkan.a + include, default
-#                    /root/clx/nvk-sdk) and GLSLANG_DIR (glslang for the Switch,
-#                    default /root/clx/glslang-switch). VULKAN=0: the GL clx.nro.
+#                    out/work/nvk-sdk) and GLSLANG_DIR (glslang for the Switch,
+#                    default out/work/glslang-switch). VULKAN=0: the GL clx.nro.
 #   DEKO3D=1         Vulkan build only: link the deko3d renderer (nv2a_dk,
 #                    a skeleton that draws nothing yet) and install it
 #                    instead of Vulkan; staged as clx-deko3d.nro. Default 0.
@@ -31,7 +32,7 @@
 #                    clx[-vulkan]-lto.nro next to the normal one, for A/B.
 #                    LTO_JOBS parallel link jobs (default 4, ~2 GB each)
 #   FFMPEG_DIR       VP6-only LGPL FFmpeg for the movies (tools/build_ffmpeg_vp6.sh
-#                    switch; default /root/clx/ffmpeg-vp6-switch). Without
+#                    switch; default out/work/ffmpeg-vp6-switch). Without
 #                    it the lifted (slow) decoder plays them.
 #   WARM_CACHE=<dir> Vulkan only: stage the warm shader cache vkprog.bin,
 #                    vkspirv.bin, vkpipes.bin from <dir> (a console's, e.g.
@@ -44,19 +45,19 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
 TK="${XBOXRECOMP_DIR:-$REPO/xboxrecomp}"
-GEN="${NFSU2_GEN_DIR:-/root/clx/gen}"
-GAME="${NFSU2_GAME_SRC:-/root/clx/game}"
+GEN="${NFSU2_GEN_DIR:-$REPO/out/work/gen}"
+GAME="${NFSU2_GAME_SRC:-$REPO/out/work/game}"
 SD="${SD_ROOT:-$REPO/switch_sd}"
 VK="${VULKAN:-1}"
 if [ "$VK" = "1" ]; then
-    BUILD="${BUILD_DIR:-/root/clx/build-switch-vk}"
+    BUILD="${BUILD_DIR:-$REPO/out/work/build-switch-vk}"
     NRO_NAME=clx-vulkan.nro
-    NVK_SDK="${NVK_SDK:-/root/clx/nvk-sdk}"
-    GLSLANG_DIR="${GLSLANG_DIR:-/root/clx/glslang-switch}"
+    NVK_SDK="${NVK_SDK:-$REPO/out/work/nvk-sdk}"
+    GLSLANG_DIR="${GLSLANG_DIR:-$REPO/out/work/glslang-switch}"
     VK_ARGS=(-DNFSU2_VULKAN=ON -DNVK_SDK="$NVK_SDK"
              -Dglslang_DIR="$GLSLANG_DIR/lib/cmake/glslang")
 else
-    BUILD="${BUILD_DIR:-/root/clx/build-switch}"
+    BUILD="${BUILD_DIR:-$REPO/out/work/build-switch}"
     NRO_NAME=clx.nro
     VK_ARGS=(-DNFSU2_VULKAN=OFF)
 fi
@@ -83,8 +84,10 @@ if [ "${LTO:-0}" = "1" ]; then
     LTO_ARGS=(-DNFSU2_LTO=ON -DNFSU2_LTO_JOBS="${LTO_JOBS:-4}")
 fi
 
-FFMPEG_DIR="${FFMPEG_DIR:-/root/clx/ffmpeg-vp6-switch}"
-if [ -f "$FFMPEG_DIR/lib/libavcodec.a" ]; then
+FFMPEG_DIR="${FFMPEG_DIR-$REPO/out/work/ffmpeg-vp6-switch}"   # FFMPEG_DIR= : none, no warning
+if [ -z "$FFMPEG_DIR" ]; then
+    FF_ARGS=(-DNFSU2_FFMPEG_DIR=)
+elif [ -f "$FFMPEG_DIR/lib/libavcodec.a" ]; then
     FF_ARGS=(-DNFSU2_FFMPEG_DIR="$FFMPEG_DIR")
 else
     echo "warning: no FFmpeg in $FFMPEG_DIR -- movies use the lifted VP6 decoder" >&2
@@ -95,15 +98,18 @@ fail() { echo "error: $*" >&2; exit 1; }
 [ -f "$DEVKITPRO/cmake/Switch.cmake" ] || fail "devkitPro not found at $DEVKITPRO"
 [ -f "$DEVKITPRO/portlibs/switch/include/SDL2/SDL.h" ] || fail "switch-sdl2 missing"
 [ -f "$GEN/recomp_funcs.h" ] || fail "no generated code in $GEN (run tools/regen.sh)"
-[ -f "$GAME/default.xbe" ] || fail "no extracted disc in $GAME"
+STAGE_GAME="${STAGE_GAME:-1}"
+[ "$STAGE_GAME" = "0" ] || [ -f "$GAME/default.xbe" ] || fail "no extracted disc in $GAME"
 WARM_FILES=(vkprog.bin vkspirv.bin vkpipes.bin)
 if [ -n "${WARM_CACHE:-}" ]; then
     [ "$VK" = "1" ] || fail "WARM_CACHE is for the Vulkan build (the GL one keeps progcache.bin)"
     for f in "${WARM_FILES[@]}"; do [ -f "$WARM_CACHE/$f" ] || fail "no $f in $WARM_CACHE"; done
 fi
 # The icon and the GL loader's logo come from the XBE's own title image; they
-# are made here from the user's default.xbe, never kept in git.
+# are made here from the user's default.xbe (build_from_xbe.sh makes them first),
+# never kept in git.
 if [ ! -f "$REPO/src/logo.h" ] || [ ! -f "$REPO/assets/icon.jpg" ]; then
+    [ -f "$GAME/default.xbe" ] || fail "no src/logo.h or assets/icon.jpg and no default.xbe in $GAME (tools/make_logo.py)"
     python3 "$REPO/tools/make_logo.py" "$GAME/default.xbe" || fail "tools/make_logo.py failed (needs Pillow)"
 fi
 
@@ -122,7 +128,7 @@ cmake -S "$REPO" -B "$BUILD" -G Ninja \
 ninja -C "$BUILD" -j"$JOBS"
 
 DEST="$SD/switch/clx"
-mkdir -p "$DEST/game"
+mkdir -p "$DEST"
 cp "$BUILD/clx_recomp.nro" "$DEST/$NRO_NAME"
 # Default settings, only when the card has none (edits there are kept).
 [ -f "$DEST/clx_env.txt" ] || cp "$REPO/switch/clx_env.txt" "$DEST/clx_env.txt"
@@ -130,10 +136,14 @@ cp "$BUILD/clx_recomp.nro" "$DEST/$NRO_NAME"
 if [ -n "${WARM_CACHE:-}" ]; then
     for f in "${WARM_FILES[@]}"; do [ -f "$DEST/$f" ] || cp "$WARM_CACHE/$f" "$DEST/$f"; done
 fi
-# The disc image is 2.6 GB: copy only what changed.
-rsync -a --size-only "$GAME/" "$DEST/game/" --exclude '*_analysis.json' --exclude UDATA --exclude TDATA --exclude CACHE
 echo
 echo "staged $DEST"
-echo "  $NRO_NAME $(stat -c %s "$DEST/$NRO_NAME") bytes, game/ $(du -sh "$DEST/game" | cut -f1)"
+echo "  $NRO_NAME $(stat -c %s "$DEST/$NRO_NAME") bytes"
+if [ "$STAGE_GAME" != "0" ]; then
+    # The disc image is 4.5 GB: copy only what changed.
+    mkdir -p "$DEST/game"
+    rsync -a --size-only "$GAME/" "$DEST/game/" --exclude '*_analysis.json' --exclude UDATA --exclude TDATA --exclude CACHE
+    echo "  game/ $(du -sh "$DEST/game" | cut -f1)"
+fi
 echo "  copy <SD>/switch/clx/ to the card (or point Eden's sdmc at $SD),"
 echo "  and start it from hbmenu with title takeover (hold R on a game) for full RAM."

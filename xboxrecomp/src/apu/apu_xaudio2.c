@@ -8,6 +8,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <math.h>
 #include "apu_xaudio2.h"
@@ -73,9 +74,15 @@ static float g_xa2_volume = 0.5f;
 void apu_output_safety(const int16_t *in, int16_t *out, int n)
 {
     static ApuLimiter lim;
+    static int peak_log = -1, in_peak, out_peak;
+    static long peak_samples;
     float buf[512 * 2];
     int done, k, i;
 
+    if (peak_log < 0) {                       /* RECOMP_AUDIO_PEAK=1: log the levels */
+        const char *e = getenv("RECOMP_AUDIO_PEAK");
+        peak_log = e && *e == '1';
+    }
     for (done = 0; done < n; done += k) {
         k = n - done < (int)(sizeof buf / sizeof buf[0])
           ? n - done : (int)(sizeof buf / sizeof buf[0]);
@@ -84,6 +91,20 @@ void apu_output_safety(const int16_t *in, int16_t *out, int n)
         apu_limiter_run(&lim, buf, k / 2, 16384.0f);
         for (i = 0; i < k; i++)
             out[done + i] = (int16_t)lrintf(buf[i]);
+    }
+    if (peak_log) {
+        for (i = 0; i < n; i++) {
+            int a = in[i] < 0 ? -in[i] : in[i], b = out[i] < 0 ? -out[i] : out[i];
+            if (a > in_peak) in_peak = a;
+            if (b > out_peak) out_peak = b;
+        }
+        peak_samples += n;
+        if (peak_samples >= 2 * 48000 * 2) {      /* about every 2 s of stereo 48 kHz */
+            fprintf(stderr, "[audio] peak in %d, out %d (volume %.2f)\n",
+                    in_peak, out_peak, g_xa2_volume);
+            in_peak = out_peak = 0;
+            peak_samples = 0;
+        }
     }
 }
 
@@ -124,6 +145,11 @@ int xa2_init(void)
     WAVEFORMATEX wfx = { 0 };
 
     if (g_xa2_initialized) return 1;
+
+    {   /* RECOMP_AUDIO_VOLUME = 0..100, as on the SDL path below */
+        const char *vol = getenv("RECOMP_AUDIO_VOLUME");
+        if (vol) xa2_set_master_volume((float)atoi(vol) / 100.0f);
+    }
 
     hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) {

@@ -20,7 +20,13 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 # declares its own project().
 get_filename_component(XBOXRECOMP_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 
-if(WIN32)
+if(WIN32 AND XBOXRECOMP_WIN_GL)
+    # MinGW + the OpenGL renderer: host hooks win32_compat.c provides elsewhere (win_gl_stubs.c).
+    add_library(platform STATIC win_gl_stubs.c overlay.c)
+    target_include_directories(platform PUBLIC ${XBOXRECOMP_SRC_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
+    find_package(Threads REQUIRED)       # overlay.c: winpthreads
+    target_link_libraries(platform PUBLIC Threads::Threads)
+elseif(WIN32)
     add_library(platform INTERFACE)
     target_include_directories(platform INTERFACE ${XBOXRECOMP_SRC_DIR})
 else()

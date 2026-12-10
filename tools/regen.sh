@@ -5,8 +5,8 @@
 #
 # Environment:
 #   XBOXRECOMP_DIR  toolkit            (default: the vendored xboxrecomp/)
-#   CLX_XBE       default.xbe        (default: /root/clx/game/default.xbe)
-#   CLX_GEN_DIR   output directory   (default: /root/clx/gen)
+#   CLX_XBE       default.xbe        (default: out/work/game/default.xbe)
+#   CLX_GEN_DIR   output directory   (default: out/work/gen)
 #   LIFT_ONLY=1     skip disasm/func_id/abi (enough after editing
 #                   recomp_manual.c; seeds need the full run)
 #   TRACE_FUNCS     JSON list of addresses whose entries are logged
@@ -22,8 +22,8 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TK="${XBOXRECOMP_DIR:-$HERE/xboxrecomp}"
-XBE="${CLX_XBE:-/root/clx/game/default.xbe}"
-GEN="${CLX_GEN_DIR:-/root/clx/gen}"
+XBE="${CLX_XBE:-$HERE/out/work/game/default.xbe}"
+GEN="${CLX_GEN_DIR:-$HERE/out/work/gen}"
 
 cd "$TK"
 if [ "${LIFT_ONLY:-0}" != "1" ]; then

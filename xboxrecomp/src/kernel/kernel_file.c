@@ -609,7 +609,12 @@ NTSTATUS __stdcall xbox_NtQueryFullAttributesFile(
 
     if (!GetFileAttributesExW(win_path, GetFileExInfoStandard, &fad)) {
         DWORD err = GetLastError();
-        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+        /* NT keeps the two apart, and "create this directory and its parents"
+         * routines (Conker: Live & Reloaded's 0x001F1E80) create the parents only
+         * on PATH_NOT_FOUND; see xbox_missing_path_status for the POSIX side. */
+        if (err == ERROR_PATH_NOT_FOUND)
+            return STATUS_OBJECT_PATH_NOT_FOUND;
+        if (err == ERROR_FILE_NOT_FOUND)
             return STATUS_OBJECT_NAME_NOT_FOUND;
         return STATUS_UNSUCCESSFUL;
     }

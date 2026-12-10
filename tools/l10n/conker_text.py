@@ -406,7 +406,7 @@ def selftest(text_dir):
             if not ok:
                 bad += 1
                 print('GROW FAIL', lang, bank)
-    # wrap rule: 0x000DFD90 on the documented 120-char test line (CLAUDE.md, 2026-10-22)
+    # wrap rule: 0x000DFD90 on the documented 120-char test line (2026-10-22)
     lines = wrap(units('Oh no! My head feels like a whole marching band has')[0], 20)
     assert [''.join(t for _, t in ln) for ln in lines] == \
         ['Oh no! My head feels', 'like a whole', 'marching band has'], lines

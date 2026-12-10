@@ -132,7 +132,7 @@ the screen edge can then leave the screen.
 4-line bubble that scrolls: TrainingLevel string 29 changed with
 `tools/caff_text.py set` to a 120-character first paragraph, the intro showed
 "OH NO! MY HEAD FEELS / LIKE A WHOLE / MARCHING BAND HAS / ..." in a bubble of
-about 290 x 155 pixels, scrolling (frame E:\conker-data\bubble_long_scroll.bmp).
+about 290 x 155 pixels, scrolling.
 **Read from code only:** the width formula for long speech (W = length /
 0.6t), the size constants 50/40/60/150/160, the language-2 exception, the
 display-time rules and the buffer sizes.

@@ -233,33 +233,7 @@ Quick test line: `cutscene_W1_TRAINING_1_0` ("Oh no! It's gonna be one of
 those days.") is the first bubble of a new game, right after the opening
 (skip the opening cutscenes, but not the first field's intro).
 
-## 6. Picoripi
-
-Picoripi (`D:\git\dev\Picoripi`) already has a plugin `plugins/conker_lr`.
-It reads the English banks into its own JSON (`conker-lr-caff-text/1`, one
-file per bank, `strings` only), builds the banks and a wider subtitle box
-patch for the Xbox XBE.
-
-To use this kit's data there, a Picoripi plugin needs:
-
-| Picoripi part | From this kit |
-|---|---|
-| blocks and strings | `en.json` grouped by `bank`, one string per entry, keyed by `bank` + `id` |
-| build | `conker_text.py import` (or its `Bank.rebuild`) |
-| tags (`tag_manager.py`, `strict_tags`) | the tag table above; all zero-width except icons |
-| widths (`fonts/*.json`, `font_map.json`) | `font.json` advances; a-z x 0.81, + 1.625 spacing per glyph, scale 0.729; icons about 24 font px |
-| `get_string_layout` / `fit_text_to_window` | `conker_text.wrap` (the game's own wrap) and `layout` |
-| `get_text_fit_problems_for_string` | `layout(...)["warnings"]` |
-| `speaker_attribution` | not in the game files: fill `speaker` by hand or from the N64 script |
-| voice clips (`get_voice_clips` and the import/export hooks) | `sounds[].wav`, `conker_audio.py export` / `import` |
-| `font_sources.json` | a new format `conker_font` (`conker_font.py` read/build) |
-
-Note: the plugin's `bubble.py` counts lines a little differently from the
-game: on the English text, 16 of 1824 paragraphs get another line count
-(a space after `{PMARKER}`, a literal newline). `conker_text.wrap` follows
-the game code.
-
-## 7. What is checked
+## 6. What is checked
 
 | Check | Result |
 |---|---|

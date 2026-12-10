@@ -503,6 +503,8 @@ def _has_xmm_operand(ops):
 
 
 SSE_COMPARES = ("comiss", "comisd", "ucomiss", "ucomisd")
+# x87 compares that write EFLAGS; the result is in g_fp_cmp.
+FPU_EFLAGS_COMPARES = ("fcompi", "fcomip", "fucomi", "fucompi", "fucomip", "fcomi")
 
 
 def _lahf_value(flag_setter, flag_ops):
@@ -513,6 +515,17 @@ def _lahf_value(flag_setter, flag_ops):
         un = "(_fca != _fca || _fcb != _fcb)"
         return (f"(uint8_t)(0x02 | ((_fca == _fcb || {un}) ? 0x40 : 0)"
                 f" | ({un} ? 0x04 : 0) | ((_fca < _fcb || {un}) ? 0x01 : 0))")
+    if flag_setter in FPU_EFLAGS_COMPARES:
+        # FCOMI/FUCOMI write EFLAGS (SF, AF, OF cleared). Found by blackn0x
+        # (#8) and nydal91 (#10); one block is kept.
+        # Same flags from g_fp_cmp (-1 less, 0 equal, 1 greater, 2 unordered).
+        # There is no js for these, so the loop below gave up and lahf lifted
+        # to a comment: Conker's yaw (0x002B0CB0: `fucomip; fstp; lahf; test
+        # ah, 0x44; jp`) read a stale AH, called every direction zero length
+        # and launched the slingshot pellet at yaw 0, past what it was aimed at.
+        return ("(uint8_t)(0x02 | ((g_fp_cmp == 0 || g_fp_cmp == 2) ? 0x40 : 0)"
+                " | ((g_fp_cmp == 2) ? 0x04 : 0)"
+                " | ((g_fp_cmp < 0 || g_fp_cmp == 2) ? 0x01 : 0))")
     bits = []
     for jcc, bit in (("js", 0x80), ("je", 0x40), ("jp", 0x04), ("jb", 0x01)):
         cond = _make_condition(jcc, flag_setter, flag_ops)

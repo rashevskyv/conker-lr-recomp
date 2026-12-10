@@ -1,5 +1,5 @@
 """caff_text.py: Conker L&R CAFF text bank (default.bin) -- grow LSBL strings and
-fix every size the game checks. Facts from the game code (CLAUDE.md, 2026-10-22):
+fix every size the game checks. Facts from the game code (2026-10-22):
 header 0x180 bytes, checksum at +0x14 = ELF/PJW hash (signed bytes) over the
 header with +0x14 zeroed (0x004072F0); +0x34 data size; one section entry at
 +0x40 (0x28 bytes): +0x10 and +0x24 = section size (data + tail); the tail

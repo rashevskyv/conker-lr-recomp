@@ -68,7 +68,7 @@ extern ptrdiff_t g_xbox_mem_offset;
  * XBE was at hand for scripts/match_hooks.py, so each address was found by
  * behaviour and constants (library-hooks.md, "No match") and checked in the
  * disassembly: `ret N`, the register holding `this`, the constants. How each
- * was found is in CLAUDE.md, "Findings". */
+ * was found: see git history. */
 
 /* ── CRT memmove/memcpy ───────────────────────────────────────
  *
@@ -122,6 +122,8 @@ void sub_0046E670(void) { crt_memmove(); }
 extern void nv2a_pb_set_semaphore_target(uint32_t guest_va);
 extern void sub_0053C190_gen(void);
 extern uint32_t (*recomp_lat_game_seq)(void);
+extern int xbox_Nv2aExecSleep(void);
+extern int xbox_Nv2aWaitWord(uint32_t va, uint32_t fence, unsigned ms);
 
 /* RECOMP_LAT_TRACE: the fence the frame being built will carry. */
 static uint32_t clx_lat_seq(void)
@@ -184,6 +186,24 @@ void sub_0053C190(void)
         {   /* RECOMP_FRAME_STATS: the game thread's wait for GPU progress */
             struct timespec t0, t1;
             clock_gettime(CLOCK_MONOTONIC, &t0);
+            /* The lifted function polls *sem until it reaches the fence
+             * (0x0053C2C0: while (seq - fence) < (seq - *sem)): a core at
+             * 100% on a PC, and on the Switch a sleep of at most 250 us a
+             * turn. Sleep until the executor's semaphore release instead
+             * (xbox_Nv2aWaitWord), then run the function, which finds the
+             * fence passed. Only for a fence already submitted (not the
+             * current sequence, which the function would insert first) and
+             * no block callback at +0x19FC (the title's own wait work);
+             * 100 ms at most, then the original wait takes over. Idea from
+             * cdetv's conker-live-recompiled 0.1.4 (MIT); own code. */
+            if (dev && sem && xbox_Nv2aExecSleep()) {
+                static int said;
+                uint32_t fence = MEM32(esp + 4);
+                if (!said++)
+                    fprintf(stderr, "[D3D] GPU-time wait sleeps (CLX_EXEC_SLEEP=0 spins)\n");
+                if ((int32_t)(MEM32(dev + 0x2C) - fence) > 0 && !MEM32(dev + 0x19FC))
+                    xbox_Nv2aWaitWord(sem, fence, 100);
+            }
             sub_0053C190_gen();
             clock_gettime(CLOCK_MONOTONIC, &t1);
             fs_add(FS_GAME_WAIT, (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000000ull
@@ -767,6 +787,67 @@ void sub_0004FF00(void)
     MEM32(pad + 0xA0) = l;
 }
 
+/* ── NaN points kept out of the collision tree (Windmill freeze) ──
+ *
+ * 0x00355B40 (stdcall, arg 0 = tree) drains a queue of 32-byte entries
+ * (tree+0x30 base, tree+0x34 count; a point xyzw at +0) into a tree, each
+ * one descending from the root to the child nearest its point (0x00354610).
+ * A point with a NaN is nearest to nothing: 0x00354610 hits the title's
+ * *(int*)0 = 1 assert -- a crash on the Xbox, a no-op here -- and returns
+ * the entry before the child array, and the descent loops on it forever,
+ * the picture frozen at full CPU. On Android a point in Windmill turns NaN
+ * ~5 s after the worm cutscene starts (xyz NaN, w 212.0) whether or not it
+ * is skipped; where the NaN comes from is not found yet. Such a point is
+ * put at the origin instead, and logged. */
+extern void sub_00355B40_gen(void);
+
+volatile unsigned g_clx_nan_fixes;              /* android.c's [mem] line */
+
+void sub_00355B40(void)
+{
+    static unsigned reported;
+    uint32_t tree = MEM32(esp + 4);
+    uint32_t base = MEM32(tree + 0x30), n = MEM32(tree + 0x34), i, k;
+
+    for (i = 0; i < n && i < 4096; i++) {
+        uint32_t e = base + i * 0x20;
+        float x = MEMF(e), y = MEMF(e + 4), z = MEMF(e + 8), w = MEMF(e + 12);
+        if (x == x && y == y && z == z && w == w)
+            continue;
+        g_clx_nan_fixes++;
+        if (reported < 8) {
+            reported++;
+            fprintf(stderr, "[nan] collision tree %08X entry %u/%u: point %08X %08X %08X %08X,"
+                            " +10 %08X +14 %08X, called from %08X; put at the origin\n",
+                    tree, i, n, MEM32(e), MEM32(e + 4), MEM32(e + 8), MEM32(e + 12),
+                    MEM32(e + 0x10), MEM32(e + 0x14), MEM32(esp));
+            if (reported == 1) {
+                /* The tree and the object the entry names, to find the field
+                 * that went NaN and from it the code that writes it. */
+                uint32_t objs[2] = { tree, MEM32(e + 0x10) }, o, j;
+                for (o = 0; o < 2; o++) {
+                    if (objs[o] < 0x10000 || objs[o] >= 0x04000000)
+                        continue;
+                    for (j = 0; j < 0x100; j += 0x20)
+                        fprintf(stderr, "[nan]   %08X+%02X: %08X %08X %08X %08X %08X %08X %08X %08X\n",
+                                objs[o], j, MEM32(objs[o] + j), MEM32(objs[o] + j + 4),
+                                MEM32(objs[o] + j + 8), MEM32(objs[o] + j + 12),
+                                MEM32(objs[o] + j + 16), MEM32(objs[o] + j + 20),
+                                MEM32(objs[o] + j + 24), MEM32(objs[o] + j + 28));
+                }
+                for (j = 0; j < 0x400; j += 4) {
+                    uint32_t v = MEM32(esp + j);
+                    if (v >= 0x00011000 && v < 0x0048CF40)
+                        fprintf(stderr, "[nan]   stack +%03X: %08X\n", j, v);
+                }
+            }
+        }
+        for (k = 0; k < 4; k++)
+            MEMF(e + k * 4) = 0.0f;
+    }
+    sub_00355B40_gen();
+}
+
 /* ── Diagnostics for 0.62's crash: a tree node with a garbage link ───────
  *
  * 0x00355430 (cdecl: node, value) reads [node+0x10] and then [that+0x100];
@@ -876,6 +957,41 @@ void sub_00355430(void)
         fflush(stderr);
     }
     sub_00355430_gen();
+}
+
+/* ── Nearest-node search: keep a failed result inside its array ────────────
+ *
+ * 0x00354610 (base, query; count in ebx) picks the node nearest a query
+ * transform, returning base + best*32. When no entry is closer than FLT_MAX
+ * (best stays -1) it returns base - 32 and executes `mov dword ptr [0], 1`
+ * (the title's own debug break).
+ *
+ * The earth worm's bone palette holds a transform whose x/y/z are NaN
+ * (0xFFC00000, w = 212.0). Every distance is then NaN, best stays -1, and the
+ * caller at 0x00355C40 walks out of the array: node 0x01D7EA30 ->
+ * 0x01D7EA10 -> 0x3F00 -> 0x3EE0 -> 0xFFFFFFE0, which faults (or, with a
+ * RAM mirror, loops forever). The same crash reproduces with the official
+ * Windows and Linux builds.
+ *
+ * Treat the failed search as "use the first entry": it is inside the array,
+ * its loop counters are valid, and the walk terminates normally. Restore
+ * address 0 as well -- the generated assert overwrites the fake TIB/SEH head
+ * that lives there.
+ */
+extern void sub_00354610_gen(void);
+
+void sub_00354610(void)
+{
+    uint32_t base = MEM32(esp + 4);
+    uint32_t count = ebx;
+    uint32_t zero = MEM32(0);
+
+    sub_00354610_gen();
+    if (eax != base - 0x20)
+        return;                         /* an entry was found */
+    MEM32(0) = zero;
+    if (count && base >= 0x00010000u && base < 0x04000000u)
+        eax = base;
 }
 
 /* ── Debug probe: failed async reads (CLX_IO_PROBE=1) ─────────
@@ -1085,6 +1201,8 @@ void clx_camera_curve_mouse(int on)
         { 0.6f, 0.6f }, { 0.8f, 0.8f }, { 1.0f, 1.0f },
     };
     int i;
+    if (!!on == saved)
+        return;
     if (on) {
         if (!saved) {
             for (i = 0; i < 6; i++) {
@@ -1147,8 +1265,7 @@ void sub_002F99A0(void)
     int free_cam = g_clx.cam_free, invert_y = g_clx.cam_invert;   /* the menu changes them */
     uint32_t cam = ecx, cfg, inp = eax, ret = MEM32(esp);
     int32_t ry = 0;
-    float saved = 0.0f, follow = 0.0f, kk;
-    float mouse_yaw = 0.0f, mouse_pitch = 0.0f, gyro_right = 0.0f;
+    float saved = 0.0f, saved_yaw = 0.0f, follow = 0.0f, kk, ky = 1.0f, gyro_right = 0.0f;
     int mouse_on = 0, gyro = 0;
 
     if (k < 0.0f) {
@@ -1191,13 +1308,14 @@ void sub_002F99A0(void)
         other = ret == 0x0003CB1Cu ? 0 : ret;
     }
     if (ret != 0x0003CB1Cu && ret != 0x002FBC10u) {
-        /* Vehicles keep the title's tuning. The slingshot's aim keeps
-         * camera_invert_y: stick and gyro share it (clx_aim_inverted) and
-         * it stacks with the game's own Invert Aim (pause Options). */
-        free_cam = 0, kk = 1.0f;
-        if (ret != 0x002BBB54u)
-            invert_y = 0;
+        /* Invert too: the slingshot's aim has the game's own "Invert Aim"
+         * (pause Options). Flipping it here sent shots the other way
+         * (user report, 0.45 with camera_invert_y=1). Vehicles keep the
+         * title's tuning as well. */
+        free_cam = 0, kk = 1.0f, invert_y = 0;
         clx_mouse_set_mode(0);
+        if (ret == 0x002BBB54u)              /* the slingshot's aim: aim_speed */
+            kk = ky = (float)g_clx.aim_speed / 100.0f;
     } else {
         int pan = ret == 0x002FBC10u;   /* frying pan / first-person aim */
         clx_mouse_set_mode(pan ? 2 : 1);
@@ -1207,9 +1325,12 @@ void sub_002F99A0(void)
                 fprintf(stderr, "[cam] player camera (0x0003CB17): pitch x%g, auto-follow %s\n",
                         (double)k, free_cam ? "off" : "on");
         } else {
-            /* The pan's aim camera keeps the title's tuning and
-             * camera_invert_y (34bc6fe); the mouse stick is fed into it. */
-            free_cam = 0, kk = 1.0f;
+            /* The aim camera (slingshot, frying pan, bat) keeps the title's
+             * tuning (aim_speed scales it). camera_invert_y applies here
+             * too (the user's request, 2026-11-05; off since 0.48). The
+             * game's own Invert Aim (pause Options) stacks with it. */
+            free_cam = 0;
+            kk = ky = (float)g_clx.aim_speed / 100.0f;
         }
         /* clx_mouse.c adds the mouse deflection to the pad report itself, so
          * every camera/aim user sees it exactly like the right stick. This
@@ -1218,7 +1339,7 @@ void sub_002F99A0(void)
         if (cam >= 0x10000u && cam < 0x03FFF000u &&
             cfg >= 0x10000u && cfg < 0x03FFF000u &&
             (pan || !MEM32(cam + 0x80))) {
-            mouse_on = clx_mouse_take(cam, &mouse_yaw, &mouse_pitch);
+            mouse_on = clx_mouse_camera_active();
             if (mouse_on && !pan)
                 free_cam = 1;                /* no swing-back while the mouse drives it */
         }
@@ -1261,7 +1382,8 @@ void sub_002F99A0(void)
                     g_clx.gyro_invert_x != 0, g_clx.gyro_invert_y != 0);
         gyro_right = last_add;
     }
-    if (cfg < 0x00010000u || cfg >= 0x04000000u || (kk == 1.0f && !free_cam && !invert_y)) {
+    if (cfg < 0x00010000u || cfg >= 0x04000000u ||
+        (kk == 1.0f && ky == 1.0f && !free_cam && !invert_y)) {
         sub_002F99A0_gen();
         clx_gyro_step(cam, ret, gyro, gyro_right);
         return;
@@ -1294,11 +1416,17 @@ void sub_002F99A0(void)
             if (lo < 0.0f && lo > -60.0f) MEMF(cfg + 0x18) = lo - 10.0f;
             if (hi > 0.0f && hi < 70.0f) MEMF(cfg + 0x1C) = hi + 10.0f;
         }
-        saved = MEMF(cfg);
+        /* aim_speed (clx_options.txt, the menu): +0 pitch and +4 yaw speed
+         * of the aim camera's settings scaled for the call. The rates are
+         * linear in them, so it works for the stick and for anything mapped
+         * onto the stick (a gyro mapper). Issue 17, item 2. */
+        saved = MEMF(cfg); saved_yaw = MEMF(cfg + 4);
         MEMF(cfg) = saved * kk;
+        MEMF(cfg + 4) = saved_yaw * ky;
         sub_002F99A0_gen();
         clx_gyro_step(cam, ret, gyro, gyro_right);
         MEMF(cfg) = saved;
+        MEMF(cfg + 4) = saved_yaw;
         if (free_cam) {
             MEMF(cfg + 0x0C) = r0; MEMF(cfg + 0x10) = r1;
             MEMF(cfg + 0x18) = lo; MEMF(cfg + 0x1C) = hi;
@@ -1487,7 +1615,7 @@ void sub_00056050(void)
     }
 }
 
-/* ── Hor+ 16:9 (CLX_ASPECT=16:9, aspect=16:9 in clx_options.txt) ──
+/* ── Hor+ 16:9 / 21:9 (CLX_ASPECT, aspect= in clx_options.txt) ──
  *
  * Conker renders 4:3 only (see main.c). 0x003FB030 (ecx = a camera context;
  * [0x0084B868] is the current one) rebuilds the context's projection every
@@ -1497,11 +1625,12 @@ void sub_00056050(void)
  * 4/3 x 10/11), near +0x10C, far +0x110. The projection goes to +0x90 and
  * the frustum planes (0x003FAE90, the culling) come from the same
  * parameters. For a full-screen 640x480 perspective context the wrapper
- * multiplies the aspect by 4/3 for the call only: the projection and the
- * culling both widen (Hor+: same vertical view, more to the sides), and the
- * game's own logic keeps reading the 4:3 aspect. The renderer presents the
- * 640x480 surfaces at 16:9 with square pixels (RECOMP_WIDESCREEN=1, set by
- * main.c with CLX_ASPECT=16:9). 2D (HUD, menus, movies) stays full width,
+ * multiplies the aspect by the wide ratio over 4:3 (4/3 for 16:9, 7/4 for
+ * 21:9) for the call only: the projection and the culling both widen (Hor+:
+ * same vertical view, more to the sides), and the game's own logic keeps
+ * reading the 4:3 aspect. The renderer presents the 640x480 surfaces at the
+ * wide aspect with square pixels (RECOMP_WIDESCREEN=1 and xbox_wide_ratio,
+ * set by main.c from CLX_ASPECT). 2D (HUD, menus, movies) stays full width,
  * so it is stretched. Same idea as antoxa2584x's NFSU1 0.2 "Hor+ 16:9"
  * (their game layer: ideas only); Conker's addresses found with a RAM search
  * for projection matrices, gdb access watchpoints and the disassembly. */
@@ -1532,8 +1661,10 @@ static void aspect_log(uint32_t ctx, float aspect, int rewrote)
 void sub_003FB030(void)
 {
     static int shown = -1, persist = -1;
-    static struct { uint32_t ctx; float mine; } tab[16];
-    int horplus = g_clx.aspect169;      /* aspect= / CLX_ASPECT; the menu changes it */
+    /* Per widened context: the game's own aspect and the value we wrote. */
+    static struct { uint32_t ctx; float game, mine; } tab[16];
+    int mode = g_clx.aspect;            /* aspect= / CLX_ASPECT; the menu changes it */
+    float k = clx_aspect_ratio(mode) * 0.75f;
     uint32_t c = ecx;
     float a;
 
@@ -1541,31 +1672,32 @@ void sub_003FB030(void)
         const char *e = getenv("CLX_HORPLUS_PERSIST");
         persist = !(e && *e == '0');
     }
-    if (shown != horplus) {
-        shown = horplus;
-        fprintf(stderr, "[aspect] %s\n", horplus ? "16:9 Hor+" : "4:3");
+    if (shown != mode) {
+        shown = mode;
+        fprintf(stderr, "[aspect] %s%s\n", clx_aspect_name(mode), mode ? " Hor+" : "");
     }
-    if (!horplus && c && persist) {
+    if (!mode && c && persist) {
         /* Back to 4:3: a context this wrapper widened gets the game's aspect
          * again (the value it holds is still ours), and leaves the table. */
         int i;
         for (i = 0; i < 16; i++)
             if (tab[i].ctx == c) {
                 if (MEMF(c + 0x108) == tab[i].mine)
-                    MEMF(c + 0x108) = tab[i].mine * 0.75f;
+                    MEMF(c + 0x108) = tab[i].game;
                 tab[i].ctx = 0;
                 break;
             }
     }
-    if (!horplus || !c || (MEM8(c + 8) & 3)
+    if (!mode || !c || (MEM8(c + 8) & 3)
             || MEMF(c + 0xDC) != 640.0f || MEMF(c + 0xE0) != 480.0f) {
         sub_003FB030_gen();
         return;
     }
     if (persist) {
         /* Keep the widened aspect in the context, so code that reads it
-         * outside this call (culling) sees 16:9 too. A small table of the
-         * values we wrote: widen only an aspect the game set itself. */
+         * outside this call (culling) sees it too. A small table of the
+         * values we wrote: widen only an aspect the game set itself, and
+         * rewiden from the game's value when the menu changes 16:9 / 21:9. */
         int i, slot = -1;
         a = MEMF(c + 0x108);
         for (i = 0; i < 16; i++)
@@ -1576,8 +1708,10 @@ void sub_003FB030(void)
             tab[slot].ctx = c;
             tab[slot].mine = 0.0f;
         }
-        if (a != tab[slot].mine) {
-            tab[slot].mine = a * (4.0f / 3.0f);
+        if (a != tab[slot].mine)
+            tab[slot].game = a;
+        if (a != tab[slot].game * k) {
+            tab[slot].mine = tab[slot].game * k;
             MEMF(c + 0x108) = tab[slot].mine;
             aspect_log(c, a, 1);
         } else {
@@ -1587,7 +1721,7 @@ void sub_003FB030(void)
         return;
     }
     a = MEMF(c + 0x108);
-    MEMF(c + 0x108) = a * (4.0f / 3.0f);
+    MEMF(c + 0x108) = a * k;
     sub_003FB030_gen();
     MEMF(c + 0x108) = a;
 }
@@ -1932,4 +2066,64 @@ void sub_00030BC0(void)
     if (clx_pause_fix() && (int32_t)MEM32(ecx + 0x48) >= 1)
         MEM32(ecx + 0x48) += MEM32(0x007FA208u);
     sub_00030BC0_gen();
+}
+
+/* ── Vignette off (vignette=0 / CLX_VIGNETTE=0) ──
+ *
+ * In the levels and the pub the game darkens the screen's edges: an overlay
+ * object drawn by 0x0015CAF0 (cdecl, the object at [esp+4]; called through
+ * the overlay types' tables from 0x00587880 on) as a 320x240 quad at the
+ * origin with two layers, a copy of the screen (texture id 0xFFFFFFFE) and
+ * the edge mask (0xFE), in a neutral dark grey. Object: +0x2C x, y, w, h
+ * (floats), +0x4D..+0x4F colour B G R, +0x68 layer count, +0x6C the layers'
+ * texture ids. With the setting off that one overlay is not drawn; a tinted
+ * one (the red flash when Conker is hurt) is drawn as ever. The object
+ * layout is from giacomozama's live-and-recompiled (GPL-3; facts only, no
+ * code taken). Same XBE, same addresses. */
+extern void sub_0015CAF0_gen(void);
+
+void sub_0015CAF0(void)
+{
+    uint32_t o = MEM32(esp + 4);
+    uint32_t bgr;
+
+    if (!g_clx.vignette && o && MEM32(o + 0x68) == 2 && MEM32(o + 0x6C) == 0xFFFFFFFEu
+        && MEM32(o + 0x70) == 0xFEu && MEMF(o + 0x2C) == 0.0f && MEMF(o + 0x30) == 0.0f
+        && MEMF(o + 0x34) == 320.0f && MEMF(o + 0x38) == 240.0f
+        && ((bgr = MEM32(o + 0x4C) >> 8) & 0xFF) == ((bgr >> 8) & 0xFF)
+        && ((bgr >> 8) & 0xFF) == ((bgr >> 16) & 0xFF)) {
+        esp += 4;                               /* ret; the caller pops the argument */
+        return;
+    }
+    sub_0015CAF0_gen();
+}
+
+/* ── Distant grass sways too (grass_wind=1 / CLX_GRASS_WIND, default on) ──
+ *
+ * 0x001A9540 draws one grass patch. A near patch binds the wind vertex
+ * program (handle at [0x006B89A4]: the blades bend with time and away from
+ * the player); a patch fading out with distance binds a plain transform
+ * ([0x006B89DC]) and so stands still. Both read the same vertices and
+ * constants, so the fading patches get the wind program for the call: only
+ * the handle the fading path reads changes; the fade itself (texture factor,
+ * alpha reference) stays. Found by Mabec Games in their live-and-recompiled
+ * branch (GPL-3; the handle addresses only, no code taken). */
+extern void sub_001A9540_gen(void);
+static int s_grass_logged;
+
+void sub_001A9540(void)
+{
+    uint32_t wind = MEM32(0x006B89A4u), fade = MEM32(0x006B89DCu);
+
+    if (!g_clx.grass_wind || !wind) {
+        sub_001A9540_gen();
+        return;
+    }
+    if (!s_grass_logged) {
+        s_grass_logged = 1;
+        fprintf(stderr, "[grass] distant grass drawn with the wind program (grass_wind=1)\n");
+    }
+    MEM32(0x006B89DCu) = wind;
+    sub_001A9540_gen();
+    MEM32(0x006B89DCu) = fade;
 }

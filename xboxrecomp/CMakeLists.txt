@@ -39,6 +39,22 @@ add_subdirectory(src/d3d)
 
 option(XBOXRECOMP_VULKAN "Build the Vulkan renderer (nv2a_vk) instead of OpenGL" OFF)
 
+# Windows with MinGW (not MSVC): the pushbuffer executor and its OpenGL renderer
+# instead of the D3D8 -> D3D11 layer. The D3D11 layer is for titles that link
+# Microsoft's D3D8 API; a title that runs the real D3D library (lifted, hardware
+# level) needs the executor, and only the OpenGL renderer implements it.
+option(XBOXRECOMP_WIN_GL "Windows: OpenGL pushbuffer renderer (MinGW)" OFF)
+if(WIN32 AND XBOXRECOMP_WIN_GL)
+    set(XBOXRECOMP_GL_BACKEND ON)
+    # The lifted title reaches device registers through the MMIO accessors, as on
+    # POSIX hosts, not through page faults.
+    add_compile_definitions(XBOXRECOMP_MMIO_ACCESSORS=1)
+elseif(NOT WIN32)
+    set(XBOXRECOMP_GL_BACKEND ON)
+else()
+    set(XBOXRECOMP_GL_BACKEND OFF)
+endif()
+
 # The Vulkan build on the Switch links mesa-switch's NVK. switch-sdl2 brings
 # switch-mesa's EGL/GL, a second copy of Mesa's utilities: strip them from
 # SDL2::SDL2 here, before the subdirectories find it (SDL is only the audio
@@ -77,7 +93,7 @@ add_subdirectory(src/video)
 # Renderer for the pushbuffer executor (Linux, macOS, Switch): OpenGL, or
 # Vulkan with XBOXRECOMP_VULKAN=ON. Windows keeps its D3D11 path.
 option(XBOXRECOMP_DEKO3D "Also build the deko3d renderer nv2a_dk (Switch, with XBOXRECOMP_VULKAN)" OFF)
-if(NOT WIN32)
+if(XBOXRECOMP_GL_BACKEND)
     if(XBOXRECOMP_VULKAN)
         add_subdirectory(src/nv2a_vk)
         if(NINTENDO_SWITCH AND XBOXRECOMP_DEKO3D)
@@ -102,7 +118,7 @@ target_link_libraries(xboxrecomp INTERFACE
     xbox_nv2a
     xbox_video
 )
-if(NOT WIN32)
+if(XBOXRECOMP_GL_BACKEND)
     if(XBOXRECOMP_VULKAN)
         target_link_libraries(xboxrecomp INTERFACE xbox_nv2a_vk)
         if(TARGET xbox_nv2a_dk)

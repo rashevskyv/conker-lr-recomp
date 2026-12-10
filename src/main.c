@@ -10,6 +10,7 @@
  * looked for:
  *   Windows/Linux: $NFSU2_GAME_DIR, else ./game
  *   Switch:        sdmc:/switch/clx/game
+ *   Android:       /sdcard/ConkerLR/game (src/android.c)
  */
 
 #ifdef _WIN32
@@ -25,6 +26,7 @@
 #include <string.h>
 
 #include <xbox/xboxrecomp.h>
+#include "platform/mingw_env.h"   /* setenv on MinGW */
 
 #ifdef __SWITCH__
 /* libnx lives in switch_nx.c: <switch.h> and the Win32 vocabulary collide. */
@@ -73,6 +75,9 @@ extern void xbox_path_init(const char *game_dir, const char *save_dir);
 #if defined(__SWITCH__)
 #  define NFSU2_DEFAULT_GAME_DIR "sdmc:/switch/clx/game"
 #  define NFSU2_DEFAULT_SAVE_DIR "sdmc:/switch/clx/save"
+#elif defined(__ANDROID__)
+#  define NFSU2_DEFAULT_GAME_DIR "/storage/emulated/0/ConkerLR/game"
+#  define NFSU2_DEFAULT_SAVE_DIR "/storage/emulated/0/ConkerLR/save"
 #else
 #  define NFSU2_DEFAULT_GAME_DIR "game"
 #  define NFSU2_DEFAULT_SAVE_DIR NULL
@@ -157,6 +162,86 @@ static void install_crash_reporter(void)
 #elif defined(__SWITCH__)
 /* The CPU exception handler is in switch_nx.c; it calls print_guest_state. */
 static void install_crash_reporter(void) {}
+#elif defined(__ANDROID__)
+/* Bionic has execinfo only from API 33: the unwinder and dladdr instead.
+ * Each frame is printed as library+offset, which addr2line (or
+ * llvm-symbolizer) turns into a function with the unstripped libmain.so
+ * that android/build.sh keeps in out/android/symbols/. */
+#include <dlfcn.h>
+#include <ucontext.h>
+#include <unwind.h>
+
+typedef struct { void **pc; int n, max; } UnwindState;
+
+static _Unwind_Reason_Code unwind_frame(struct _Unwind_Context *ctx, void *arg)
+{
+    UnwindState *st = (UnwindState *)arg;
+    uintptr_t pc = _Unwind_GetIP(ctx);
+    if (pc && st->n < st->max)
+        st->pc[st->n++] = (void *)pc;
+    return st->n < st->max ? _URC_NO_REASON : _URC_END_OF_STACK;
+}
+
+static void print_host_frame(const char *what, void *pc)
+{
+    Dl_info di;
+    if (dladdr(pc, &di) && di.dli_fname) {
+        const char *lib = strrchr(di.dli_fname, '/');
+        fprintf(stderr, "    %-4s %p  %s+0x%lx", what, pc, lib ? lib + 1 : di.dli_fname,
+                (unsigned long)((uintptr_t)pc - (uintptr_t)di.dli_fbase));
+        if (di.dli_sname)
+            fprintf(stderr, "  (%s+0x%lx)", di.dli_sname,
+                    (unsigned long)((uintptr_t)pc - (uintptr_t)di.dli_saddr));
+        fprintf(stderr, "\n");
+    } else {
+        fprintf(stderr, "    %-4s %p\n", what, pc);
+    }
+}
+
+static void crash_signal(int sig, siginfo_t *si, void *uc)
+{
+    static const char *const names[] = { [SIGSEGV] = "SIGSEGV", [SIGBUS] = "SIGBUS",
+        [SIGILL] = "SIGILL", [SIGFPE] = "SIGFPE", [SIGABRT] = "SIGABRT" };
+    const char *const name = sig < (int)(sizeof names / sizeof *names) && names[sig]
+                           ? names[sig] : "signal";
+    extern const char *android_log_dir(void);
+    void *frames[48];
+    UnwindState st = { frames, 0, 48 };
+    int i;
+
+    fprintf(stderr, "\n[CRASH] %s (%d, code %d), fault addr %p (guest VA 0x%08X), thread %d\n",
+            name, sig, si->si_code, si->si_addr,
+            (uint32_t)((uintptr_t)si->si_addr - (uintptr_t)g_xbox_mem_offset), gettid());
+#if defined(__aarch64__)
+    {
+        const mcontext_t *mc = &((const ucontext_t *)uc)->uc_mcontext;
+        fprintf(stderr, "  host: pc=%llx lr=%llx sp=%llx\n", (unsigned long long)mc->pc,
+                (unsigned long long)mc->regs[30], (unsigned long long)mc->sp);
+        for (i = 0; i < 30; i += 3)
+            fprintf(stderr, "        x%-2d=%016llx x%-2d=%016llx x%-2d=%016llx\n",
+                    i, (unsigned long long)mc->regs[i], i + 1, (unsigned long long)mc->regs[i + 1],
+                    i + 2, (unsigned long long)mc->regs[i + 2]);
+        fprintf(stderr, "  host frames:\n");
+        print_host_frame("pc", (void *)(uintptr_t)mc->pc);
+        print_host_frame("lr", (void *)(uintptr_t)mc->regs[30]);
+    }
+#else
+    (void)uc;
+#endif
+    print_guest_state();
+    /* The host frames name the lifted function (sub_XXXXXXXX) that
+     * faulted -- the guest stack alone does not on a worker thread. */
+    _Unwind_Backtrace(unwind_frame, &st);
+    fprintf(stderr, "  host backtrace:\n");
+    for (i = 0; i < st.n; i++) {
+        char what[8];
+        snprintf(what, sizeof what, "#%02d", i);
+        print_host_frame(what, frames[i]);
+    }
+    fprintf(stderr, "[CRASH] report ends; the log is in %s\n", android_log_dir());
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
 #else
 #include <execinfo.h>
 
@@ -179,6 +264,9 @@ static void crash_signal(int sig, siginfo_t *si, void *uc)
     signal(sig, SIG_DFL);
     raise(sig);
 }
+#endif
+
+#if !defined(_WIN32) && !defined(__SWITCH__)
 
 static void install_crash_reporter(void)
 {
@@ -198,6 +286,9 @@ static void install_crash_reporter(void)
     sigaction(SIGBUS, &sa, NULL);
     sigaction(SIGILL, &sa, NULL);
     sigaction(SIGFPE, &sa, NULL);
+#if defined(__ANDROID__)
+    sigaction(SIGABRT, &sa, NULL);      /* abort(): bionic's own checks */
+#endif
 }
 #endif
 
@@ -236,6 +327,11 @@ static void fatal(const char *msg)
     MessageBoxA(NULL, msg, "Conker: Live & Reloaded recomp", MB_ICONERROR);
 #elif defined(__SWITCH__)
     switch_error_dialog(msg, NULL);
+#elif defined(__ANDROID__)
+    extern const char *android_log_dir(void);
+    char text[1024];
+    snprintf(text, sizeof text, "%s\n\nLog: %s/clx_log.txt", msg, android_log_dir());
+    SDL_ShowSimpleMessageBox(0x10, "Conker: Live & Reloaded recomp", text, NULL);
 #else
     SDL_ShowSimpleMessageBox(0x10, "Conker: Live & Reloaded recomp", msg, NULL);
 #endif
@@ -255,6 +351,10 @@ void clx_scale_apply(void)
     nv2a_vk_scale_pct = g_clx.scale_handheld;
 #endif
 }
+#endif
+#if defined(_WIN32) && defined(CLX_PC_GL)
+/* win32_compat.c (POSIX hosts) pins the guest to one CPU; not needed here. */
+void xbox_guest_pin(int interrupt) { (void)interrupt; }
 #endif
 void xbox_guest_pin(int interrupt);   /* win32_compat.c: the Xbox's one CPU */
 void xbox_gil_enter(void);             /* kernel_bridge.c: the guest lock */
@@ -296,6 +396,39 @@ int main(int argc, char **argv)
     switch_shutdown();
     return rc;
 }
+#elif defined(__ANDROID__)
+#include <pthread.h>
+void android_boot(void);   /* android.c: the log in Downloads, folders, clx_env.txt */
+
+/* SDL's Java thread has a small stack for recompiled code; the game gets a
+ * thread with one like a desktop main thread's, as on the Switch. */
+static void *game_thread(void *arg)
+{
+    *(int *)arg = game_main();
+    return NULL;
+}
+
+/* SDLActivity (in the ":game" process) loads libmain.so and calls this. */
+__attribute__((visibility("default"))) int SDL_main(int argc, char **argv)
+{
+    pthread_attr_t attr;
+    pthread_t th;
+    int rc = 1;
+
+    (void)argc;
+    (void)argv;
+    android_boot();
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 16u * 1024 * 1024);
+    if (pthread_create(&th, &attr, game_thread, &rc) == 0)
+        pthread_join(th, NULL);
+    else
+        fprintf(stderr, "[FATAL] cannot start the game thread\n");
+    printf("[android] game ended (%d)\n", rc);
+    /* The runtime's state (the guest's address space, its threads) cannot
+     * start twice in one process: end it, the launcher's process stays. */
+    exit(rc);
+}
 #else
 int main(int argc, char **argv)
 {
@@ -326,7 +459,7 @@ static int game_main(void)
      *   RECOMP_VBLANK      the linked D3D waits on its vblank ISR every frame
      *   RECOMP_AC97_READY  DirectSound needs the codec present to create; "plain"
      *                      is the variant that needs no fault handling */
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(CLX_PC_GL)
     if (!getenv("RECOMP_VBLANK"))     _putenv("RECOMP_VBLANK=1");
     if (!getenv("RECOMP_AC97_READY")) _putenv("RECOMP_AC97_READY=plain");
     if (!getenv("RECOMP_USB"))        _putenv("RECOMP_USB=1");
@@ -335,6 +468,12 @@ static int game_main(void)
     setenv("RECOMP_AC97_READY", "plain", 0);
     setenv("RECOMP_USB", "1", 0);       /* the pad is on the MCPX's OHCI */
     setenv("RECOMP_PB_EXEC", "1", 0);   /* the title draws through NV2A */
+    {   /* CLX_EXEC_SLEEP=0: the executor's idle pass and the GPU-time wait
+         * spin/yield as before (RECOMP_EXEC_SLEEP, xbox_memory_layout.c) */
+        const char *e = getenv("CLX_EXEC_SLEEP");
+        if (e && *e)
+            setenv("RECOMP_EXEC_SLEEP", e, 1);
+    }
     /* The executor's off-screen batch cull (an NFSU2 speed-up) dropped draws
      * in Burnout 3; off until checked on this title. */
     setenv("RECOMP_CULL", "0", 0);
@@ -347,6 +486,7 @@ static int game_main(void)
     /* clx_options.txt (on the Switch read earlier, by switch_nx.c's boot);
      * the render scale goes to the renderer that starts later. */
     clx_options_load();
+    fs_target_fps(g_clx.fps60 ? 60 : 30);   /* Android: the performance hints' budget */
     if (!getenv("RECOMP_GL_SCALE") && g_clx.scale_handheld != 100) {
         char k[16];
         snprintf(k, sizeof k, "%.2f", g_clx.scale_handheld / 100.0);
@@ -361,12 +501,12 @@ static int game_main(void)
      * (clx_menu.c, which also keeps it from the title); RECOMP_PAD_MASK=0
      * would give it back to the title. */
     setenv("RECOMP_PAD_MASK", "0x20", 0);
-    usb_gamepad_hook = clx_menu_hook;
     {
         extern void clx_mouse_report(uint8_t *report);
         usb_gamepad_mouse_hook = clx_mouse_report;
     }
 #endif
+    usb_gamepad_hook = clx_pad_hook;      /* damage rumble, the menu (clx_rumble.c) */
     /* button_glyphs (clx_buttons.c): the Xbox icon textures drawn in the
      * chosen pad's style; nothing hooked for the title's own Xbox icons. */
     if (g_clx.glyphs) {
@@ -379,12 +519,14 @@ static int game_main(void)
      * the same with the flag on or off (Linux frames, 2026-10-21). The
      * toolkit's default 16:9 stretched the 4:3 picture by 4/3. 4:3 with side
      * bars is right; RECOMP_WIDESCREEN=1 in clx_env.txt stretches again.
-     * CLX_ASPECT=16:9 (aspect=16:9 in clx_options.txt) is a real 16:9: the
-     * game's projection is widened (Hor+, recomp_manual.c sub_003FB030) and
-     * presented at 16:9 with square pixels. */
+     * CLX_ASPECT=16:9 or 21:9 (aspect= in clx_options.txt) is a real wide
+     * picture: the game's projection is widened (Hor+, recomp_manual.c
+     * sub_003FB030) and presented at that aspect with square pixels. */
     {
-        const char *asp = getenv("CLX_ASPECT");
-        setenv("RECOMP_WIDESCREEN", asp && strcmp(asp, "16:9") == 0 ? "1" : "0", 0);
+        extern volatile float xbox_wide_ratio;      /* kernel_xbox.c */
+        setenv("RECOMP_WIDESCREEN", g_clx.aspect ? "1" : "0", 0);
+        if (g_clx.aspect)
+            xbox_wide_ratio = clx_aspect_ratio(g_clx.aspect);
     }
     /* CLX_SKIP_INTRO=1 (Switch default): the boot movie, the Microsoft Game
      * Studios logo and the multiplayer montage in BootIntro.xmv, is swapped
@@ -473,7 +615,7 @@ static int game_main(void)
         /* nic: NFSU2 only */
     }
 
-#ifndef _WIN32
+#if !defined(_WIN32) || defined(CLX_PC_GL)
     /* The GPU renderer (NFSU2_GL=0 falls back to the executor's CPU one). */
     {
         const char *gl = getenv("NFSU2_GL");

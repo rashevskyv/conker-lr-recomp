@@ -12,12 +12,25 @@
  * pad plugged into the PC drives this one.
  */
 #include "usb_gamepad.h"
+#include "../platform/mingw_env.h"
 #include "../kernel/nv2a_backend.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 
 #include <string.h>
+#include <stdatomic.h>
+
+/* Serialize report sampling and mutable script/hook state. */
+static atomic_flag report_lock = ATOMIC_FLAG_INIT;
+static void report_enter(void)
+{
+    while (atomic_flag_test_and_set_explicit(&report_lock, memory_order_acquire)) { }
+}
+static void report_leave(void)
+{
+    atomic_flag_clear_explicit(&report_lock, memory_order_release);
+}
 
 /* ---- descriptors ------------------------------------------------------- */
 
@@ -420,12 +433,15 @@ static void pad_live(int dev, unsigned long now)
         spec[strcspn(spec, "\r\n")] = 0;
         {   /* parse one step through the script parser */
             PadStep saved[PAD_SCRIPT_MAX];
-            const char *old = getenv("RECOMP_PAD_SCRIPT");
+            const char *prior = getenv("RECOMP_PAD_SCRIPT");
+            char *old = prior ? strdup(prior) : NULL;
+            if (prior && !old) break;
             memcpy(saved, s_script_steps[0], sizeof saved);
             setenv("RECOMP_PAD_SCRIPT", spec, 1);
             pad_script_parse(0);
             if (old) setenv("RECOMP_PAD_SCRIPT", old, 1);
             else unsetenv("RECOMP_PAD_SCRIPT");
+            free(old);
             if (s_script_count[0] == 1) {
                 PadStep st = s_script_steps[0][0];
                 memcpy(s_script_steps[0], saved, sizeof saved);
@@ -506,12 +522,15 @@ int usb_gamepad_connected(int dev)
         || xbox_InputGetState((DWORD)dev, &state) == 0;
 }
 
+static unsigned long s_pulse_end[USB_GAMEPADS];
+static void rumble_send(int dev);
+
 /* A port's overlay menu (usb_gamepad.h): sees every report of pad 1 before
  * the title and may change it. */
 void (*usb_gamepad_hook)(uint8_t *report, unsigned host_buttons);
 void (*usb_gamepad_mouse_hook)(uint8_t *report);
 
-int usb_gamepad_report(int dev, uint8_t *out, int max)
+static int gamepad_report_locked(int dev, uint8_t *out, int max)
 {
     XBOX_INPUT_STATE state;
     const XBOX_GAMEPAD *g;
@@ -601,6 +620,8 @@ int usb_gamepad_report(int dev, uint8_t *out, int max)
 done:
     if (dev == 0 && usb_gamepad_hook)
         usb_gamepad_hook(out, host);
+    if (s_pulse_end[dev])
+        rumble_send(dev);           /* a usb_gamepad_pulse ends */
     if (dev == 0 && usb_gamepad_mouse_hook)
         usb_gamepad_mouse_hook(out);
     if (dev == 0) {                 /* RECOMP_LAT_TRACE: a change starts a measurement */
@@ -613,19 +634,35 @@ done:
     return 20;
 }
 
+int usb_gamepad_report(int dev, uint8_t *out, int max)
+{
+    int result;
+    if (dev < 0 || dev >= USB_GAMEPADS || !out || max < 20)
+        return 0;
+    report_enter();
+    result = gamepad_report_locked(dev, out, max);
+    report_leave();
+    return result;
+}
+
 /* ---- the output report ------------------------------------------------- */
 
-void usb_gamepad_output(int dev, const uint8_t *data, int len)
+/* The title's motor speeds, and a port's pulse on top (usb_gamepad_pulse):
+ * the host pad gets the stronger of the two on each motor. */
+static uint16_t s_title_l[USB_GAMEPADS], s_title_r[USB_GAMEPADS];
+static uint16_t s_pulse_l[USB_GAMEPADS], s_pulse_r[USB_GAMEPADS];
+
+static void rumble_send(int dev)
 {
     static int trace = -1;
     static uint16_t last_l[USB_GAMEPADS] = { 0xFFFF, 0xFFFF };
     static uint16_t last_r[USB_GAMEPADS] = { 0xFFFF, 0xFFFF };
     XBOX_VIBRATION vib;
 
-    if (len < 6 || data[0] != 0x00 || data[1] < 6)
-        return;
-    vib.wLeftMotorSpeed  = (uint16_t)(data[2] | (data[3] << 8));
-    vib.wRightMotorSpeed = (uint16_t)(data[4] | (data[5] << 8));
+    if (s_pulse_end[dev] && (long)(GetTickCount() - s_pulse_end[dev]) >= 0)
+        s_pulse_end[dev] = s_pulse_l[dev] = s_pulse_r[dev] = 0;
+    vib.wLeftMotorSpeed  = s_title_l[dev] > s_pulse_l[dev] ? s_title_l[dev] : s_pulse_l[dev];
+    vib.wRightMotorSpeed = s_title_r[dev] > s_pulse_r[dev] ? s_title_r[dev] : s_pulse_r[dev];
     /* The title resends the same speeds every frame or so; the host call
      * can be an IPC (Switch hid), so only changes go out. */
     if (vib.wLeftMotorSpeed == last_l[dev] && vib.wRightMotorSpeed == last_r[dev])
@@ -640,4 +677,25 @@ void usb_gamepad_output(int dev, const uint8_t *data, int len)
         fflush(stderr);
     }
     xbox_InputSetState((DWORD)dev, &vib);
+}
+
+void usb_gamepad_output(int dev, const uint8_t *data, int len)
+{
+    if (len < 6 || data[0] != 0x00 || data[1] < 6)
+        return;
+    s_title_l[dev] = (uint16_t)(data[2] | (data[3] << 8));
+    s_title_r[dev] = (uint16_t)(data[4] | (data[5] << 8));
+    rumble_send(dev);
+}
+
+void usb_gamepad_pulse(int dev, uint16_t left, uint16_t right, unsigned ms)
+{
+    if (dev < 0 || dev >= USB_GAMEPADS)
+        return;
+    s_pulse_l[dev] = left;
+    s_pulse_r[dev] = right;
+    s_pulse_end[dev] = (unsigned long)GetTickCount() + ms;
+    if (!s_pulse_end[dev])
+        s_pulse_end[dev] = 1;
+    rumble_send(dev);
 }
