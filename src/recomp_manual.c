@@ -1743,3 +1743,50 @@ void sub_002D9FD0(void)
     }
     sub_002D9FD0_gen();
 }
+
+/* Mid-function 60 fps hooks, inserted into the lifted code by
+ * tools/fps60_patch.py. All act only at fps=60 on a one-tick frame
+ * ([0x7FA20C] = 1); a two-tick frame is the console's own. */
+static int clx_fps60_tick(int *state, const char *env)
+{
+    return g_clx.fps60 && MEM32(0x007FA20Cu) == 1 && clx_fix_on(state, env);
+}
+
+/* Ground drag: speed [chr+0x110] x 0.9 once a frame, while the walking push
+ * scales with the frame time, so walkers got half their speed (the Windmill
+ * beetles never left their stumps). A one-tick frame takes sqrt(0.9).
+ * Found by giacomozama (e4766ab). */
+void clx_fps60_ground_drag(uint32_t chr, float *speed)
+{
+    static int on = -1, said;
+    if (!clx_fps60_tick(&on, "CLX_FIX_GROUND_DRAG"))
+        return;
+    *speed = MEMF(chr + 0x110) * sqrtf(MEMF(0x00648E40u));
+    clx_fix_said(&said, "ground drag halved on one-tick frames");
+}
+
+/* Second half of the same beetle bug: the collision lifts a character out of a
+ * leaning floor and shoves it sideways by the same amount each frame, while the
+ * step forward is half as long. A mostly upward lift keeps half its sideways
+ * part. x and z are the new position, [chr+0x78] still the old one. */
+void clx_fps60_collision_lift(uint32_t chr, uint32_t *x_bits, uint32_t y_bits, float *z)
+{
+    static int on = -1, said;
+    float x, y, ox, oz, dx, dy, dz;
+
+    if (!clx_fps60_tick(&on, "CLX_FIX_GROUND_DRAG"))
+        return;
+    memcpy(&x, x_bits, 4);
+    memcpy(&y, &y_bits, 4);
+    ox = MEMF(chr + 0x78);
+    oz = MEMF(chr + 0x80);
+    dx = x - ox;
+    dy = y - MEMF(chr + 0x7C);
+    dz = *z - oz;
+    if (!(dy >= 1.0f && dy >= 3.0f * sqrtf(dx * dx + dz * dz)))
+        return;                                 /* a wall, or no lift */
+    x = ox + dx * 0.5f;
+    *z = oz + dz * 0.5f;
+    memcpy(x_bits, &x, 4);
+    clx_fix_said(&said, "floor lift keeps half its sideways shove");
+}
