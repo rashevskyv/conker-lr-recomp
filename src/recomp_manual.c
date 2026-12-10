@@ -1665,3 +1665,49 @@ void sub_001A9540(void)
     sub_001A9540_gen();
     MEM32(0x006B89DCu) = fade;
 }
+
+/* ── Fixes found by other ports of this game ──
+ * Same XBE, so the same addresses; each was checked in our lifted code. Written
+ * here from their descriptions (see THIRD_PARTY.md). Each fix has its own
+ * CLX_FIX_...=0 switch and logs the first time it acts. */
+static int clx_fix_on(int *state, const char *env)
+{
+    if (*state < 0) {
+        const char *e = getenv(env);
+        *state = !(e && *e == '0');
+    }
+    return *state;
+}
+
+static void clx_fix_said(int *said, const char *what)
+{
+    if (!*said) {
+        *said = 1;
+        fprintf(stderr, "[fix] %s\n", what);
+    }
+}
+
+/* A cutscene that starts part way into its timeline (start [0x7655F4] > 0)
+ * fires everything before its start on its first clock step: 0x501F0 (esi =
+ * slot) makes "last" [0x76F0F0] -1 once "now" [0x76F0F8] has left the start.
+ * At 60 fps the first step of 1/60 s can truncate to the start frame itself,
+ * the window is empty, and the dispatcher marks the opening as done: black
+ * picture or no voice. So "last" becomes -1 in that case too.
+ * Found by giacomozama (ec9c194) and Mabec Games / cdetv (0f4055e). */
+extern void sub_000501F0_gen(void);
+
+void sub_000501F0(void)
+{
+    static int on = -1, said;
+    uint32_t slot = esi, start;
+
+    sub_000501F0_gen();
+    if (!clx_fix_on(&on, "CLX_FIX_CUTSCENE_START") || slot > 1
+            || MEM8(0x0076F0E0u + slot) != 1 || MEM8(0x0076F0D8u + slot))
+        return;
+    start = MEM16(0x007655F4u);
+    if (start && MEM32(0x0076F0F0u + slot * 4) == start && MEM32(0x0076F0F8u + slot * 4) == start) {
+        MEM32(0x0076F0F0u + slot * 4) = 0xFFFFFFFFu;
+        clx_fix_said(&said, "cutscene still on its start frame: opening events kept");
+    }
+}
