@@ -714,6 +714,12 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-12-10 · Cheese with no eyes (deko3d): draws skipped for lack of DKSH. 9 DKSH added to the console; not yet seen in game.**
+  Run of 0.223.5d538c-dk: `8142 skipped (no DKSH)` in `clx_log_vk.txt`, 3 new texts in `sdmc:/switch/clx/missing/` (19:27), 6 older
+  ones (Nov 22) never compiled. All 9 compiled with `tools/deko3d/k1.py --glsl-dir <missing/> --uam /root/renut-tmnt/uam-build/uam`
+  and uploaded to `sdmc:/switch/clx/dksh/` (648 -> 657 files, SHA-1 read back); local copy `out-dksh-cheese/`. No new NRO.
+  A missing object on deko3d: check `skipped (no DKSH)` and `missing/` first. The shaders are read at boot, so restart the game.
+  Every new area can need more: compile `missing/` again after play.
 - **2026-12-10 · Six fixes from other ports on `deko3d-port` (452e6fa..5d538c8, local, not pushed; NRO `clx-deko3d-0.223.5d538c-dk.nro`, sha1 ac408103a1cd28ccfed2e43f87d52f8e35153de3, on the console with SHA-1 read back; not yet played).**
   Ported from `gbatemp17`: ground drag + floor lift, airborne substeps, weapon run speed (all fps=60), It's War exit, bullet sound,
   pause sound. Each has `CLX_FIX_<NAME>=0` and logs `[fix]`. Their four mid-function sites are in `tools/fix60_patch.py` (regen.sh runs
