@@ -715,7 +715,11 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 ## Findings
 
 - **2026-12-10 · Release v0.58.0 prepared, not published (waits for the owner's word in the building session). The cheese face works on the console (owner).**
-  Packages, notes and `publish.sh` in `E:\conker-data\release\r058`. Switch NRO `clx-deko3d-0.58.0-dk.nro` sha1 21c910b9e9eb2d505a2001725cbcc9cdec908355
+  Packages, notes and `publish.sh` in `E:\conker-data\release\r058`. Switch NRO `clx-deko3d-0.58.0-dk.nro` sha1 c4ba440e8f6a21d03520132049752027bc18a7e1
+  (`waitpush.sh` uploads it when the console's FTP answers). **Gate before `publish.sh`:** its log must show `663 DKSH read from romfs:/dksh/`
+  and no skipped draws at the cheese; then change the "has not been run" line in the notes.
+  **To port next (0.57 has them, deko3d does not):** the dispatch-lock lend (autosave freeze, `kernel_hal.c`/`kernel_bridge.c`/`kernel_rtl.c`),
+  the wait-timeout/DPC ordering fix (`kernel_bridge.c`), damage rumble (`clx_rumble.c`), language, aim speed, vignette, grass wind, 21:9.
   with 663 DKSH in romfs (`0ec811f`: romfs first, SD `dksh/` adds). The set: the console's 657 + every `vkprog.bin` we have + `missing/`
   (`r058/shaders.sh`; WSL copy `/root/clx-async/dksh-build/romfs`). DKSH are game-derived: in the NRO only, never in git.
   Public source = local branches `rel058` (public main + 10 Vulkan-line commits) and `rel058-dk` (one squash of this branch's code on top,
