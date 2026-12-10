@@ -714,6 +714,14 @@ it, so a full regen with the current toolkit is the fix (verify it is in functio
 
 ## Findings
 
+- **2026-12-10 · Six fixes from other ports on `deko3d-port` (452e6fa..5d538c8, local, not pushed; NRO `clx-deko3d-0.223.5d538c-dk.nro`, sha1 ac408103a1cd28ccfed2e43f87d52f8e35153de3, on the console with SHA-1 read back; not yet played).**
+  Ported from `gbatemp17`: ground drag + floor lift, airborne substeps, weapon run speed (all fps=60), It's War exit, bullet sound,
+  pause sound. Each has `CLX_FIX_<NAME>=0` and logs `[fix]`. Their four mid-function sites are in `tools/fix60_patch.py` (regen.sh runs
+  it after `fps60_patch.py`). Not ported: the cutscene start and barn roof fixes, because this branch has its own (`[fps60]`,
+  `CLX_FPS60_FIX=0`). Build: `/root/clx-async/{src,gen,build}`, LIFT_ONLY regen with `/root/clx/xboxrecomp` (LAHF grep = 1), ELF
+  `/root/clx/elf/clx-deko3d-ac408103.elf`. 60 fps under deko3d: the 0.217 console log shows interval 2 -> 1 and the ticks fix active,
+  but `[fps1]` median 30 (max 60): the mode works, the speed is not there. This branch reads `aspect=21:9` as 4:3.
+
 - **2026-11-22 · deko3d frame meter and early flush (`nv2a_dk.c`; builds, NOT run).** `dk_flip` now calls `dkQueueFlush` right after the scene submit,
   before the acquire (as hcu does), so the GPU starts the scene at once. `CLX_DK_EARLYFLUSH=0` in `clx_env.txt` turns it off (log line `early flush on|off`).
   One `[ft]` line per 60 flips in `clx_log*.txt`: average ms per flip of `total` (flip to flip), `fence` (wait for the GPU in frame_next), `submit`, `flush`,
