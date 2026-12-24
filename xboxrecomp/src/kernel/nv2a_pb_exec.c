@@ -1502,6 +1502,9 @@ static uint32_t linear_twin(uint32_t fmt)
     case 0x1A: return 0x20;                /* A8L8      -> LIN_A8L8      */
     case 0x28: return 0x17;                /* G8B8      -> LIN_G8B8      */
     case 0x29: return 0x16;                /* R8B8      -> LIN_R8B8      */
+    case 0x3A: return 0x3F;                /* A8B8G8R8  -> LIN_A8B8G8R8  */
+    case 0x3B: return 0x40;                /* B8G8R8A8  -> LIN_B8G8R8A8  */
+    case 0x3C: return 0x41;                /* R8G8B8A8  -> LIN_R8G8B8A8  */
     default:   return fmt;                 /* already linear, or unhandled */
     }
 }
@@ -1609,13 +1612,9 @@ static int sample_texture(const Texture *t, uint32_t u, uint32_t v, uint32_t *ar
     case 0x1F:                                      /* LIN_A8 */
         *argb = ((uint32_t)p[u] << 24) | 0x00FFFFFFu;
         return 1;
-    case 0x1B: {                                    /* LIN_AL8 */
-        uint32_t a = p[u] >> 4, l = p[u] & 0x0F;
-        a |= a << 4;
-        l |= l << 4;
-        *argb = (a << 24) | (l << 16) | (l << 8) | l;
+    case 0x1B:                                      /* LIN_AL8: one byte, all four */
+        *argb = (uint32_t)p[u] * 0x01010101u;
         return 1;
-    }
 
     /* 16-bit two-channel: the first named channel is the high byte, as in
      * the 32-bit formats. A8L8 was magenta (no decode): Conker: Live &
