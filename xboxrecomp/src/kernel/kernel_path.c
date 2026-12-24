@@ -33,6 +33,23 @@ static int match_prefix(const char* path, const char* prefix)
     return i;
 }
 
+/* The path the title asked for, once for a run of the same one: Conker looks
+ * the disc's root up again and again (51,245 equal lines in one player's log),
+ * and each line is a write to the log file. */
+static void log_path(const char* path)
+{
+    static volatile unsigned last;
+    unsigned h = 5381;
+    const char* p;
+
+    for (p = path; *p; p++)
+        h = h * 33 + (unsigned char)*p;
+    if (h == last)
+        return;
+    last = h;
+    fprintf(stderr, "  [PATH] %s\n", path);
+}
+
 /* A device-path translation rule, shared by both backends. */
 typedef struct {
     const char* prefix;     /* Xbox path prefix (backslash form)         */
@@ -457,7 +474,7 @@ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, D
     return TRUE;
 
 translate:
-    fprintf(stderr, "  [PATH] %s\n", xbox_path);
+    log_path(xbox_path);
     fflush(stderr);
     {
         WCHAR remainder_wide[MAX_PATH];
@@ -729,7 +746,7 @@ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, D
 
     /* The request as the title made it; the [FILE] line after the open pairs
      * with it, the same as on the Win32 backend. */
-    fprintf(stderr, "  [PATH] %s\n", xbox_path);
+    log_path(xbox_path);
 
     {
         int digit = xbox_partition_device_digit(xbox_path, 0);
