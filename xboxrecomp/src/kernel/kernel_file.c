@@ -28,6 +28,7 @@
 #include <sys/statvfs.h>
 #include <dirent.h>
 #include <fnmatch.h>
+#include <pthread.h>
 #endif
 
 /* Get the ANSI path from OBJECT_ATTRIBUTES (platform-independent). */
@@ -972,6 +973,112 @@ static int handle_stat(HANDLE h, int fd, struct stat *st)
 #endif
 }
 
+/* ==== Save files ====
+ *
+ * A title replaces a save in place: open with truncation, write, close. What
+ * stops it in between -- a failed write, the process ending (HOME -> Close, a
+ * crash, an exit that pauses every thread), the power -- left an empty or
+ * partial file where a good save had been. So the old file waits beside the
+ * new one as "<name>.bak" until the new one is complete; a .bak found later
+ * means the last replace never finished, and it goes back.
+ *
+ * Each step is logged ("[save] ..."), for reports of lost saves.
+ * tools/recomp/test_save_replace.py.
+ *
+ * ponytail: one replace at a time is guarded; a second one open beside it is
+ * written in place, as before. Make s_save an array if a title does that. */
+static pthread_mutex_t s_save_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    char   path[MAX_PATH];      /* [0]: a replace is under way */
+    HANDLE h;
+    size_t wrote;
+    DWORD  t0;                  /* GetTickCount at the open */
+    int    failed, kept;
+} s_save;
+
+static int is_save(const char *host_path)
+{
+    return host_path && strcasestr(host_path, "/UDATA/") != NULL;
+}
+
+static const char *save_name(const char *host_path)
+{
+    return strcasestr(host_path, "/UDATA/") + 7;
+}
+
+/* Is a save being written? The Switch's exit waits for it. */
+int xbox_save_busy(void) { return *(volatile char *)s_save.path != 0; }
+
+/* Before a save is opened or looked at; `replace`: the open truncates it. */
+static void save_before_open(const char *path, int replace)
+{
+    char bak[MAX_PATH + 8];
+    struct stat st;
+
+    snprintf(bak, sizeof(bak), "%s.bak", path);
+    pthread_mutex_lock(&s_save_lock);
+    if (!s_save.path[0]) {
+        if (stat(bak, &st) == 0) {
+            unlink(path);           /* Horizon's rename wants the name free */
+            fprintf(stderr, "[save] %s: the last write never finished; the save"
+                            " before it %s\n", save_name(path),
+                    rename(bak, path) == 0 ? "is back" : "could NOT be put back");
+        }
+        if (replace) {
+            s_save.h = NULL;
+            s_save.wrote = 0;
+            s_save.t0 = GetTickCount();
+            s_save.failed = 0;
+            s_save.kept = stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0
+                          && rename(path, bak) == 0;
+            snprintf(s_save.path, sizeof(s_save.path), "%s", path);
+        }
+    }
+    pthread_mutex_unlock(&s_save_lock);
+}
+
+/* The replace ended: its file is closed, or never opened. */
+static void save_finish(void)
+{
+    char bak[MAX_PATH + 8];
+
+    pthread_mutex_lock(&s_save_lock);
+    snprintf(bak, sizeof(bak), "%s.bak", s_save.path);
+    if (s_save.wrote && !s_save.failed) {
+        fprintf(stderr, "[save] %s: %zu bytes written, open for %u ms\n", save_name(s_save.path),
+                s_save.wrote, (unsigned)(GetTickCount() - s_save.t0));
+        if (s_save.kept && unlink(bak) != 0)
+            fprintf(stderr, "[save] %s: errno %d\n", save_name(bak), errno);
+    } else {
+        fprintf(stderr, "[save] %s: write FAILED after %zu bytes%s\n",
+                save_name(s_save.path), s_save.wrote,
+                !s_save.kept ? "" :
+                (unlink(s_save.path), rename(bak, s_save.path)) == 0
+                    ? "; the save before it is back" : "; the save before it is in .bak");
+    }
+    s_save.h = NULL;
+    s_save.path[0] = '\0';
+    pthread_mutex_unlock(&s_save_lock);
+}
+
+/* After the open: err 0 or its errno. */
+static void save_after_open(const char *path, HANDLE h, int fd, int err)
+{
+    struct stat st;
+
+    if (s_save.path[0] && !s_save.h && strcmp(s_save.path, path) == 0) {
+        if (err)
+            save_finish();
+        else
+            s_save.h = h;
+    } else if (!err && fstat(fd, &st) == 0) {
+        fprintf(stderr, "[save] %s: opened, %lld bytes\n", save_name(path), (long long)st.st_size);
+    }
+    if (err && err != ENOENT)
+        fprintf(stderr, "[save] %s: open FAILED, errno %d\n", save_name(path), err);
+}
+/* ==== end of save files ==== */
+
 NTSTATUS __stdcall xbox_NtCreateFile(
     PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
     PXBOX_OBJECT_ATTRIBUTES ObjectAttributes, PXBOX_IO_STATUS_BLOCK IoStatusBlock,
@@ -990,7 +1097,10 @@ NTSTATUS __stdcall xbox_NtCreateFile(
         return STATUS_OBJECT_PATH_NOT_FOUND;
     }
 
-    int fd;
+    int fd, save = !(CreateOptions & XBOX_FILE_DIRECTORY_FILE) && is_save(host_path);
+    if (save)
+        save_before_open(host_path, CreateDisposition == XBOX_FILE_SUPERSEDE ||
+                                    CreateDisposition == XBOX_FILE_OVERWRITE_IF);
     if (CreateOptions & XBOX_FILE_DIRECTORY_FILE) {
         if (CreateDisposition == XBOX_FILE_CREATE || CreateDisposition == XBOX_FILE_OPEN_IF)
             mkdir(host_path, 0755);   /* EEXIST is fine */
@@ -1020,6 +1130,8 @@ NTSTATUS __stdcall xbox_NtCreateFile(
         NTSTATUS st = e == ENOENT ? xbox_missing_path_status(host_path)
                                   : errno_to_status(e);
         XBOX_TRACE(XBOX_LOG_FILE, "NtCreateFile FAILED: %s (errno=%d)", host_path, e);
+        if (save)
+            save_after_open(host_path, NULL, -1, e);
         if (IoStatusBlock) {
             IoStatusBlock->Status = st;
             IoStatusBlock->Information = 0;
@@ -1029,6 +1141,8 @@ NTSTATUS __stdcall xbox_NtCreateFile(
 
     *FileHandle = w32_open_handle(fd, host_path);
     movie_opened(*FileHandle, host_path, strlen(host_path));
+    if (save)
+        save_after_open(host_path, *FileHandle, fd, 0);
     if (IoStatusBlock) {
         IoStatusBlock->Status = STATUS_SUCCESS;
         IoStatusBlock->Information = (CreateDisposition == XBOX_FILE_CREATE) ? 2 : 1;
@@ -1066,6 +1180,9 @@ NTSTATUS __stdcall xbox_NtReadFile(
 
     ssize_t n = host_read(fd, Buffer, Length);
     if (n < 0) {
+        if (is_save(w32_handle_path(FileHandle)))
+            fprintf(stderr, "[save] %s: read FAILED, errno %d\n",
+                    save_name(w32_handle_path(FileHandle)), errno);
         XBOX_TRACE(XBOX_LOG_FILE, "NtReadFile(handle=%p) errno=%d", FileHandle, errno);
         IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
         IoStatusBlock->Information = 0;
@@ -1103,6 +1220,12 @@ NTSTATUS __stdcall xbox_NtWriteFile(
         lseek(fd, (off_t)ByteOffset->QuadPart, SEEK_SET);
 
     ssize_t n = host_write(fd, Buffer, Length);
+    if (FileHandle == s_save.h) {
+        if (n > 0)
+            s_save.wrote += (size_t)n;
+        if (n < (ssize_t)Length)
+            s_save.failed = 1;
+    }
     if (n < 0) {
         XBOX_TRACE(XBOX_LOG_FILE, "NtWriteFile(handle=%p) errno=%d", FileHandle, errno);
         IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
@@ -1122,9 +1245,14 @@ NTSTATUS __stdcall xbox_NtClose(HANDLE Handle)
 {
     XBOX_TRACE(XBOX_LOG_FILE, "NtClose(handle=%p)", Handle);
     if (Handle && Handle != INVALID_HANDLE_VALUE) {
+        int save = Handle == s_save.h;
         movie_closed(Handle);
         xbox_dir_forget(Handle);
+        if (save && fsync(w32_handle_fd(Handle)) != 0)
+            fprintf(stderr, "[save] %s: fsync errno %d\n", save_name(s_save.path), errno);
         CloseHandle(Handle);
+        if (save)
+            save_finish();
         return STATUS_SUCCESS;
     }
     return STATUS_INVALID_HANDLE;
@@ -1137,6 +1265,10 @@ NTSTATUS __stdcall xbox_NtDeleteFile(PXBOX_OBJECT_ATTRIBUTES ObjectAttributes)
     if (!xbox_path || !xbox_translate_path(xbox_path, host_path, MAX_PATH))
         return STATUS_OBJECT_PATH_NOT_FOUND;
     XBOX_TRACE(XBOX_LOG_FILE, "NtDeleteFile: %s", host_path);
+    if (is_save(host_path)) {
+        save_before_open(host_path, 0);     /* no .bak left to come back later */
+        fprintf(stderr, "[save] %s: deleted by the title\n", save_name(host_path));
+    }
     if (unlink(host_path) == 0) return STATUS_SUCCESS;
     if (rmdir(host_path)  == 0) return STATUS_SUCCESS;
     return STATUS_OBJECT_NAME_NOT_FOUND;
@@ -1333,6 +1465,8 @@ NTSTATUS __stdcall xbox_NtQueryFullAttributesFile(
     const char* xbox_path = get_xbox_path(ObjectAttributes);
     if (!xbox_path || !xbox_translate_path(xbox_path, host_path, MAX_PATH))
         return STATUS_OBJECT_PATH_NOT_FOUND;
+    if (is_save(host_path))
+        save_before_open(host_path, 0);
     if (stat(host_path, &st) != 0)
         return errno == ENOENT ? xbox_missing_path_status(host_path)
                                : errno_to_status(errno);
