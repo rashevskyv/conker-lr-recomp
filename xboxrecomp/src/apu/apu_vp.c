@@ -118,13 +118,23 @@ static uint32_t voice_get_mask(MCPXAPUState *d, uint16_t voice_handle,
            ctz32(mask);
 }
 
+/* Atomic per field. The frame thread writes a voice's envelope phase and
+ * count while the title's methods (VOICE_OFF, PAUSE, RELEASE) arrive on its
+ * own thread and write other fields of the same words. A plain read-modify-
+ * write lost one of the two: a VOICE_OFF landing in between came back active,
+ * and DirectSound's StopEx waited for a voice that played on (xboxrecomp
+ * de1bd61). */
 static void voice_set_mask(MCPXAPUState *d, uint16_t voice_handle,
                            hwaddr offset, uint32_t mask, uint32_t val)
 {
     hwaddr voice = d->regs[NV_PAPU_VPVADDR] + voice_handle * NV_PAVS_SIZE;
-    uint32_t v = ldl_le_phys(address_space_memory, voice + offset) & ~mask;
-    stl_le_phys(address_space_memory, voice + offset,
-                v | ((val << ctz32(mask)) & mask));
+    volatile LONG *p = (volatile LONG *)apu_phys(voice + offset);
+    LONG old, upd;
+
+    do {
+        old = *p;
+        upd = (LONG)(((uint32_t)old & ~mask) | ((val << ctz32(mask)) & mask));
+    } while (InterlockedCompareExchange(p, upd, old) != old);
 }
 
 /* ============================================================
@@ -197,9 +207,6 @@ static void set_hrir_coeff_tar(MCPXAPUState *d, int channel, int coeff_idx,
 static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
 {
     unsigned int slot;
-
-    d->regs[NV_PAPU_FEDECMETH] = method;
-    d->regs[NV_PAPU_FEDECPARAM] = argument;
     unsigned int selected_handle, list;
 
     switch (method) {
@@ -504,10 +511,17 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
 
     case SE2FE_IDLE_VOICE:
         if (d->regs[NV_PAPU_FETFORCE1] & NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE) {
+            /* The trapped method, for the ISR. Only a trap writes these: the
+             * title's PIO writes run on its own thread while the ISR reads
+             * them, and the hardware decodes nothing while trapped. */
+            d->regs[NV_PAPU_FEDECMETH] = method;
+            d->regs[NV_PAPU_FEDECPARAM] = argument;
             d->regs[NV_PAPU_FECTL] &= ~NV_PAPU_FECTL_FEMETHMODE;
             d->regs[NV_PAPU_FECTL] |= NV_PAPU_FECTL_FEMETHMODE_TRAPPED;
             d->regs[NV_PAPU_FECTL] &= ~NV_PAPU_FECTL_FETRAPREASON;
             d->regs[NV_PAPU_FECTL] |= NV_PAPU_FECTL_FETRAPREASON_REQUESTED;
+            /* Once per trap; update_irq does not derive it from FECTL. */
+            qatomic_or(&d->regs[NV_PAPU_ISTS], NV_PAPU_ISTS_FETINTSTS);
             d->set_irq = true;
         }
         break;
@@ -577,6 +591,48 @@ uint64_t mcpx_apu_vp_read(void *opaque, hwaddr addr, unsigned int size)
     return 0;
 }
 
+/* The front end's method queue while it is trapped (xboxrecomp 875a825,
+ * fcf1dbb).
+ *
+ * On an idle voice the front end traps (SE2FE_IDLE_VOICE) and DirectSound's
+ * interrupt routine takes the voice out of its list, then resumes the front
+ * end through FECTL. The hardware runs no method meanwhile: the title's
+ * methods wait in the PIO FIFO. Here they ran at once, on the title's own
+ * thread, beside the routine on another host thread. A VOICE_ON that put a
+ * new voice at the top of a list between the routine's read of the top and
+ * its write lost the voice: active, in no list, never played -- a level's
+ * music stopped for good. So while trapped the methods queue, and resuming
+ * the front end runs them in order. s_fe_lock makes "trapped? run : queue"
+ * one step against the trap being set and the queue being drained. */
+#define FE_QUEUE_MAX 4096
+static SRWLOCK  s_fe_lock = SRWLOCK_INIT;
+static uint32_t s_feq[FE_QUEUE_MAX][2];
+static int      s_feq_n;
+
+static bool fe_trapped(MCPXAPUState *d)
+{
+    return (qatomic_read(&d->regs[NV_PAPU_FECTL]) & NV_PAPU_FECTL_FEMETHMODE)
+           == NV_PAPU_FECTL_FEMETHMODE_TRAPPED;
+}
+
+/* Run the queued methods, in order. Call with s_fe_lock held. */
+static void fe_drain(MCPXAPUState *d)
+{
+    for (int i = 0; i < s_feq_n; i++)
+        fe_method(d, s_feq[i][0], s_feq[i][1]);
+    s_feq_n = 0;
+}
+
+/* FECTL was written: if the front end runs again, the methods the title
+ * sent while it was trapped run now. */
+void mcpx_apu_fe_resumed(MCPXAPUState *d)
+{
+    AcquireSRWLockExclusive(&s_fe_lock);
+    if (s_feq_n && !fe_trapped(d))
+        fe_drain(d);
+    ReleaseSRWLockExclusive(&s_fe_lock);
+}
+
 void mcpx_apu_vp_write(void *opaque, hwaddr addr, uint64_t val,
                         unsigned int size)
 {
@@ -589,8 +645,25 @@ void mcpx_apu_vp_write(void *opaque, hwaddr addr, uint64_t val,
         traced++;
         fprintf(stderr, "[APU-FE] %04X %08X\n", (unsigned)addr, (unsigned)val);
     }
-    /* Dispatch known methods through fe_method */
-    fe_method(d, (uint32_t)addr, (uint32_t)val);
+    AcquireSRWLockExclusive(&s_fe_lock);
+    /* The FECTL write stores "running" before mcpx_apu_fe_resumed takes the
+     * lock. A method that lands in between must not pass the queued ones. */
+    if (s_feq_n && !fe_trapped(d))
+        fe_drain(d);
+    if (fe_trapped(d) && s_feq_n < FE_QUEUE_MAX) {
+        s_feq[s_feq_n][0] = (uint32_t)addr;
+        s_feq[s_feq_n][1] = (uint32_t)val;
+        s_feq_n++;
+    } else {
+        if (s_feq_n == FE_QUEUE_MAX) {
+            static int warned;
+            if (!warned++)
+                fprintf(stderr, "[APU] front end trapped with %d methods queued;"
+                                " running the rest at once\n", s_feq_n);
+        }
+        fe_method(d, (uint32_t)addr, (uint32_t)val);
+    }
+    ReleaseSRWLockExclusive(&s_fe_lock);
 }
 
 /* ============================================================
@@ -1547,6 +1620,11 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
                 s_jamp[vv] = 0.0f;
             }
     }
+    /* Idle voices found by the walk: the first in walk order, and the first
+     * after the voice trapped last time. */
+    uint16_t first_idle = 0xFFFF, next_idle = 0xFFFF;
+    bool past_last = d->vp.idle_trap_last == 0xFFFF;
+
     memset(d->vp.sample_buf, 0, sizeof(d->vp.sample_buf));
     g_vp_voices_now = 0;
 
@@ -1557,6 +1635,7 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
         next = voice_list_regs[list].next;
 
         d->regs[current] = d->regs[top];
+        uint16_t prev = 0xFFFF;
 
         for (int i = 0; d->regs[current] != 0xFFFF; i++) {
             if (i >= MCPX_HW_MAX_VOICES) {
@@ -1568,15 +1647,72 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
             d->regs[next] = voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
                                NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
 
-            if (!voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
-                                NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)) {
-                fe_method(d, SE2FE_IDLE_VOICE, v);
+            bool idle = !voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
+                                        NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE);
+
+            /* A voice linked to itself (xboxrecomp f6bd4aa). DirectSound's
+             * idle-voice routine takes a stopped buffer's voices out by
+             * pointing the voice before them past them and linking each to
+             * itself. If the voice before was not the one it took for the
+             * predecessor, the removed voice stayed reachable and the walk
+             * went round it: the idle voices behind it never reported. An
+             * idle one is cut out of the list here, as the routine meant; an
+             * active one ends the walk. */
+            if (d->regs[next] == v) {
+                d->regs[next] = 0xFFFF;
+                if (idle) {
+                    static unsigned healed;
+                    AcquireSRWLockExclusive(&s_fe_lock);
+                    if (voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
+                                       NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE) == v) {
+                        if (prev == 0xFFFF)
+                            d->regs[top] = 0xFFFF;
+                        else
+                            voice_set_mask(d, prev, NV_PAVS_VOICE_TAR_PITCH_LINK,
+                                           NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE,
+                                           0xFFFF);
+                        if (++healed <= 20)
+                            fprintf(stderr, "[APU] list %d: idle voice %04X links to itself"
+                                            " but is still listed after %04X: unlinked (%u)\n",
+                                    list, v, prev, healed);
+                    }
+                    ReleaseSRWLockExclusive(&s_fe_lock);
+                    break;
+                }
+            }
+
+            if (idle) {
+                if (first_idle == 0xFFFF)
+                    first_idle = v;
+                if (past_last && next_idle == 0xFFFF)
+                    next_idle = v;
             } else {
                 /* Process voice directly (single-threaded) */
                 voice_process(d, mixbins, d->vp.sample_buf, v, list);
                 g_vp_voices_now++;
             }
+            if (v == d->vp.idle_trap_last)
+                past_last = true;
+            prev = v;
             d->regs[current] = d->regs[next];
+        }
+    }
+
+    /* One trap at a time (xboxrecomp 7fe4d49, 9a4ef85): a second idle voice in
+     * the same frame would overwrite FEDECPARAM before the ISR has read the
+     * first. Each frame takes the next idle voice after the one trapped last,
+     * wrapping round, so a voice the title leaves listed does not starve the
+     * others. Under s_fe_lock: a title method is either done before the trap
+     * or queued behind it (mcpx_apu_vp_write). */
+    {
+        uint16_t pick = next_idle != 0xFFFF ? next_idle : first_idle;
+        if (pick != 0xFFFF) {
+            AcquireSRWLockExclusive(&s_fe_lock);
+            if (!fe_trapped(d)) {
+                fe_method(d, SE2FE_IDLE_VOICE, pick);
+                d->vp.idle_trap_last = pick;
+            }
+            ReleaseSRWLockExclusive(&s_fe_lock);
         }
     }
     if (g_vp_voices_now > g_vp_voices_max)
@@ -1668,6 +1804,10 @@ void mcpx_apu_vp_reset(MCPXAPUState *d)
     memset(d->vp.hrtf_submix, 0, sizeof(d->vp.hrtf_submix));
     memset(d->vp.submix_headroom, 0, sizeof(d->vp.submix_headroom));
     memset(d->vp.voice_locked, 0, sizeof(d->vp.voice_locked));
+    d->vp.idle_trap_last = 0xFFFF;
+    AcquireSRWLockExclusive(&s_fe_lock);
+    s_feq_n = 0;
+    ReleaseSRWLockExclusive(&s_fe_lock);
     for (int v = 0; v < MCPX_HW_MAX_VOICES; v++) {
         hrtf_filter_init(&d->vp.filters[v].hrtf);
     }

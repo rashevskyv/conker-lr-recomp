@@ -74,11 +74,20 @@ extern void xbox_set_irq_line(uint32_t vector, int level);
 #define pci_irq_assert(dev)   xbox_set_irq_line(5, 1)
 #define pci_irq_deassert(dev) xbox_set_irq_line(5, 0)
 
+/* FETINTSTS is latched where the front end traps (fe_method), not derived
+ * from FECTL here: the driver's routine acks ISTS first and resumes the front
+ * end after, so its own ack latched the bit again and the next delivery
+ * handled the old FEDECMETH/FEDECPARAM a second time (xboxrecomp e0d2525).
+ *
+ * The lock makes "look at ISTS, set the line" one step. The frame thread
+ * raises while the driver's thread acks: without it the ack could lower the
+ * line after a trap had raised it, and a trapped front end that nobody hears
+ * of stops the sound for good. */
+static SRWLOCK s_irq_lock = SRWLOCK_INIT;
+
 static void update_irq(MCPXAPUState *d)
 {
-    if (d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE_TRAPPED) {
-        qatomic_or(&d->regs[NV_PAPU_ISTS], NV_PAPU_ISTS_FETINTSTS);
-    }
+    AcquireSRWLockExclusive(&s_irq_lock);
     if ((d->regs[NV_PAPU_IEN] & NV_PAPU_ISTS_GINTSTS) &&
         ((d->regs[NV_PAPU_ISTS] & ~NV_PAPU_ISTS_GINTSTS) &
          d->regs[NV_PAPU_IEN])) {
@@ -90,6 +99,7 @@ static void update_irq(MCPXAPUState *d)
         qatomic_and(&d->regs[NV_PAPU_ISTS], ~NV_PAPU_ISTS_GINTSTS);
         pci_irq_deassert(PCI_DEVICE(d));
     }
+    ReleaseSRWLockExclusive(&s_irq_lock);
 }
 
 /* ============================================================
@@ -166,6 +176,10 @@ void mcpx_apu_write(void *opaque, hwaddr addr, uint64_t val,
                                 " (SECTL=%08X FECTL=%08X)\n", sectl, fectl);
             }
         }
+        /* Methods the title sent while the front end was trapped run now
+         * (apu_vp.c mcpx_apu_vp_write). */
+        if (addr == NV_PAPU_FECTL)
+            mcpx_apu_fe_resumed(d);
         qemu_cond_broadcast(&d->cond);
         break;
     case NV_PAPU_FEMEMDATA:
