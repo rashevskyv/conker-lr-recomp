@@ -984,14 +984,16 @@ static int handle_stat(HANDLE h, int fd, struct stat *st)
  * stops it in between -- a failed write, the process ending (HOME -> Close, a
  * crash, an exit that pauses every thread), the power -- left an empty or
  * partial file where a good save had been. So the old file waits beside the
- * new one as "<name>.bak" until the new one is complete; a .bak found later
- * means the last replace never finished, and it goes back.
+ * new one as "<name>.recomp-old" until the new one is complete; one found
+ * later means the last replace never finished, and it goes back. The suffix is
+ * not ".bak": a copy that a player made by hand would replace the save.
  *
  * Each step is logged ("[save] ..."), for reports of lost saves.
  * tools/recomp/test_save_replace.py.
  *
  * ponytail: one replace at a time is guarded; a second one open beside it is
  * written in place, as before. Make s_save an array if a title does that. */
+#define SAVE_OLD ".recomp-old"
 static pthread_mutex_t s_save_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     char   path[MAX_PATH];      /* [0]: a replace is under way */
@@ -1017,10 +1019,10 @@ int xbox_save_busy(void) { return *(volatile char *)s_save.path != 0; }
 /* Before a save is opened or looked at; `replace`: the open truncates it. */
 static void save_before_open(const char *path, int replace)
 {
-    char bak[MAX_PATH + 8];
+    char bak[MAX_PATH + sizeof(SAVE_OLD)];
     struct stat st;
 
-    snprintf(bak, sizeof(bak), "%s.bak", path);
+    snprintf(bak, sizeof(bak), "%s" SAVE_OLD, path);
     pthread_mutex_lock(&s_save_lock);
     if (!s_save.path[0]) {
         if (stat(bak, &st) == 0) {
@@ -1045,10 +1047,10 @@ static void save_before_open(const char *path, int replace)
 /* The replace ended: its file is closed, or never opened. */
 static void save_finish(void)
 {
-    char bak[MAX_PATH + 8];
+    char bak[MAX_PATH + sizeof(SAVE_OLD)];
 
     pthread_mutex_lock(&s_save_lock);
-    snprintf(bak, sizeof(bak), "%s.bak", s_save.path);
+    snprintf(bak, sizeof(bak), "%s" SAVE_OLD, s_save.path);
     if (s_save.wrote && !s_save.failed) {
         fprintf(stderr, "[save] %s: %zu bytes written, open for %u ms\n", save_name(s_save.path),
                 s_save.wrote, (unsigned)(GetTickCount() - s_save.t0));
@@ -1059,7 +1061,7 @@ static void save_finish(void)
                 save_name(s_save.path), s_save.wrote,
                 !s_save.kept ? "" :
                 (unlink(s_save.path), rename(bak, s_save.path)) == 0
-                    ? "; the save before it is back" : "; the save before it is in .bak");
+                    ? "; the save before it is back" : "; the save before it is in " SAVE_OLD);
     }
     s_save.h = NULL;
     s_save.path[0] = '\0';
@@ -1253,8 +1255,13 @@ NTSTATUS __stdcall xbox_NtClose(HANDLE Handle)
         int save = Handle == s_save.h;
         movie_closed(Handle);
         xbox_dir_forget(Handle);
-        if (save && fsync(w32_handle_fd(Handle)) != 0)
+        if (save && fsync(w32_handle_fd(Handle)) != 0) {
+            /* The data did not reach the disk; any other errno is a file
+             * system that cannot flush, and the save counts. */
+            if (errno == EIO || errno == ENOSPC)
+                s_save.failed = 1;
             fprintf(stderr, "[save] %s: fsync errno %d\n", save_name(s_save.path), errno);
+        }
         CloseHandle(Handle);
         if (save)
             save_finish();
@@ -1271,7 +1278,7 @@ NTSTATUS __stdcall xbox_NtDeleteFile(PXBOX_OBJECT_ATTRIBUTES ObjectAttributes)
         return STATUS_OBJECT_PATH_NOT_FOUND;
     XBOX_TRACE(XBOX_LOG_FILE, "NtDeleteFile: %s", host_path);
     if (is_save(host_path)) {
-        save_before_open(host_path, 0);     /* no .bak left to come back later */
+        save_before_open(host_path, 0);     /* no old copy left to come back later */
         fprintf(stderr, "[save] %s: deleted by the title\n", save_name(host_path));
     }
     if (unlink(host_path) == 0) return STATUS_SUCCESS;

@@ -2,8 +2,8 @@
 
 Titles write a save by opening it with truncation, writing, closing. A failed
 write, or a process that ends in between, left an empty file where a good save
-had been. kernel_file.c now keeps the old file as <name>.bak until the new one
-is closed complete, and puts it back when it was not.
+had been. kernel_file.c now keeps the old file as <name>.recomp-old until the
+new one is closed complete, and puts it back when it was not.
 
 The test links the real src/kernel/kernel_file.c and plays the title's calls
 on a real \\UDATA folder; "killed" ends the process with the file open.
@@ -25,6 +25,7 @@ PROGRAM = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -44,7 +45,10 @@ static HANDLE open_it(const char *path, ACCESS_MASK access, ULONG disp, NTSTATUS
     return h;
 }
 
-/* save|fail|empty|kill|read PATH [TEXT] */
+static int fsync_err;                   /* linked with --wrap=fsync */
+int __wrap_fsync(int fd) { (void)fd; errno = fsync_err; return fsync_err ? -1 : 0; }
+
+/* save|fail|empty|kill|eio|einval|read PATH [TEXT] */
 int main(int argc, char **argv)
 {
     XBOX_IO_STATUS_BLOCK io;
@@ -71,6 +75,7 @@ int main(int argc, char **argv)
         xbox_NtWriteFile(h, NULL, NULL, NULL, &io, (void *)text, (ULONG)strlen(text), NULL);
     if (!strcmp(op, "kill"))
         _exit(0);
+    fsync_err = !strcmp(op, "eio") ? EIO : !strcmp(op, "einval") ? EINVAL : 0;
     xbox_NtClose(h);
     return 0;
 }
@@ -95,7 +100,7 @@ def test_save_replace(tmp_path):
                     '-I' + os.path.join(SRC, 'platform'), '-I' + SRC, str(c),
                     os.path.join(SRC, 'kernel', 'kernel_file.c'),
                     os.path.join(SRC, 'platform', 'win32_compat.c'),
-                    '-o', str(exe), '-lpthread', '-lm'], check=True)
+                    '-Wl,--wrap=fsync', '-o', str(exe), '-lpthread', '-lm'], check=True)
     slot = tmp_path / 'UDATA' / '4d530051' / 'slot'
     slot.mkdir(parents=True)
     save = str(slot / 'conker.bin')
@@ -114,9 +119,16 @@ def test_save_replace(tmp_path):
     do('empty')                             # the title's write never reached the file
     assert do('read') == 'two'
     do('kill', 'four')                      # written, not closed: not known complete
-    assert sorted(os.listdir(slot)) == ['conker.bin', 'conker.bin.bak']
+    assert sorted(os.listdir(slot)) == ['conker.bin', 'conker.bin.recomp-old']
     assert do('read') == 'two'
     assert os.listdir(slot) == ['conker.bin']
     do('kill', 'five')
     do('save', 'six')                       # the next save, with no read in between
     assert os.listdir(slot) == ['conker.bin'] and do('read') == 'six'
+    do('eio', 'seven')                      # the card refuses the data at the flush
+    assert os.listdir(slot) == ['conker.bin'] and do('read') == 'six'
+    do('einval', 'eight')                   # a file system without a flush: still a save
+    assert os.listdir(slot) == ['conker.bin'] and do('read') == 'eight'
+    (slot / 'conker.bin.bak').write_text('mine')    # a copy the player made by hand
+    do('save', 'nine')
+    assert do('read') == 'nine' and (slot / 'conker.bin.bak').read_text() == 'mine'
