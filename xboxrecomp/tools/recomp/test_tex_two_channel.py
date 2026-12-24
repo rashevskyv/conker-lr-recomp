@@ -68,10 +68,16 @@ int main(void) {
     check(0x17, 4, 1, 1, 0xFF007788u);
     check(0x29, 0, 1, 0, 0xFF330044u);      /* R8B8: R=33, B=44 */
     check(0x16, 4, 0, 0, 0xFF110022u);
-    /* AL8: high nibble alpha, low nibble luminance. */
+    /* AL8 (the NV2A's AY8): one byte, all four channels. */
     g_mem[0x100] = 0x3C; g_mem[0x101] = 0xF0;
-    check(0x01, 0, 0, 0, 0x33CCCCCCu);
-    check(0x1B, 2, 1, 0, 0xFF000000u);
+    check(0x01, 0, 0, 0, 0x3C3C3C3Cu);
+    check(0x1B, 2, 1, 0, 0xF0F0F0F0u);
+    /* Swizzled 32-bit in the other channel orders: as their linear twins. */
+    static const uint32_t w32[3] = {0xA1B2C3D4u, 0xB2C3D4A1u, 0xD4C3B2A1u};
+    memcpy(g_mem + 0x100, w32, sizeof w32);
+    check(0x3A, 0, 0, 0, 0xA1D4C3B2u);      /* A8B8G8R8 */
+    check(0x3B, 0, 1, 0, 0xA1D4C3B2u);      /* B8G8R8A8 */
+    check(0x3C, 0, 0, 1, 0xA1D4C3B2u);      /* R8G8B8A8 */
     return bad;
 }
 ''')
