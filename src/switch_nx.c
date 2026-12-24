@@ -1344,6 +1344,7 @@ static void clk_apply(void)
  *     that to hbloader); a title-takeover application that ends without it
  *     gets the error screen. It is sent here (ISelfController cmd 0). */
 void __appExit(void);                       /* libnx: closes its services */
+int xbox_save_busy(void);                   /* kernel_file.c */
 
 /* Every pthread of the process (SDL, Mesa, the toolkit's pthread users):
  * newlib's pthread_create goes through libnx's __syscall_thread_create,
@@ -1372,6 +1373,10 @@ static void switch_exit_now(void)
     uintptr_t entry;
     AppletType type;
 
+    /* A save being written gets up to 2 s: paused half way, it is thrown away
+     * at the next start (kernel_file.c puts the save before it back). */
+    for (i = 0; i < 200 && xbox_save_busy(); i++)
+        svcSleepThread(10000000ll);
     switch_saltynx_stop();
     clk_restore();
     printf("[switch] exit\n");

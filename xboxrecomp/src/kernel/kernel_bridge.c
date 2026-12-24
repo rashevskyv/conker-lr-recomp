@@ -1181,8 +1181,6 @@ static int  bridge_handle_is_async(uint32_t token);
 static void   bridge_write_handle(uint32_t handle_va, HANDLE h);
 static HANDLE bridge_take_handle(uint32_t token);
 
-void xbox_dir_forget(HANDLE h);   /* kernel_file.c */
-
 static void bridge_NtClose(void)
 {
     uint32_t raw_handle = STACK_ARG(0);
@@ -1197,10 +1195,9 @@ static void bridge_NtClose(void)
     /* Close real handles but skip fake/synthetic ones */
     if (raw_handle && raw_handle != 0xDEAD0001u && raw_handle != 0xBEEF0010u) {
         HANDLE h = bridge_take_handle(raw_handle);
-        if (h && h != INVALID_HANDLE_VALUE) {
-            xbox_dir_forget(h);          /* a directory's open enumeration */
-            CloseHandle(h);
-        }
+        if (h && h != INVALID_HANDLE_VALUE)
+            xbox_NtClose(h);             /* not CloseHandle: a save, a movie and a
+                                          * directory listing end there */
     }
     g_eax = 0; /* STATUS_SUCCESS */
 }
