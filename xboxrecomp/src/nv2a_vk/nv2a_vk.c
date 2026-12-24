@@ -5921,9 +5921,10 @@ static void vk_flip(void)
     static char dump_prefix[256];
     VkSurf *s = s_last;
     {   /* The executor knows which buffer is scanned out (g_nv2a_present_va,
-         * nv2a_pb_exec.c): the last surface drawn can be an offscreen pass. */
+         * nv2a_pb_exec.c): the last surface drawn can be an offscreen pass.
+         * The movie overlay's own flip shows the surface it just filled. */
         extern uint32_t g_nv2a_present_va;
-        VkSurf *p = g_nv2a_present_va ? surf_find(g_nv2a_present_va) : NULL;
+        VkSurf *p = g_nv2a_present_va && !s_overlay_flip ? surf_find(g_nv2a_present_va) : NULL;
         if (p)
             s = p;
     }

@@ -64,6 +64,16 @@ int main(void) {
     assert r.returncode == 0, r.stdout
 
 
+def test_overlay_flip_ignores_the_scanned_out_buffer():
+    """scan_present leaves g_nv2a_present_va set until the title's next flip.
+    A movie overlay frame shown in between must not turn into that buffer."""
+    for name in ('nv2a_vk', 'nv2a_dk'):
+        path = os.path.join(ROOT, 'src', name, name + '.c')
+        if os.path.exists(path):
+            assert re.search(r'g_nv2a_present_va && !s_overlay_flip\s*\?\s*surf_find',
+                             open(path, encoding='utf-8').read()), name
+
+
 def test_scan_due():
     """A loader that draws into the shown buffer without flips is presented."""
     cc = os.environ.get('CC') or shutil.which('cc') or shutil.which('gcc')
