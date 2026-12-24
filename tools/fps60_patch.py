@@ -16,6 +16,11 @@ import sys
 
 # (file, function, block label, anchor line, "before"/"after", call, prototype)
 SITES = [
+    # 0x2A7CBC: this frame's ticks (ecx), its length in microseconds at esp+0x10
+    ("recomp_0036.c", "sub_002A7B60", "loc_002A7CBC",
+     "fp_push((double)SMEM64(esp + 0x10)); /* fild */", "before",
+     "clx_fps60_ticks(&ecx, SMEM64(esp + 0x10));",
+     "extern void clx_fps60_ticks(uint32_t *ticks, int64_t us);"),
     # 0x2ED786: ground drag, between the multiply by 0.9 and the store
     ("recomp_0039.c", "sub_002ED170", "loc_002ED77E",
      "xmm0.f[0] = xmm0.f[0] * MEMF(0x648E40); /* mulss */", "after",

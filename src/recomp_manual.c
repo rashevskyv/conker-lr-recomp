@@ -1752,6 +1752,35 @@ static int clx_fps60_tick(int *state, const char *env)
     return g_clx.fps60 && MEM32(0x007FA20Cu) == 1 && clx_fix_on(state, env);
 }
 
+/* Frame timer 0x002A7B60, at 0x002A7CBC: this frame's ticks of 1/60 s
+ * (interval + late vblanks, capped at 60) and its length in microseconds.
+ * The vblank count is whole vblanks: between 30 and 60 fps the steps jump
+ * between 1 and 2 beside the real time and heads shake (issue 19). The ticks
+ * come from the length instead, rounded; the rest (half a tick at most) goes
+ * into the next frame. At least 1: the title divides by it. */
+void clx_fps60_ticks(uint32_t *ticks, int64_t us)
+{
+    static int on = -1, said;
+    static int64_t rest;                        /* millionths of a tick */
+    int64_t want, n;
+
+    if (MEM8(0x006C0268u) != 1 || us <= 0 || !clx_fix_on(&on, "CLX_FIX_TICKS")) {
+        rest = 0;
+        return;
+    }
+    want = (us < 1000000 ? us : 1000000) * 60 + rest;
+    n = (want + 500000) / 1000000;
+    if (n < 1)
+        n = 1;
+    if (n > 60)
+        n = 60;
+    rest = want - n * 1000000;
+    if (rest < -500000)
+        rest = -500000;
+    *ticks = (uint32_t)n;
+    clx_fix_said(&said, "60 fps: ticks from the frame time");
+}
+
 /* Ground drag: speed [chr+0x110] x 0.9 once a frame, while the walking push
  * scales with the frame time, so walkers got half their speed (the Windmill
  * beetles never left their stumps). A one-tick frame takes sqrt(0.9).
