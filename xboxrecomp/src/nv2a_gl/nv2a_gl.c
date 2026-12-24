@@ -789,12 +789,15 @@ static GLuint tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t h,
         gl_step_done("texture upload");
     } else {
         static const uint32_t magenta = 0xFFFF00FFu;
+        static uint8_t said[256];       /* once per format without the trace (magenta in a log) */
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_BGRA,
                      GL_UNSIGNED_BYTE, &magenta);
         tex_account(t, 4);
-        if (s_trace)
-            fprintf(stderr, "  [GL] texture 0x%08X format 0x%02X not decodable\n",
+        if (s_trace || !said[color & 0xFF]) {
+            said[color & 0xFF] = 1;
+            fprintf(stderr, "  [GL] texture 0x%08X format 0x%02X not decodable: magenta\n",
                     va, color);
+        }
     }
     return t->tex;
 }
