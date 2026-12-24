@@ -221,11 +221,16 @@ NTSTATUS __stdcall xbox_NtCreateFile(
             xbox_share_to_win32(ShareAccess), NULL, OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS, NULL);
     } else {
-        if (CreateOptions & XBOX_FILE_NO_INTERMEDIATE_BUFFERING)
+        DWORD access = xbox_access_to_win32(DesiredAccess);
+        /* Reads are synchronous here, so an uncached one waits out every disk
+         * stall on the title's thread: read-only files use the host's cache
+         * and its read-ahead (sp00nznet/xboxrecomp e73b1a35, MIT). */
+        if ((CreateOptions & XBOX_FILE_NO_INTERMEDIATE_BUFFERING)
+            && (access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA)))
             flags_and_attrs |= FILE_FLAG_NO_BUFFERING;
         if (FileAttributes & XBOX_FILE_ATTRIBUTE_READONLY)
             flags_and_attrs |= FILE_ATTRIBUTE_READONLY;
-        h = CreateFileW(win_path, xbox_access_to_win32(DesiredAccess),
+        h = CreateFileW(win_path, access,
             xbox_share_to_win32(ShareAccess), NULL,
             xbox_disposition_to_win32(CreateDisposition), flags_and_attrs, NULL);
     }
