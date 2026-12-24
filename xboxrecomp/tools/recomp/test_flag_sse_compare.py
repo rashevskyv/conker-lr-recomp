@@ -22,6 +22,17 @@ def test_lahf_after_ucomiss_loads_the_compare():
     assert 'lahf - load AH' not in code, code
 
 
+def test_cmovp_and_cmovnp_after_lahf_read_the_parity():
+    # ucomiss xmm0, xmm1; lahf; test ah, 0x44; mov eax, ebx; cmovnp eax, ecx; ret
+    # (Conker 0x00266E2B: without the move an unset timer counted as running,
+    # so every local match ended one second after it started.)
+    code = translate(bytes.fromhex('0f2ec1' '9f' 'f6c444' '8bc3' '0f4bc1' 'c3'))
+    assert '!RECOMP_PARITY8((_fa) & (_fb)))) eax = ecx; /* cmovnp */' in code, code
+    # the same with cmovp (Conker 0x0014402E)
+    code = translate(bytes.fromhex('0f2ec1' '9f' 'f6c444' '8bc3' '0f4ac1' 'c3'))
+    assert 'if (RECOMP_PARITY8((_fa) & (_fb))) eax = ecx; /* cmovp */' in code, code
+
+
 def test_jb_after_two_comiss_predecessors():
     # test ecx, ecx; jz alt; comiss xmm0, xmm1; jmp join;
     # alt: comiss xmm2, xmm0; join: jb +1; nop; ret
