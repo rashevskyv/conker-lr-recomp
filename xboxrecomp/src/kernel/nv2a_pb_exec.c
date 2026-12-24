@@ -1152,14 +1152,65 @@ static void scanout_note(void)
     nv2a_scanout_add(s_scanout, SCANOUT_MAX, start);
 }
 
+/* The back buffer copied into the buffer on the screen, with no flip.
+ *
+ * Conker: Live & Reloaded's loader never flips: each step draws a piece of
+ * the progress bar into the back buffer and copies that whole buffer into the
+ * one PCRTC_START points at, for seconds on end. The hardware shows it at the
+ * next vblank; presenting only at flips left the last game frame up, which
+ * looks like a freeze. So present the target of such a copy once the title
+ * has not flipped for 100 ms, at most every 33 ms. Only a copy (texture 0 is
+ * the other scanned-out buffer): PCRTC_START also points at the buffer of a
+ * scene still being drawn when that takes long, and showed it half done.
+ * RECOMP_SCANOUT_PRESENT=0 turns it off. */
+static ULONGLONG s_flip_ms;                 /* last flip, 0 = none yet */
+
+int nv2a_scan_due(uint32_t start, uint32_t va, ULONGLONG now, ULONGLONG flip,
+                  ULONGLONG shown)
+{
+    return flip && start && ((start ^ va) & 0x07FFFFFFu) == 0
+        && now - flip >= 100 && now - shown >= 33;
+}
+
+static void scan_present(uint32_t va)
+{
+    static ULONGLONG shown;
+    static int on = -1;
+    uint32_t start = *(volatile uint32_t *)
+        ((uint8_t *)xbox_GetMemoryOffset() + 0xFD600800u);
+    ULONGLONG now;
+
+    if (!s_backend || !s_backend->flip
+            || ((s_gpu.tex.offset ^ va) & 0x07FFFFFFu) == 0
+            || !nv2a_scanout_has(s_scanout, SCANOUT_MAX, s_gpu.tex.offset))
+        return;
+    now = GetTickCount64();
+    if (!nv2a_scan_due(start, va, now, s_flip_ms, shown))
+        return;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_SCANOUT_PRESENT");
+        on = !(e && *e == '0');
+        fprintf(stderr, "  [PB] drawing into the scanned-out buffer without flips: %s\n",
+                on ? "presented" : "not presented");
+    }
+    if (!on)
+        return;
+    shown = now;
+    g_nv2a_present_va = va;
+    s_backend->flip();
+}
+
 /* A batch drew into the current colour surface. */
 static void mark_drawn(void)
 {
+    uint32_t va = dma_resolve(s_gpu.color_offset);
+
     s_gpu.drawn_offset = s_gpu.color_offset;
     s_gpu.drawn_pitch = s_gpu.pitch;
-    if (nv2a_scanout_has(s_scanout, SCANOUT_MAX, dma_resolve(s_gpu.color_offset))) {
+    if (nv2a_scanout_has(s_scanout, SCANOUT_MAX, va)) {
         s_scan_drawn_offset = s_gpu.color_offset;
         s_scan_drawn_pitch = s_gpu.pitch;
+        scan_present(va);
     }
 }
 
@@ -4876,6 +4927,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          * -- X-Men Legends' font/icon atlas. The window gets a copy, so it
          * never shows a surface the rasteriser is still writing. */
         scanout_note();
+        s_flip_ms = GetTickCount64();
         g_nv2a_present_va = 0;
         if (s_gpu.drawn_offset || s_gpu.color_offset) {
             extern void xbox_FramebufferWindowPresent(uint32_t, uint32_t);

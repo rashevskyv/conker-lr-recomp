@@ -62,3 +62,33 @@ int main(void) {
                        capture_output=True, text=True)
         r = subprocess.run([exe], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout
+
+
+def test_scan_due():
+    """A loader that draws into the shown buffer without flips is presented."""
+    cc = os.environ.get('CC') or shutil.which('cc') or shutil.which('gcc')
+    if not cc:
+        pytest.skip('no C compiler')
+    prog = ('#include <stdint.h>\n#include <stdio.h>\ntypedef unsigned long long ULONGLONG;\n'
+            + _source('nv2a_scan_due') + r'''
+#define DUE(va, now, flip, shown) nv2a_scan_due(0x00A90000u, va, now, flip, shown)
+int main(void) {
+    int bad = 0;
+    bad |= !DUE(0x80A90000u, 1100, 1000, 0);             /* loader */
+    bad |= DUE(0x80964000u, 1100, 1000, 0) << 1;         /* the other buffer */
+    bad |= DUE(0x80A90000u, 1099, 1000, 0) << 2;         /* a normal frame */
+    bad |= DUE(0x80A90000u, 1132, 1000, 1100) << 3;      /* shown 32 ms ago */
+    bad |= !DUE(0x80A90000u, 1133, 1000, 1100) << 4;
+    bad |= DUE(0x80A90000u, 9000, 0, 0) << 5;            /* no flip yet */
+    bad |= nv2a_scan_due(0, 0, 9000, 1000, 0) << 6;      /* no scan-out yet */
+    printf("%d\n", bad);
+    return bad;
+}
+''')
+    with tempfile.TemporaryDirectory() as d:
+        c, exe = os.path.join(d, 't.c'), os.path.join(d, 't')
+        open(c, 'w').write(prog)
+        subprocess.run([cc, '-std=c11', c, '-o', exe], check=True,
+                       capture_output=True, text=True)
+        r = subprocess.run([exe], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout
