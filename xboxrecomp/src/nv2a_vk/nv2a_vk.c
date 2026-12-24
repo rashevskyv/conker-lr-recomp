@@ -144,13 +144,17 @@ static VkExtent2D     s_sc_extent;
  * every present then reports SUBOPTIMAL, which is not a reason to rebuild. */
 static int            s_sc_unrotated;
 static uint32_t       s_sc_count;
-static VkImage        s_sc_images[8];
-static VkImageView    s_sc_views[8];
+/* The driver picks the count, we only ask for a minimum: a Mali-G720 phone
+ * returned more than 8 and crashed on image 8 (issue 20). 64 is the slot
+ * count of Android's BufferQueue, the largest any of our platforms has. */
+#define VK_MAX_SC 64
+static VkImage        s_sc_images[VK_MAX_SC];
+static VkImageView    s_sc_views[VK_MAX_SC];
 /* Signalled by the frame's submit, waited on by the present of the same
  * image. Per image, not per frame: a frame's fence does not cover the
  * presentation wait, so a per-frame semaphore could be re-signalled while
  * the previous present still waits on it. */
-static VkSemaphore    s_sc_rendered[8];
+static VkSemaphore    s_sc_rendered[VK_MAX_SC];
 static int            s_headless;
 #if !defined(__SWITCH__)
 static SDL_Window    *s_win;
@@ -3433,13 +3437,14 @@ static int create_swapchain(void)
             vkDestroySwapchainKHR(s_dev, s_swapchain, NULL);
         s_swapchain = sc;
     }
-    for (i = 0; i < 8; i++)
+    for (i = 0; i < VK_MAX_SC; i++)
         if (s_sc_views[i]) {
             vkDestroyImageView(s_dev, s_sc_views[i], NULL);
             s_sc_views[i] = VK_NULL_HANDLE;
         }
-    s_sc_count = 8;
-    vkGetSwapchainImagesKHR(s_dev, s_swapchain, &s_sc_count, s_sc_images);
+    s_sc_count = VK_MAX_SC;
+    if (vkGetSwapchainImagesKHR(s_dev, s_swapchain, &s_sc_count, s_sc_images) != VK_SUCCESS)
+        LOGE("swapchain images: only %u of them fit or the call failed\n", s_sc_count);
     for (i = 0; i < s_sc_count; i++) {
         if (!s_sc_rendered[i]) {
             VkSemaphoreCreateInfo sci = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
@@ -5890,7 +5895,7 @@ static void android_background(void)
     while (SDL_WaitEvent(&e) && e.type != SDL_APP_DIDENTERFOREGROUND)
         if (e.type == SDL_QUIT)
             recomp_host_quit("app closed in the background");
-    for (i = 0; i < 8; i++)
+    for (i = 0; i < VK_MAX_SC; i++)
         if (s_sc_views[i]) {
             vkDestroyImageView(s_dev, s_sc_views[i], NULL);
             s_sc_views[i] = VK_NULL_HANDLE;
@@ -6129,7 +6134,7 @@ static void vk_flip(void)
         if (rr == VK_ERROR_OUT_OF_DATE_KHR) {
             vkDeviceWaitIdle(s_dev);
             create_swapchain();
-        } else if (rr == VK_SUCCESS || rr == VK_SUBOPTIMAL_KHR) {
+        } else if ((rr == VK_SUCCESS || rr == VK_SUBOPTIMAL_KHR) && idx < s_sc_count) {
             VkImage dst = s_sc_images[idx];
             VT("flip %u: acquired image %u\n", s_frame, idx);
             VkImageMemoryBarrier b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
