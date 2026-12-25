@@ -74,6 +74,21 @@ static void gyro_map(const float w[3], const float a[3], float dt, float gain,
     *up = pitch * gain;
 }
 
+/* The one vertical-aim rule (slingshot, pan, bat): the aim is inverted
+ * (stick up looks down) when "the game negates the stick's Y" (its Invert
+ * Aim is off) equals camera_invert_y. The wrapper flips the stick's Y by
+ * camera_invert_y; the gyro uses this value, so the two always agree. */
+int clx_aim_inverted(int game_negates, int invert_y)
+{
+    return game_negates == (invert_y != 0);
+}
+
+/* 1 = reverse the gyro's up/down: the aim is inverted, XOR the user's flip. */
+static int gyro_up_flips(int inverted, int flip)
+{
+    return !flip != !inverted;
+}
+
 #ifndef CLX_GYRO_TEST
 #include "clx_settings.h"
 
@@ -112,7 +127,7 @@ int clx_gyro_aim(float dt, int inverted, float *right, float *up)
     gyro_map(w, a, dt, (float)g_clx.gyro_sens / 100.0f, (float)g_clx.gyro_roll / 100.0f,
              dead, g, right, up, part);
     if (g_clx.gyro_invert_x) *right = -*right;
-    if (!g_clx.gyro_invert_y != !inverted) *up = -*up;
+    if (gyro_up_flips(inverted, g_clx.gyro_invert_y)) *up = -*up;
     if (*right == 0.0f && *up == 0.0f)
         return 0;
     /* What the sensor says, for the log: 60 lines, one a second while the
@@ -190,6 +205,17 @@ int main(void)
     w[0] = NAN;
     gyro_map(w, flat, dt, 1.0f, 0.0f, 1.0f, g, &r, &u, part);
     assert(r == 0 && u == 0);
+    {   /* sign table: with the flip off, stick up and far edge up agree in all 4 states */
+        int neg, inv;
+        for (neg = 0; neg < 2; neg++)
+            for (inv = 0; inv < 2; inv++) {
+                int stick_up_looks_up = neg != inv;     /* the game negates; camera_invert_y flips back */
+                int gyro_up_looks_up = !gyro_up_flips(clx_aim_inverted(neg, inv), 0);
+                assert(stick_up_looks_up == gyro_up_looks_up);
+                assert(gyro_up_looks_up != !gyro_up_flips(clx_aim_inverted(neg, inv), 1));   /* the flip reverses it */
+            }
+        assert(!clx_aim_inverted(0, 1));        /* Invert Aim on (default) + camera_invert_y=1: not inverted */
+    }
     puts("clx_gyro ok");
     return 0;
 }

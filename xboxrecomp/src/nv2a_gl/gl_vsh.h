@@ -22,5 +22,8 @@ const char *nv2a_gl_vsh_prelude(void);
 const char *nv2a_gl_vsh_main_program(void);
 /* main() for fixed-function / pre-transformed batches (no program body). */
 const char *nv2a_gl_vsh_fixed(void);
+/* Vulkan: rewrite a vertex shader so the attributes in mask m (bit a = vN)
+ * are packed CMP normals read as uint and unpacked in the shader. */
+void nv2a_gl_vsh_cmp(char *src, size_t cap, uint16_t m);
 
 #endif

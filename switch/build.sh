@@ -24,6 +24,9 @@
 #                    NVK_SDK (mesa-switch NVK: lib/libvulkan.a + include, default
 #                    out/work/nvk-sdk) and GLSLANG_DIR (glslang for the Switch,
 #                    default out/work/glslang-switch). VULKAN=0: the GL clx.nro.
+#   DEKO3D=1         Vulkan build only: link the deko3d renderer (nv2a_dk,
+#                    a skeleton that draws nothing yet) and install it
+#                    instead of Vulkan; staged as clx-deko3d.nro. Default 0.
 #   LTO=1            link-time optimisation of the lifted code (NFSU2_LTO):
 #                    BUILD_DIR gets a -lto suffix and the NRO is staged as
 #                    clx[-vulkan]-lto.nro next to the normal one, for A/B.
@@ -31,6 +34,12 @@
 #   FFMPEG_DIR       VP6-only LGPL FFmpeg for the movies (tools/build_ffmpeg_vp6.sh
 #                    switch; default out/work/ffmpeg-vp6-switch). Without
 #                    it the lifted (slow) decoder plays them.
+#   WARM_CACHE=<dir> Vulkan only: stage the warm shader cache vkprog.bin,
+#                    vkspirv.bin, vkpipes.bin from <dir> (a console's, e.g.
+#                    /mnt/e/conker-data/review1110/console-1110) next to the
+#                    NRO when the card has none. They hold guest state and
+#                    SPIR-V only, no game data. Never vkpipecache.bin: that is
+#                    the driver's own binaries, it rebuilds them itself.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -52,6 +61,17 @@ else
     NRO_NAME=clx.nro
     VK_ARGS=(-DNFSU2_VULKAN=OFF)
 fi
+
+# Passed both ways: a deko3d configure must not stay in the build dir's cache.
+DK_ARGS=(-DNFSU2_DEKO3D=OFF)
+if [ "${DEKO3D:-0}" = "1" ]; then
+    [ "$VK" = "1" ] || { echo "error: DEKO3D=1 needs the Vulkan build" >&2; exit 1; }
+    NRO_NAME=clx-deko3d.nro
+    DK_ARGS=(-DNFSU2_DEKO3D=ON)
+fi
+
+# CLX_ROMFS_DIR: folder with dksh/*.dksh to build into the deko3d NRO.
+DK_ARGS+=(-DCLX_ROMFS_DIR="${CLX_ROMFS_DIR:-}")
 
 # NFSU2_SWITCH_VERSION_OVERRIDE: NRO version text instead of the git one (max 15 bytes).
 VER_ARGS=()
@@ -80,6 +100,11 @@ fail() { echo "error: $*" >&2; exit 1; }
 [ -f "$GEN/recomp_funcs.h" ] || fail "no generated code in $GEN (run tools/regen.sh)"
 STAGE_GAME="${STAGE_GAME:-1}"
 [ "$STAGE_GAME" = "0" ] || [ -f "$GAME/default.xbe" ] || fail "no extracted disc in $GAME"
+WARM_FILES=(vkprog.bin vkspirv.bin vkpipes.bin)
+if [ -n "${WARM_CACHE:-}" ]; then
+    [ "$VK" = "1" ] || fail "WARM_CACHE is for the Vulkan build (the GL one keeps progcache.bin)"
+    for f in "${WARM_FILES[@]}"; do [ -f "$WARM_CACHE/$f" ] || fail "no $f in $WARM_CACHE"; done
+fi
 # The icon and the GL loader's logo come from the XBE's own title image; they
 # are made here from the user's default.xbe (build_from_xbe.sh makes them first),
 # never kept in git.
@@ -99,7 +124,7 @@ cmake -S "$REPO" -B "$BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DXBOXRECOMP_DIR="$TK" -DNFSU2_GEN_DIR="$GEN" \
     -DNFSU2_SWITCH_ICON="$REPO/assets/icon.jpg" "${VK_ARGS[@]}" "${FF_ARGS[@]}" \
-    "${LTO_ARGS[@]}" "${VER_ARGS[@]}" >/dev/null
+    "${LTO_ARGS[@]}" "${VER_ARGS[@]}" "${DK_ARGS[@]}" >/dev/null
 ninja -C "$BUILD" -j"$JOBS"
 
 DEST="$SD/switch/clx"
@@ -107,6 +132,10 @@ mkdir -p "$DEST"
 cp "$BUILD/clx_recomp.nro" "$DEST/$NRO_NAME"
 # Default settings, only when the card has none (edits there are kept).
 [ -f "$DEST/clx_env.txt" ] || cp "$REPO/switch/clx_env.txt" "$DEST/clx_env.txt"
+# Warm shader cache, only when the card has none (a card's own cache is newer).
+if [ -n "${WARM_CACHE:-}" ]; then
+    for f in "${WARM_FILES[@]}"; do [ -f "$DEST/$f" ] || cp "$WARM_CACHE/$f" "$DEST/$f"; done
+fi
 echo
 echo "staged $DEST"
 echo "  $NRO_NAME $(stat -c %s "$DEST/$NRO_NAME") bytes"

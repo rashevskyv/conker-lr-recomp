@@ -5,6 +5,11 @@
  *   camera=classic | free      free: no automatic swing behind Conker
  *   camera_invert_y=0 | 1      flip the right stick's vertical axis (camera_invert=1 too)
  *   aim_speed=100              % of the game's aim speed: slingshot and weapon aim camera (CLX_AIM_SPEED)
+ *   gyro_aim=0 | 1             Switch: the pad's motion sensor turns the aim (slingshot, weapons)
+ *                              on top of the right stick; off by default
+ *   gyro_sens=100              % of the pad's own rotation (25-400)
+ *   gyro_invert_x=1, gyro_invert_y=1   reverse a gyro direction (up/down goes by the aim inversion by itself)
+ *   gyro_roll=0                % of a pure sideways roll added to the gyro's turn (-400..400; not in the menu)
  *   bubble=wide | classic      subtitle box 40 x 6 lines (default) or the game's 20 x 4
  *   bubble_wrap= bubble_lines= bubble_height=   override the box (not in the menu)
  *   fps_counter=0 | 1          FPS digits top-left (RECOMP_FPS_OSD)
@@ -151,6 +156,11 @@ void clx_options_load(void)
             else if (!strcmp(line, "camera_invert_y") || !strcmp(line, "camera_invert"))
                 g_clx.cam_invert = on(v);
             else if (!strcmp(line, "aim_speed")) g_clx.aim_speed = atoi(v);
+            else if (!strcmp(line, "gyro_aim")) g_clx.gyro_aim = on(v);
+            else if (!strcmp(line, "gyro_sens")) g_clx.gyro_sens = atoi(v);
+            else if (!strcmp(line, "gyro_invert_x")) g_clx.gyro_invert_x = on(v);
+            else if (!strcmp(line, "gyro_invert_y")) g_clx.gyro_invert_y = on(v);
+            else if (!strcmp(line, "gyro_roll")) g_clx.gyro_roll = atoi(v);
             else if (!strcmp(line, "bubble")) g_clx.bubble_wide = strncmp(v, "classic", 7) != 0;
             else if (!strcmp(line, "bubble_wrap")) setenv("CLX_BUBBLE_WRAP", v, 0);
             else if (!strcmp(line, "bubble_lines")) setenv("CLX_BUBBLE_LINES", v, 0);
@@ -165,11 +175,6 @@ void clx_options_load(void)
                 g_clx.glyphs = !strcmp(v, "xbox") ? 0 : !strcmp(v, "ps") ? 2 : 1;
             else if (!strcmp(line, "rumble_damage")) g_clx.rumble_damage = on(v);
             else if (!strcmp(line, "rumble_hit")) g_clx.rumble_hit = on(v);
-            else if (!strcmp(line, "gyro_aim")) g_clx.gyro_aim = on(v);
-            else if (!strcmp(line, "gyro_sens")) g_clx.gyro_sens = atoi(v);
-            else if (!strcmp(line, "gyro_invert_x")) g_clx.gyro_invert_x = on(v);
-            else if (!strcmp(line, "gyro_invert_y")) g_clx.gyro_invert_y = on(v);
-            else if (!strcmp(line, "gyro_roll")) g_clx.gyro_roll = atoi(v);
             else if (!strcmp(line, "vignette")) g_clx.vignette = on(v);
             else if (!strcmp(line, "grass_wind")) g_clx.grass_wind = on(v);
             else if (!strcmp(line, "language")) g_clx.language = (int)xbox_eeprom_language(v);

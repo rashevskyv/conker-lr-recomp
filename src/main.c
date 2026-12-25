@@ -549,6 +549,13 @@ static int game_main(void)
      * so nothing was saved and every boot compiled every program again. */
     setenv("RECOMP_CACHE_DIR", "sdmc:/switch/clx/", 0);
 #endif
+    /* CLX_ASYNC_COMPILE=0 (clx_env.txt): Vulkan compiles new shaders on the
+     * draw thread again (the draw waits) instead of skipping the draw. */
+    {
+        const char *e = getenv("CLX_ASYNC_COMPILE");
+        if (e && *e)
+            setenv("RECOMP_VK_ASYNC_COMPILE", e, 0);
+    }
 
     game_dir = getenv("NFSU2_GAME_DIR");
     if (!game_dir || !game_dir[0])
@@ -613,7 +620,11 @@ static int game_main(void)
     {
         const char *gl = getenv("NFSU2_GL");
         if (!gl || strcmp(gl, "0") != 0) {
-#if defined(NFSU2_VULKAN)
+#if defined(NFSU2_DEKO3D)
+            /* switch/build.sh DEKO3D=1: nv2a_dk (skeleton, no drawing) */
+            extern void nv2a_dk_install(void);
+            nv2a_dk_install();
+#elif defined(NFSU2_VULKAN)
             extern void nv2a_vk_install(void);
             nv2a_vk_install();
 #else

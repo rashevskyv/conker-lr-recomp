@@ -35,11 +35,6 @@ extern int nv2a_shader_vk;
  * batch's transform path (2 = vertex program). */
 void nv2a_fog_params(const uint32_t *regs, uint32_t xform, float out[4]);
 
-/* BUMPENVMAP (texture mode 6) uniforms for a batch: u_bm[t] = stage t's 2x2
- * matrix as mat2 columns (m00 m01, m10 m11), u_bs[t] = 1 when the stage it
- * reads holds biased signed bytes (G8B8/R8B8). */
-void nv2a_bump_params(const uint32_t *regs, float bm[4][4], float bs[4]);
-
 /* Fragment shader source for `k`. Returns bytes written, -1 on overflow. */
 int nv2a_gl_psh(const Nv2aPshKey *k, char *buf, size_t cap);
 

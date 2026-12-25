@@ -44,5 +44,7 @@ python3 -m tools.recomp "$XBE" --game-name "Conker: Live & Reloaded" --all --spl
     ${TRACE_FUNCS:+--trace-functions "$TRACE_FUNCS"}
 # Subtitle box getters (src/recomp_manual.c): the lifter writes the literals.
 python3 "$HERE/tools/bubble_patch.py" "$GEN"
-# Mid-function 60 fps hooks (src/recomp_manual.c).
+# 60 fps hooks inside two functions (src/recomp_manual.c).
 python3 "$HERE/tools/fps60_patch.py" "$GEN"
+# More mid-function 60 fps hooks (ground drag, air substeps, weapon speed).
+python3 "$HERE/tools/fix60_patch.py" "$GEN"

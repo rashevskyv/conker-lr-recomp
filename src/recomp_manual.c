@@ -34,6 +34,7 @@
 #include "clx_settings.h"
 #include "clx_mouse.h"
 
+
 /* ── ICALL trace ring buffer ───────────────────────────────── */
 
 /*
@@ -1173,12 +1174,24 @@ void recomp_unimpl(const char *text, uint32_t va)
     if (stop) abort();
 }
 
+/* ── Camera pitch speed (CLX_CAM_PITCH) ───────────────────────
+ *
+ * 0x002F99A0 (ecx = camera, eax = the player's input block 0x00763260+..)
+ * turns the right stick into camera rates. Its settings are at [camera]:
+ * +0 pitch speed (50.3 in the first field, x1.25 in the code), +4 yaw speed
+ * (120), +0x18/+0x1C pitch limits (-45/55). Pitch input is stick/63, yaw
+ * input stick*1.25/63 clamped to 0.9, so up/down turned at about half the
+ * left/right speed -- the title's tuning, slow on the Switch's short stick.
+ * The wrapper scales +0 for the call only (the settings are shared and the
+ * title may read them elsewhere). CLX_CAM_PITCH=<factor>: Switch default 2
+ * (about the yaw speed), 1 = the title's own. Found: memory snapshots while
+ * the right stick was held (pitch at camera+0x8C ran to the -45 limit),
+ * a gdb write watchpoint on it, then the disassembly. */
 /* The camera's right-stick response curve (0x002F9E50 reads this table at
  * 0x00747798: six (input, output) pairs). Its first segment is a deadzone:
  * input below 0.4 gives 0, so a small mouse pulse did nothing. While the
  * mouse is captured, replace it with a straight line; restore the game's
- * table when the mouse is released, so a real pad keeps its own feel.
- * (PC mouse camera, clx_mouse.c; from blackn0x's PR 3.) */
+ * table when the mouse is released, so a real pad keeps its own feel. */
 void clx_camera_curve_mouse(int on)
 {
     static float original[6][2];
@@ -1211,19 +1224,6 @@ void clx_camera_curve_mouse(int on)
     }
 }
 
-/* ── Camera pitch speed (CLX_CAM_PITCH) ───────────────────────
- *
- * 0x002F99A0 (ecx = camera, eax = the player's input block 0x00763260+..)
- * turns the right stick into camera rates. Its settings are at [camera]:
- * +0 pitch speed (50.3 in the first field, x1.25 in the code), +4 yaw speed
- * (120), +0x18/+0x1C pitch limits (-45/55). Pitch input is stick/63, yaw
- * input stick*1.25/63 clamped to 0.9, so up/down turned at about half the
- * left/right speed -- the title's tuning, slow on the Switch's short stick.
- * The wrapper scales +0 for the call only (the settings are shared and the
- * title may read them elsewhere). CLX_CAM_PITCH=<factor>: Switch default 2
- * (about the yaw speed), 1 = the title's own. Found: memory snapshots while
- * the right stick was held (pitch at camera+0x8C ran to the -45 limit),
- * a gdb write watchpoint on it, then the disassembly. */
 extern void sub_002F99A0_gen(void);
 
 /* 1 = the game negates the right stick's Y on its way into the pad block
@@ -1347,27 +1347,26 @@ void sub_002F99A0(void)
     /* gyro_aim (clx_gyro.c): the pad's rotation in this frame, on top of
      * the stick. Up/down goes into the pitch at +0x40 before the call (the
      * routine lowers it by the stick's rate and holds it in the settings'
-     * limits; higher = up: 0.56.4 lowered it for the far edge up and the
-     * user's view went down). Left/right goes into the frame's yaw step at +8
+     * limits; higher = up). Left/right goes into the frame's yaw step at +8
      * after the call (degrees, positive = right): both aim users take the
      * horizontal from that step in their next frame (0x002FBBE4 adds it to
      * the weapon's turn, 0x002BBA6D subtracts it from its yaw) and never
-     * from the yaw angle at +4, which 0x002BBB27 overwrites; 0.56.3 wrote
-     * the angle and the aim did not move. The routine compares the sign of
-     * the last step for the stick's hold ramp, so last frame's addition
-     * comes off first. The frame time is the stack argument. Not while a
-     * scripted view (+0x80) sets both angles. Up/down goes by the vertical
-     * aim inversion: the aim is inverted (stick up looks down) when the game
-     * does not negate Y (its Invert Aim is on, the default) and
-     * camera_invert_y does not turn it back for this user, or both do the
-     * reverse; then the far edge of the pad up looks down too. */
+     * from the yaw angle at +4, which 0x002BBB27 overwrites. The routine
+     * compares the sign of the last step for the stick's hold ramp, so last
+     * frame's addition comes off first. The frame time is the stack
+     * argument. Not while a scripted view (+0x80) sets both angles.
+     * Up/down goes by the vertical aim inversion: the aim is inverted (stick
+     * up looks down) when the game does not negate Y (its Invert Aim is on,
+     * the default) and camera_invert_y does not turn it back, or both do the
+     * reverse (camera_invert_y flips the stick of the aim camera too); then
+     * the far edge of the pad up looks down too. */
     if (g_clx.gyro_aim && (ret == 0x002FBC10u || ret == 0x002BBB54u) &&
         cam >= 0x10000u && cam < 0x03FFF000u &&
         cfg >= 0x10000u && cfg < 0x03FFF000u && !MEM32(cam + 0x80)) {
         static uint32_t last_cam;
         static float last_add;
         float up = 0.0f;
-        int neg = clx_aim_y_negated(), inverted = neg == (invert_y != 0);
+        int neg = clx_aim_y_negated(), inverted = clx_aim_inverted(neg, invert_y);
         if (cam == last_cam)
             MEMF(cam + 8) -= last_add;
         last_cam = cam;
@@ -1466,6 +1465,156 @@ void sub_002A78D0(void)
     sub_002A78D0_gen();
 }
 
+/* ── 60 fps game logic ──
+ *
+ * Conker steps its world in ticks of 1/60 s and keeps the number of 30 Hz
+ * console frames of the current frame in byte 0x007FA250 (always 1 at 30 fps;
+ * 0 or 1 at 60 fps). A few places still count frames, not time. Where they
+ * are: the addresses come from Mabec-games/live-and-recompiled (d498f0c,
+ * GPL-3.0; no code taken) and cdetv/conker-live-recompiled (MIT; the roof and
+ * cutscene findings), each checked here against the lifted code.
+ *
+ * All of it acts only at presentation interval 1 (byte 0x006C0268 == 1, the
+ * fps=60 option). CLX_FPS60_FIX=0 switches it all off. tools/fps60_patch.py
+ * puts the two in-function hooks (ticks, script timer) at their labels. */
+static int fps60_active(void)
+{
+    static int want = -1;
+    if (want < 0) {
+        const char *e = getenv("CLX_FPS60_FIX");
+        want = !(e && *e == '0');
+        fprintf(stderr, "[fps60] game logic fixes %s (CLX_FPS60_FIX)\n", want ? "on at 60 Hz" : "off");
+    }
+    return want && MEM8(0x006C0268u) == 1;
+}
+
+/* 1 in a 60 fps frame that is the first half of a 30 Hz frame: code that
+ * does one step per console frame skips it then. */
+static int fps60_half_frame(void)
+{
+    return fps60_active() && MEM8(0x007FA250u) == 0;
+}
+
+/* CLX_DT_LOG=1 (head jitter hunt): about once a second, the ticks the game
+ * stepped by (/60 = game seconds) against the frame times (real seconds).
+ * Equal: game time follows real time. Log only. */
+static void clx_dt_log(uint32_t ticks, int64_t us, int fix)
+{
+    static int on = -1;
+    static unsigned frames, tsum;
+    static int64_t usum;
+    if (on < 0) {
+        const char *e = getenv("CLX_DT_LOG");
+        on = e && *e == '1';
+    }
+    if (!on)
+        return;
+    frames++;
+    tsum += ticks;
+    usum += us;
+    if (usum < 1000000)
+        return;
+    fprintf(stderr, "[dt] %u frames: ticks %u = %.3f s at 60 Hz, frame times %.3f s, interval %u, fix %s\n",
+            frames, tsum, tsum / 60.0, (double)usum / 1e6, MEM8(0x006C0268u), fix ? "on" : "off");
+    frames = tsum = 0;
+    usum = 0;
+}
+
+/* Frame timer 0x002A7B60, hook at 0x002A7CBC. There ecx holds this frame's
+ * ticks (interval + vblank count, capped at 60) and the qword at esp+0x10
+ * the frame's length in microseconds. The vblank count is coarse at 60 fps,
+ * so ecx is replaced by the length in ticks, rounded; the rounding error
+ * (in millionths of a tick, at most half a tick) goes into the next frame.
+ * At least 1 tick: the game divides by it. */
+void clx_fps60_ticks(void)
+{
+    static int64_t rest;
+    static int said;
+    uint64_t lo = MEM32(esp + 0x10), hi = MEM32(esp + 0x14);
+    int64_t us = (int64_t)(lo | hi << 32), want, n;
+
+    if (!fps60_active()) {
+        rest = 0;
+        clx_dt_log(ecx, us, 0);
+        return;
+    }
+    want = us * 60 + rest;
+    n = (want + 500000) / 1000000;
+    if (n < 1)
+        n = 1;
+    else if (n > 60)
+        n = 60;
+    rest = want - n * 1000000;
+    if (rest > 500000)
+        rest = 500000;
+    else if (rest < -500000)
+        rest = -500000;
+    if (!said) {
+        said = 1;
+        fprintf(stderr, "[fps60] ticks from the frame time (was %u, now %d)\n", ecx, (int)n);
+    }
+    ecx = (uint32_t)n;
+    clx_dt_log(ecx, us, 1);
+}
+
+/* Character timers 0x002D5540 (edi = character). Byte +0x214 drops by one
+ * per call (0x002D566C), not by console frames; scripts use it as a window
+ * (the last boss can be hit while it runs), which halved at 60 fps. The
+ * hook at 0x002D5662 returns 1 to jump past the decrement. */
+int clx_fps60_script_timer(void)
+{
+    return fps60_half_frame();
+}
+
+/* Ground damage 0x002D9FD0 (edi = character, no result, once per frame).
+ * Word +0x1D4 moves towards word +0x1D6 by (gap / 12 + 1); the caller kills
+ * the character at -94 and below. The Barn Boys roof sets a target that
+ * dips past -94 for a moment: 30 steps a second never reach it, 60 do.
+ * ponytail: one global 30 Hz gate, not per character; a character on its
+ * own clock would differ. */
+extern void sub_002D9FD0_gen(void);
+
+void sub_002D9FD0(void)
+{
+    if (fps60_half_frame()) {
+        esp += 4;                       /* pop the return address */
+        return;
+    }
+    sub_002D9FD0_gen();
+}
+
+/* Cutscene part openings. Per slot s (0/1): state byte 0x0076F0E0+s (1 =
+ * playing), "opening done" byte 0x0076F0D8+s, clock dwords last
+ * 0x0076F0F0+4s and now 0x0076F0F8+4s; word 0x007655F4 = the part's first
+ * clock value. The event dispatcher 0x00056050 (cdecl: mode, slot) fires the
+ * events in (last, now] and, in mode 0, marks the opening done. The clock
+ * step 0x000501F0 copies now to last, advances now, and while the opening is
+ * not done and the clock leaves the first value it sets last = -1, so the
+ * next dispatch also fires the opening. At 60 fps the dispatcher can run
+ * once with last == now == first value: nothing fires, yet the opening is
+ * marked done, and the part plays black. Here such a run is undone. Only
+ * the clock step reads the byte, so the opening then fires once, when the
+ * clock moves. */
+extern void sub_00056050_gen(void);
+
+void sub_00056050(void)
+{
+    uint32_t mode = MEM32(esp + 4), s = MEM32(esp + 8), first = MEM16(0x007655F4u);
+    int empty_open = mode == 0 && s < 2 && fps60_active()
+                     && MEM8(0x0076F0E0u + s) == 1 && MEM8(0x0076F0D8u + s) == 0
+                     && MEM32(0x0076F0F0u + s * 4) == first && MEM32(0x0076F0F8u + s * 4) == first;
+    static int told;
+
+    sub_00056050_gen();
+    if (empty_open && MEM8(0x0076F0D8u + s)) {
+        MEM8(0x0076F0D8u + s) = 0;
+        if (told < 20) {
+            told++;
+            fprintf(stderr, "[fps60] cutscene slot %u: opening at clock %u not fired yet, kept open\n", s, first);
+        }
+    }
+}
+
 /* ── Hor+ 16:9 / 21:9 (CLX_ASPECT, aspect= in clx_options.txt) ──
  *
  * Conker renders 4:3 only (see main.c). 0x003FB030 (ecx = a camera context;
@@ -1486,6 +1635,28 @@ void sub_002A78D0(void)
  * (their game layer: ideas only); Conker's addresses found with a RAM search
  * for projection matrices, gdb access watchpoints and the disassembly. */
 extern void sub_003FB030_gen(void);
+
+/* CLX_ASPECT_LOG=1 (16:9 camera shake hunt): every 600 persist-mode calls,
+ * how many found an aspect the game wrote again since our last widening.
+ * Many per frame mean the game rewrites the 4:3 aspect, and code that reads
+ * the context between that write and this call sees 4:3. Log only. */
+static void aspect_log(uint32_t ctx, float aspect, int rewrote)
+{
+    static int on = -1;
+    static unsigned calls, rewrites;
+    if (on < 0) {
+        const char *e = getenv("CLX_ASPECT_LOG");
+        on = e && *e == '1';
+    }
+    if (!on)
+        return;
+    rewrites += (unsigned)rewrote;
+    if (++calls < 600)
+        return;
+    fprintf(stderr, "[aspect] persist: %u of %u calls found a new game aspect (last ctx 0x%08X, "
+            "aspect read %.4f)\n", rewrites, calls, ctx, aspect);
+    calls = rewrites = 0;
+}
 
 void sub_003FB030(void)
 {
@@ -1542,6 +1713,9 @@ void sub_003FB030(void)
         if (a != tab[slot].game * k) {
             tab[slot].mine = tab[slot].game * k;
             MEMF(c + 0x108) = tab[slot].mine;
+            aspect_log(c, a, 1);
+        } else {
+            aspect_log(c, a, 0);
         }
         sub_003FB030_gen();
         return;
@@ -1606,69 +1780,10 @@ float clx_bubble_height(void)
     return s_bubble_height;
 }
 
-/* ── Vignette off (vignette=0 / CLX_VIGNETTE=0) ──
- *
- * In the levels and the pub the game darkens the screen's edges: an overlay
- * object drawn by 0x0015CAF0 (cdecl, the object at [esp+4]; called through
- * the overlay types' tables from 0x00587880 on) as a 320x240 quad at the
- * origin with two layers, a copy of the screen (texture id 0xFFFFFFFE) and
- * the edge mask (0xFE), in a neutral dark grey. Object: +0x2C x, y, w, h
- * (floats), +0x4D..+0x4F colour B G R, +0x68 layer count, +0x6C the layers'
- * texture ids. With the setting off that one overlay is not drawn; a tinted
- * one (the red flash when Conker is hurt) is drawn as ever. The object
- * layout is from giacomozama's live-and-recompiled (GPL-3; facts only, no
- * code taken). Same XBE, same addresses. */
-extern void sub_0015CAF0_gen(void);
-
-void sub_0015CAF0(void)
-{
-    uint32_t o = MEM32(esp + 4);
-    uint32_t bgr;
-
-    if (!g_clx.vignette && o && MEM32(o + 0x68) == 2 && MEM32(o + 0x6C) == 0xFFFFFFFEu
-        && MEM32(o + 0x70) == 0xFEu && MEMF(o + 0x2C) == 0.0f && MEMF(o + 0x30) == 0.0f
-        && MEMF(o + 0x34) == 320.0f && MEMF(o + 0x38) == 240.0f
-        && ((bgr = MEM32(o + 0x4C) >> 8) & 0xFF) == ((bgr >> 8) & 0xFF)
-        && ((bgr >> 8) & 0xFF) == ((bgr >> 16) & 0xFF)) {
-        esp += 4;                               /* ret; the caller pops the argument */
-        return;
-    }
-    sub_0015CAF0_gen();
-}
-
-/* ── Distant grass sways too (grass_wind=1 / CLX_GRASS_WIND, default on) ──
- *
- * 0x001A9540 draws one grass patch. A near patch binds the wind vertex
- * program (handle at [0x006B89A4]: the blades bend with time and away from
- * the player); a patch fading out with distance binds a plain transform
- * ([0x006B89DC]) and so stands still. Both read the same vertices and
- * constants, so the fading patches get the wind program for the call: only
- * the handle the fading path reads changes; the fade itself (texture factor,
- * alpha reference) stays. Found by Mabec Games in their live-and-recompiled
- * branch (GPL-3; the handle addresses only, no code taken). */
-extern void sub_001A9540_gen(void);
-static int s_grass_logged;
-
-void sub_001A9540(void)
-{
-    uint32_t wind = MEM32(0x006B89A4u), fade = MEM32(0x006B89DCu);
-
-    if (!g_clx.grass_wind || !wind) {
-        sub_001A9540_gen();
-        return;
-    }
-    if (!s_grass_logged) {
-        s_grass_logged = 1;
-        fprintf(stderr, "[grass] distant grass drawn with the wind program (grass_wind=1)\n");
-    }
-    MEM32(0x006B89DCu) = wind;
-    sub_001A9540_gen();
-    MEM32(0x006B89DCu) = fade;
-}
-
 /* ── Fixes found by other ports of this game ──
  * Same XBE, so the same addresses; each was checked in our lifted code. Written
- * here from their descriptions (see THIRD_PARTY.md). Each fix has its own
+ * here from their descriptions (giacomozama and Mabec-games
+ * live-and-recompiled are GPL-3.0: facts only, no code taken). Each fix has its own
  * CLX_FIX_...=0 switch and logs the first time it acts. */
 static int clx_fix_on(int *state, const char *env)
 {
@@ -1687,98 +1802,12 @@ static void clx_fix_said(int *said, const char *what)
     }
 }
 
-/* A cutscene that starts part way into its timeline (start [0x7655F4] > 0)
- * fires everything before its start on its first clock step: 0x501F0 (esi =
- * slot) makes "last" [0x76F0F0] -1 once "now" [0x76F0F8] has left the start.
- * At 60 fps the first step of 1/60 s can truncate to the start frame itself,
- * the window is empty, and the dispatcher marks the opening as done: black
- * picture or no voice. So "last" becomes -1 in that case too.
- * Found by giacomozama (ec9c194) and Mabec Games / cdetv (0f4055e). */
-extern void sub_000501F0_gen(void);
-
-void sub_000501F0(void)
-{
-    static int on = -1, said;
-    uint32_t slot = esi, start;
-
-    sub_000501F0_gen();
-    if (!clx_fix_on(&on, "CLX_FIX_CUTSCENE_START") || slot > 1
-            || MEM8(0x0076F0E0u + slot) != 1 || MEM8(0x0076F0D8u + slot))
-        return;
-    start = MEM16(0x007655F4u);
-    if (start && MEM32(0x0076F0F0u + slot * 4) == start && MEM32(0x0076F0F8u + slot * 4) == start) {
-        MEM32(0x0076F0F0u + slot * 4) = 0xFFFFFFFFu;
-        clx_fix_said(&said, "cutscene still on its start frame: opening events kept");
-    }
-}
-
-/* 0x2D9FD0 (once a frame per character) eases the ground hazard [+0x1D4]
- * toward the ground's target; at -94 the character dies. On the barn roof the
- * target dips and recovers: eased 30 times a second the value never gets
- * there, eased 60 times it does, and Conker dies. At fps=60 it now eases only
- * on frames that complete a console frame (two ticks of [0x7FA20C]).
- * Found by giacomozama (c4a39f6) and Mabec Games / cdetv (0f4055e). */
-extern void sub_002D9FD0_gen(void);
-
-void sub_002D9FD0(void)
-{
-    static int on = -1, said, ease = 1;
-    static uint32_t frame, ticks;
-    uint32_t now = MEM32(0x007F9F60u);          /* frame counter */
-
-    if (!g_clx.fps60 || !clx_fix_on(&on, "CLX_FIX_HAZARD")) {
-        sub_002D9FD0_gen();
-        return;
-    }
-    if (now != frame) {
-        uint32_t before = ticks / 2;
-        frame = now;
-        ticks += MEM32(0x007FA20Cu);
-        ease = ticks / 2 != before;
-    }
-    if (!ease) {
-        clx_fix_said(&said, "ground hazard eased at the console's rate");
-        esp += 4;                               /* ret */
-        return;
-    }
-    sub_002D9FD0_gen();
-}
-
 /* Mid-function 60 fps hooks, inserted into the lifted code by
- * tools/fps60_patch.py. All act only at fps=60 on a one-tick frame
+ * tools/fix60_patch.py. All act only at fps=60 on a one-tick frame
  * ([0x7FA20C] = 1); a two-tick frame is the console's own. */
 static int clx_fps60_tick(int *state, const char *env)
 {
     return g_clx.fps60 && MEM32(0x007FA20Cu) == 1 && clx_fix_on(state, env);
-}
-
-/* Frame timer 0x002A7B60, at 0x002A7CBC: this frame's ticks of 1/60 s
- * (interval + late vblanks, capped at 60) and its length in microseconds.
- * The vblank count is whole vblanks: between 30 and 60 fps the steps jump
- * between 1 and 2 beside the real time and heads shake (issue 19). The ticks
- * come from the length instead, rounded; the rest (half a tick at most) goes
- * into the next frame. At least 1: the title divides by it. */
-void clx_fps60_ticks(uint32_t *ticks, int64_t us)
-{
-    static int on = -1, said;
-    static int64_t rest;                        /* millionths of a tick */
-    int64_t want, n;
-
-    if (MEM8(0x006C0268u) != 1 || us <= 0 || !clx_fix_on(&on, "CLX_FIX_TICKS")) {
-        rest = 0;
-        return;
-    }
-    want = (us < 1000000 ? us : 1000000) * 60 + rest;
-    n = (want + 500000) / 1000000;
-    if (n < 1)
-        n = 1;
-    if (n > 60)
-        n = 60;
-    rest = want - n * 1000000;
-    if (rest < -500000)
-        rest = -500000;
-    *ticks = (uint32_t)n;
-    clx_fix_said(&said, "60 fps: ticks from the frame time");
 }
 
 /* Ground drag: speed [chr+0x110] x 0.9 once a frame, while the walking push
@@ -2037,4 +2066,64 @@ void sub_00030BC0(void)
     if (clx_pause_fix() && (int32_t)MEM32(ecx + 0x48) >= 1)
         MEM32(ecx + 0x48) += MEM32(0x007FA208u);
     sub_00030BC0_gen();
+}
+
+/* ── Vignette off (vignette=0 / CLX_VIGNETTE=0) ──
+ *
+ * In the levels and the pub the game darkens the screen's edges: an overlay
+ * object drawn by 0x0015CAF0 (cdecl, the object at [esp+4]; called through
+ * the overlay types' tables from 0x00587880 on) as a 320x240 quad at the
+ * origin with two layers, a copy of the screen (texture id 0xFFFFFFFE) and
+ * the edge mask (0xFE), in a neutral dark grey. Object: +0x2C x, y, w, h
+ * (floats), +0x4D..+0x4F colour B G R, +0x68 layer count, +0x6C the layers'
+ * texture ids. With the setting off that one overlay is not drawn; a tinted
+ * one (the red flash when Conker is hurt) is drawn as ever. The object
+ * layout is from giacomozama's live-and-recompiled (GPL-3; facts only, no
+ * code taken). Same XBE, same addresses. */
+extern void sub_0015CAF0_gen(void);
+
+void sub_0015CAF0(void)
+{
+    uint32_t o = MEM32(esp + 4);
+    uint32_t bgr;
+
+    if (!g_clx.vignette && o && MEM32(o + 0x68) == 2 && MEM32(o + 0x6C) == 0xFFFFFFFEu
+        && MEM32(o + 0x70) == 0xFEu && MEMF(o + 0x2C) == 0.0f && MEMF(o + 0x30) == 0.0f
+        && MEMF(o + 0x34) == 320.0f && MEMF(o + 0x38) == 240.0f
+        && ((bgr = MEM32(o + 0x4C) >> 8) & 0xFF) == ((bgr >> 8) & 0xFF)
+        && ((bgr >> 8) & 0xFF) == ((bgr >> 16) & 0xFF)) {
+        esp += 4;                               /* ret; the caller pops the argument */
+        return;
+    }
+    sub_0015CAF0_gen();
+}
+
+/* ── Distant grass sways too (grass_wind=1 / CLX_GRASS_WIND, default on) ──
+ *
+ * 0x001A9540 draws one grass patch. A near patch binds the wind vertex
+ * program (handle at [0x006B89A4]: the blades bend with time and away from
+ * the player); a patch fading out with distance binds a plain transform
+ * ([0x006B89DC]) and so stands still. Both read the same vertices and
+ * constants, so the fading patches get the wind program for the call: only
+ * the handle the fading path reads changes; the fade itself (texture factor,
+ * alpha reference) stays. Found by Mabec Games in their live-and-recompiled
+ * branch (GPL-3; the handle addresses only, no code taken). */
+extern void sub_001A9540_gen(void);
+static int s_grass_logged;
+
+void sub_001A9540(void)
+{
+    uint32_t wind = MEM32(0x006B89A4u), fade = MEM32(0x006B89DCu);
+
+    if (!g_clx.grass_wind || !wind) {
+        sub_001A9540_gen();
+        return;
+    }
+    if (!s_grass_logged) {
+        s_grass_logged = 1;
+        fprintf(stderr, "[grass] distant grass drawn with the wind program (grass_wind=1)\n");
+    }
+    MEM32(0x006B89DCu) = wind;
+    sub_001A9540_gen();
+    MEM32(0x006B89DCu) = fade;
 }

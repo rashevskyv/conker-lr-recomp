@@ -1,115 +1,92 @@
 #!/usr/bin/env python3
-"""Insert the mid-function 60 fps hooks into the lifted Conker code.
+"""Put the 60 fps game-logic hooks into the lifted Conker code.
 
-These fixes change a value in the middle of a function, so a wrapper in
-src/recomp_manual.c cannot reach it. Each site is one line inserted next to an
-anchor line that must occur exactly once in its basic block (loc_ label).
+Two of the 60 fps fixes in src/recomp_manual.c act inside a function, at a
+label the lifter emits for a jump target:
+
+  sub_002A7B60 loc_002A7CBC  clx_fps60_ticks() reads esp and ecx, writes ecx
+  sub_002D5540 loc_002D5662  if (clx_fps60_script_timer()) goto loc_002D5674;
+                                                   character script timer +0x214
+
+The lifter may keep a function's registers in locals (#define g_ecx L_ecx);
+the hook reads and writes the shared ones (_rr->r_*). So the ticks hook stores
+esp and ecx first and loads ecx back. Where g_* are the shared ones, the
+store and load are plain self-assignments.
 
     python3 tools/fps60_patch.py <gen dir>
 
-Run after every regen (tools/regen.sh does it). If any anchor is missing the
-script exits 1 and changes nothing. Running it again is a no-op.
+Run after every regen (tools/regen.sh does it). Every site must be found, or
+the script exits 1 and changes nothing. Running it again is a no-op.
 """
+import glob
 import os
 import re
 import sys
 
-# (file, function, block label, anchor line, "before"/"after", call, prototype)
-SITES = [
-    # 0x2A7CBC: this frame's ticks (ecx), its length in microseconds at esp+0x10
-    ("recomp_0036.c", "sub_002A7B60", "loc_002A7CBC",
-     "fp_push((double)SMEM64(esp + 0x10)); /* fild */", "before",
-     "clx_fps60_ticks(&ecx, SMEM64(esp + 0x10));",
-     "extern void clx_fps60_ticks(uint32_t *ticks, int64_t us);"),
-    # 0x2ED786: ground drag, between the multiply by 0.9 and the store
-    ("recomp_0039.c", "sub_002ED170", "loc_002ED77E",
-     "xmm0.f[0] = xmm0.f[0] * MEMF(0x648E40); /* mulss */", "after",
-     "clx_fps60_ground_drag(esi, &xmm0.f[0]);",
-     "extern void clx_fps60_ground_drag(uint32_t chr, float *speed);"),
-    # 0x2A331F: collision result, before the new x is stored (ecx x, edx y, xmm0 z)
-    ("recomp_0036.c", "sub_002A3110", "loc_002A32DB",
-     "MEM32(ebx + 0x78) = ecx;", "before",
-     "clx_fps60_collision_lift(ebx, &ecx, edx, &xmm0.f[0]);",
-     "extern void clx_fps60_collision_lift(uint32_t chr, uint32_t *x, uint32_t y, float *z);"),
-    # 0x2EBB36: airborne substep count (eax), loss (xmm3), share into y (xmm4)
-    ("recomp_0039.c", "sub_002EBAD0", "loc_002EBB0E",
-     "eax = RECOMP_CVT_SI(xmm0.f[0], 0); /* cvttss2si */", "after",
-     "clx_fps60_air_substeps(esi, &eax, &xmm3.f[0], &xmm4.f[0]);",
-     "extern void clx_fps60_air_substeps(uint32_t chr, uint32_t *count, float *loss, float *share);"),
-    # 0x312FAB: a weapon mode's measured speed, after the distance x 2
-    ("recomp_0042.c", "sub_00312F80", "loc_00312F98",
-     "xmm0.f[0] = xmm0.f[0] * MEMF(0x648CE0); /* mulss */", "after",
-     "clx_fps60_weapon_speed(&xmm0.f[0]);",
-     "extern void clx_fps60_weapon_speed(float *distance_x2);"),
-]
+SITES = (
+    ("sub_002A7B60", "loc_002A7CBC", "recomp_leaf_st_ecx(g_ecx); recomp_leaf_st_esp(g_esp); clx_fps60_ticks(); "
+                                     "g_ecx = recomp_leaf_ld_ecx();"),
+    ("sub_002D5540", "loc_002D5662", "if (clx_fps60_script_timer()) goto loc_002D5674;"),
+)
+EXTERN = ("/* tools/fps60_patch.py: 60 fps hooks (src/recomp_manual.c) */",
+          "extern void clx_fps60_ticks(void);",
+          "extern int clx_fps60_script_timer(void);")
+FUNC = re.compile(r"^void (sub_[0-9A-F]{8})(?:_gen)?\(void\)$")
 
 
-class PatchError(Exception):
-    pass
-
-
-def function_range(lines, name):
-    head = "void %s(void)" % name
-    for i, line in enumerate(lines):
-        if line == head:
-            for j in range(i + 1, len(lines)):
-                if re.match(r"^void sub_[0-9A-F]{8}\(void\)$", lines[j]):
-                    return i, j
-            return i, len(lines)
-    raise PatchError("%s not found" % name)
-
-
-def block_range(lines, name, label):
-    start, end = function_range(lines, name)
-    for i in range(start, end):
-        if lines[i] == label + ": ;":
-            for j in range(i + 1, end):
-                if re.match(r"^loc_[0-9A-F]{8}: ;$", lines[j]):
-                    return i, j
-            return i, end
-    raise PatchError("%s: no block %s" % (name, label))
-
-
-def patch_lines(lines, name, label, anchor, where, call, proto):
-    """Insert one hook into lines; return True if it was not there yet."""
-    start, end = block_range(lines, name, label)
-    if any(l.strip() == call for l in lines[start:end]):
-        return False
-    hits = [i for i in range(start, end) if lines[i].strip() == anchor]
-    if len(hits) != 1:
-        raise PatchError("%s %s: anchor '%s' found %d times" % (name, label, anchor, len(hits)))
-    lines.insert(hits[0] + (where == "after"), "    " + call)
-    if proto not in lines:
-        # after the first #include, so uint32_t is already declared
-        idx = next(i for i, l in enumerate(lines) if l.startswith("#include ")) + 1
-        lines.insert(idx, proto)
-    return True
+def patch_lines(lines):
+    """Insert the hooks; return (sites found, sites inserted)."""
+    found = inserted = 0
+    func = None
+    i = 0
+    while i < len(lines):
+        m = FUNC.match(lines[i])
+        if m:
+            func = m.group(1)
+        for name, label, stmt in SITES:
+            if func == name and lines[i] == label + ": ;":
+                found += 1
+                hook = re.search(r"clx_fps60_\w+", stmt).group(0)
+                if i + 1 < len(lines) and hook in lines[i + 1]:
+                    if lines[i + 1].strip() != stmt:      # an older form of the hook
+                        lines[i + 1] = "    " + stmt
+                        inserted += 1
+                else:
+                    lines.insert(i + 1, "    " + stmt)
+                    inserted += 1
+        i += 1
+    if inserted and EXTERN[1] not in lines:
+        at = next(k for k, l in enumerate(lines) if l.startswith("#include ")) + 1
+        lines[at:at] = list(EXTERN)
+    return found, inserted
 
 
 def main(argv):
     if len(argv) != 2:
         print("usage: fps60_patch.py <gen dir>", file=sys.stderr)
         return 2
-    files, changed = {}, 0
-    try:
-        for fname, name, label, anchor, where, call, proto in SITES:
-            path = os.path.join(argv[1], fname)
-            if path not in files:
-                with open(path, "r", encoding="utf-8", newline="") as f:
-                    text = f.read()
-                nl = "\r\n" if "\r\n" in text else "\n"
-                files[path] = [text.split(nl), nl, False]
-            if patch_lines(files[path][0], name, label, anchor, where, call, proto):
-                files[path][2] = True
-                changed += 1
-    except (PatchError, OSError) as e:
-        print("fps60_patch: %s" % e, file=sys.stderr)
+    texts = {}
+    found = 0
+    for path in sorted(glob.glob(os.path.join(argv[1], "recomp_*.c"))):
+        with open(path, encoding="utf-8", newline="") as f:
+            text = f.read()
+        if not any("void %s" % s[0] in text for s in SITES):
+            continue
+        nl = "\r\n" if "\r\n" in text else "\n"
+        lines = text.split(nl)
+        n, ins = patch_lines(lines)
+        found += n
+        if ins:
+            texts[path] = nl.join(lines)
+    if found < len(SITES):
+        print("fps60_patch: found %d of %d sites (regen changed the code?)" % (found, len(SITES)),
+              file=sys.stderr)
         return 1
-    for path, (lines, nl, dirty) in files.items():
-        if dirty:
-            with open(path, "w", encoding="utf-8", newline="") as f:
-                f.write(nl.join(lines))
-    print("fps60_patch: %d sites inserted, %d already there" % (changed, len(SITES) - changed))
+    for path, text in texts.items():
+        with open(path + ".fps60.tmp", "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        os.replace(path + ".fps60.tmp", path)
+    print("fps60_patch: %d sites, %d files rewritten" % (found, len(texts)))
     return 0
 
 

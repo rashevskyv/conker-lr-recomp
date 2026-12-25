@@ -45,6 +45,17 @@ While the menu is open, the game gets no input. It keeps running: a cutscene goe
 The list scrolls (about 11 lines at once). On a PC the window's close button
 and Alt+F4 also quit (the settings are saved if the menu is open).
 
+**Vertical aim (slingshot, frying pan, bat).** One rule moves the stick and the gyro. The game's own Invert Aim (pause Options, on by default) and **Invert camera up/down** (`camera_invert_y`) decide it together. The stick up and the far edge of the pad up always do the same thing.
+
+| Game Invert Aim | Invert camera up/down | Stick up and pad up look |
+|---|---|---|
+| on (default) | off | down |
+| on (default) | on | up |
+| off | off | up |
+| off | on | down |
+
+Gyro flip up/down (`gyro_invert_y`) is an extra reverse for the gyro only. Keep it off, or the gyro goes against the stick. Left/right is not changed: the gyro turns the aim as the pad turns, and `gyro_invert_x` reverses it.
+
 ## Skipping movies and cutscenes
 
 A, START (+) or L skips a cutscene, also one seen for the first time; the

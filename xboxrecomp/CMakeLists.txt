@@ -92,9 +92,13 @@ add_subdirectory(src/video)
 
 # Renderer for the pushbuffer executor (Linux, macOS, Switch): OpenGL, or
 # Vulkan with XBOXRECOMP_VULKAN=ON. Windows keeps its D3D11 path.
+option(XBOXRECOMP_DEKO3D "Also build the deko3d renderer nv2a_dk (Switch, with XBOXRECOMP_VULKAN)" OFF)
 if(XBOXRECOMP_GL_BACKEND)
     if(XBOXRECOMP_VULKAN)
         add_subdirectory(src/nv2a_vk)
+        if(NINTENDO_SWITCH AND XBOXRECOMP_DEKO3D)
+            add_subdirectory(src/nv2a_dk)
+        endif()
     else()
         add_subdirectory(src/nv2a_gl)
     endif()
@@ -117,6 +121,9 @@ target_link_libraries(xboxrecomp INTERFACE
 if(XBOXRECOMP_GL_BACKEND)
     if(XBOXRECOMP_VULKAN)
         target_link_libraries(xboxrecomp INTERFACE xbox_nv2a_vk)
+        if(TARGET xbox_nv2a_dk)
+            target_link_libraries(xboxrecomp INTERFACE xbox_nv2a_dk)
+        endif()
     else()
         target_link_libraries(xboxrecomp INTERFACE xbox_nv2a_gl)
     endif()

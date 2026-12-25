@@ -13,6 +13,9 @@ RECOMP_GL_THREAD=1
 RECOMP_VK_THREAD=1
 RECOMP_VK_ASYNC_PRESENT=1
 RECOMP_VK_KICK=300
+# Vulkan: a new shader is compiled on a worker thread; its draws are skipped
+# until it is ready ("[async]" lines in clx_log.txt). 0 = the draw waits for it.
+#CLX_ASYNC_COMPILE=0
 # Guest lock handed over by guest priority. 0 = FIFO with 1 ms grace.
 RECOMP_GIL_EAGER=1
 RECOMP_AUDIO_VOLUME=100
@@ -56,6 +59,16 @@ CLX_SKIP_CUTSCENES=press
 # Picture: Conker renders 4:3 only (no 16:9 mode in the game), shown with side
 # bars. RECOMP_WIDESCREEN=1 stretches it to the full 16:9 screen instead.
 #RECOMP_WIDESCREEN=1
+# 16:9 Hor+ (aspect=16:9 in the menu): 0 = the wider aspect only for the
+# projection call, not kept in the camera (a camera-shake test; may bring back
+# holes at the screen edges). 1 = "[aspect] persist: ..." lines in clx_log.txt.
+#CLX_HORPLUS_PERSIST=0
+#CLX_ASPECT_LOG=1
+# 60 fps game-logic fixes (ticks, barn roof, script timer, cutscenes); 0 = off.
+#CLX_FPS60_FIX=0
+# "[dt]" lines about once a second: the game's ticks / 60 against the frame
+# times (compare with CLX_FPS60_FIX=0 and 1).
+#CLX_DT_LOG=1
 # Camera: up/down turn speed on the right stick, x the game's own (2 = about the
 # left/right speed; 1 = original).
 #CLX_CAM_PITCH=2

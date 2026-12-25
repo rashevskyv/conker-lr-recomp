@@ -27,7 +27,6 @@
 
 #include <stdarg.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 typedef struct {
@@ -238,64 +237,8 @@ static int input_stage(const Nv2aPshKey *k, int t)
     return s < t ? s : t - 1;
 }
 
-/* RECOMP_BUMPENV=0: BUMPENVMAP stages sample as plain 2D again. */
-static int bump_on(void)
-{
-    static int on = -1;
-    if (on < 0) {
-        const char *e = getenv("RECOMP_BUMPENV");
-        on = !(e && *e == '0');
-    }
-    return on;
-}
-
-static int is_bump(uint32_t mode, int t)
-{
-    return (mode == 6 || mode == 7) && t > 0 && bump_on();
-}
-
-void nv2a_bump_params(const uint32_t *regs, float bm[4][4], float bs[4])
-{
-    uint32_t other = regs[0x1E78 / 4];          /* SET_SHADER_OTHER_STAGE_INPUT */
-    int t;
-
-    memset(bm, 0, 16 * sizeof(float));
-    memset(bs, 0, 4 * sizeof(float));
-    for (t = 1; t < 4; t++) {
-        const uint32_t *m = &regs[(0x1B28 + 0x40 * t) / 4];   /* m00 m01 m11 m10 */
-        int in = t == 1 ? 0 : (int)((other >> (t == 2 ? 16 : 20)) & 0xF);
-        uint32_t cf;
-        if (in >= t)
-            in = t - 1;
-        cf = (regs[(0x1B04 + 0x40 * in) / 4] >> 8) & 0xFF;
-        memcpy(&bm[t][0], &m[0], 4);
-        memcpy(&bm[t][1], &m[1], 4);
-        memcpy(&bm[t][2], &m[3], 4);
-        memcpy(&bm[t][3], &m[2], 4);
-        bs[t] = (cf == 0x16 || cf == 0x17 || cf == 0x28 || cf == 0x29) ? 1.0f : 0.0f;
-    }
-}
-
 static void tex_fetch(Out *o, int t, uint32_t mode, const Nv2aPshKey *k)
 {
-    if (is_bump(mode, t)) {
-        /* BUMPENVMAP: the stage's coordinates moved by an earlier stage's
-         * (du, dv) = its blue and green, signed, through the stage's 2x2
-         * matrix (xemu psh.c does the same). Conker: Live & Reloaded has 13
-         * such programs; as plain 2D the second texture did not follow the
-         * bump map. u_bs: the bytes are biased (G8B8/R8B8, sample_texture),
-         * otherwise two's complement.
-         * ponytail: mode 7 (BUMPENVMAP_LUMINANCE) gets no luminance factor
-         * (SET_TEXTURE_SET_BUMP_ENV_SCALE/OFFSET); add when a title uses it. */
-        int in = input_stage(k, t);
-        emit(o, "    vec2 bd%d = T%d.bg * 255.0;\n"
-                "    bd%d = u_bs[%d] > 0.5 ? (bd%d - 128.0) / 127.0\n"
-                "        : (bd%d - 256.0 * step(128.0, bd%d)) / 127.0;\n"
-                "    vec4 T%d = texture(t%d, (vT%d.xy + mat2(u_bm[%d].xy, u_bm[%d].zw) * bd%d)"
-                " * u_tscale[%d]);\n",
-             t, in, t, t, t, t, t, t, t, t, t, t, t, t);
-        return;
-    }
     switch (mode) {
     case 15:                                         /* DEPENDENT_AR */
     case 16:                                         /* DEPENDENT_GB */
@@ -383,12 +326,7 @@ int nv2a_gl_psh(const Nv2aPshKey *k, char *buf, size_t cap)
     Out o = { buf, cap, 0 };
     uint32_t count = k->control & 0xFF;
     uint32_t i;
-    int bump = 0;
 
-    /* Only bump programs declare the bump uniforms: every other shader's
-     * text, and so its cached SPIR-V, stays as it was. */
-    for (i = 1; i < 4; i++)
-        bump |= is_bump((k->shader_program >> (5 * i)) & 0x1F, (int)i);
     if (count > 8)
         count = 8;
     if (nv2a_shader_vk) {
@@ -413,11 +351,10 @@ int nv2a_gl_psh(const Nv2aPshKey *k, char *buf, size_t cap)
             "    vec4 u_fogcolor;\n"
             "    int u_alpha_func; float u_alpha_ref;\n"
             "    vec4 u_fogp;\n"
-            "%s"
             "};\n"
             "layout(location = 0) out vec4 fragColor;\n"
             NV2A_FOG_GLSL
-            "void main() {\n", bump ? "    vec4 u_bm[4]; vec4 u_bs;\n" : "");
+            "void main() {\n");
     } else
     emit(&o,
         "#version 330 core\n"
@@ -431,10 +368,9 @@ int nv2a_gl_psh(const Nv2aPshKey *k, char *buf, size_t cap)
         "uniform vec4 u_fogcolor;\n"
         "uniform int u_alpha_func; uniform float u_alpha_ref;\n"
         "uniform vec4 u_fogp;\n"
-        "%s"
         "out vec4 fragColor;\n"
         NV2A_FOG_GLSL
-        "void main() {\n", bump ? "uniform vec4 u_bm[4]; uniform vec4 u_bs;\n" : "");
+        "void main() {\n");
     for (i = 0; i < 4; i++)
         tex_fetch(&o, (int)i, (k->shader_program >> (5 * i)) & 0x1F, k);
     emit(&o,
