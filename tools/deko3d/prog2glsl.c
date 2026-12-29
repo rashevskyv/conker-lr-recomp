@@ -100,6 +100,36 @@ static uint64_t put(const char *dir, const char *src, uint32_t stage, unsigned *
     return h;
 }
 
+/* A program meets packed normals only where its model has them, so no cache holds every
+ * variant (issue 22: 27 vertex shaders missing). For each vertex text in dir, write the
+ * variant of each attribute named; a text without that float input stays as it is. */
+static int cmp_variants(const char *dir, int n, char **files)
+{
+    static char src[320 * 1024], out[320 * 1024];
+    unsigned nnew = 0, nhit = 0;
+    int i;
+    uint32_t a;
+
+    for (i = 0; i < n; i++) {
+        FILE *f = fopen(files[i], "rb");
+        size_t len;
+        if (!f) { perror(files[i]); return 1; }
+        len = fread(src, 1, sizeof src - 1, f);
+        fclose(f);
+        src[len] = 0;
+        if (strstr(src, "_cmp;\n"))     /* a variant already: its plain text is made too */
+            continue;
+        for (a = 0; a < 16; a++) {
+            memcpy(out, src, len + 1);
+            nv2a_gl_vsh_cmp(out, sizeof out, (uint16_t)(1u << a));
+            if (strcmp(out, src))
+                put(dir, out, 0, &nnew, &nhit);
+        }
+    }
+    printf("packed normal variants: %u\n", nnew);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     static char vsrc[320 * 1024], fsrc[64 * 1024];
@@ -109,6 +139,8 @@ int main(int argc, char **argv)
     char path[1024];
     FILE *f, *list;
 
+    if (argc > 2 && !strcmp(argv[1], "--cmp"))
+        return cmp_variants(argv[2], argc - 3, argv + 3);
     if (argc < 3) {
         fprintf(stderr, "usage: prog2glsl <vkprog.bin> <outdir> [vkspirv.bin]\n");
         return 2;
