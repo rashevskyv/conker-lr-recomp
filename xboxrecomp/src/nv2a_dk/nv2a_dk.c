@@ -56,7 +56,7 @@
 
 #define LOGE(...) fprintf(stderr, "  [DK] " __VA_ARGS__)
 
-#define DK_CODE_BYTES (8u << 20)        /* Conker's 453 DKSH are 1.2 MB in all */
+#define DK_CODE_BYTES (16u << 20)       /* every DKSH is loaded at boot; with packed-normal variants 8 MB is tight */
 
 /* Frames in flight, each with its command memory, its data ring (vertices,
  * indices, uniforms, texture uploads) and a fence. */

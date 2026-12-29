@@ -120,6 +120,8 @@ static int cmp_variants(const char *dir, int n, char **files)
         if (strstr(src, "_cmp;\n"))     /* a variant already: its plain text is made too */
             continue;
         for (a = 0; a < 16; a++) {
+            if (!(0x19Eu & (1u << a)))  /* the attributes Conker has sent packed: 1-4, 7, 8 */
+                continue;
             memcpy(out, src, len + 1);
             nv2a_gl_vsh_cmp(out, sizeof out, (uint16_t)(1u << a));
             if (strcmp(out, src))
