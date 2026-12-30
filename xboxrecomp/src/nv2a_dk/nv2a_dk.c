@@ -3,7 +3,8 @@
  *
  * Why: the Vulkan renderer (nv2a_vk) compiles GLSL -> SPIR-V -> NAK at draw
  * time on the console (stutter on every new program). deko3d takes shaders
- * precompiled for Maxwell (DKSH), made on the PC by uam.
+ * precompiled for Maxwell (DKSH), made on the PC by uam and built into the
+ * NRO; a text the set does not have is compiled here by the same uam.
  *
  * Done:
  *   K2  device, graphics queue, a code block for shader code.
@@ -12,8 +13,9 @@
  *       on, so the same text and the same hash), its DKSH looked up by
  *       nv2a_vk's text hash: <cache>/dksh/<hash16>.vert.dksh / .frag.dksh,
  *       made by tools/deko3d/k1.py (from vkprog.bin or from missing/).
- *   K4  a batch whose shaders have no DKSH is skipped; each such text is
- *       written once to <cache>/missing/<hash16>.vert / .frag (as generated,
+ *   K4  a text without DKSH is compiled on the console (dksh_compile; kept
+ *       in <cache>/dksh-uam110p8/); only if that fails is the batch skipped.
+ *       Each text the NRO lacked is written once to <cache>/missing/<hash16>.vert / .frag (as generated,
  *       before the uam rewrite) for `k1.py --glsl-dir`, with one line in
  *       <cache>/missing/missing.log: "<hash16> vert|frag flip <n>".
  * No file access while drawing: nv2a_dk_install reads every DKSH in
@@ -86,7 +88,7 @@ static uint8_t   *s_code_cpu;
 static uint32_t   s_code_used;
 static int        s_state;              /* 0 not tried, 1 ready, -1 failed */
 
-static uint32_t s_draws, s_ready_draws, s_skipped, s_missing_written, s_flips;
+static uint32_t s_draws, s_ready_draws, s_skipped, s_missing_written, s_flips, s_compiled;
 
 /* [ft] meter: ns summed over the flips since the last line (one line per 60 flips). */
 static struct { u64 fence, submit, flush, acquire, present, total; uint32_t imgs, mk, rm; } s_ft;
@@ -242,13 +244,17 @@ static int dksh_init(const uint8_t *d, uint32_t size, DkShader *out)
 
 /* Every <root>dksh/<hash16>.vert.dksh / .frag.dksh into RAM. A hash already
  * loaded is left alone. */
-static void dksh_read_dir(const char *root)
+/* Shaders compiled on this console go here, apart from the release's own
+ * dksh/: the folder's name is the compiler's (uam version and patch level). */
+#define LOCAL_DKSH "dksh-uam110p8"
+
+static void dksh_read_dir(const char *root, const char *sub)
 {
     char path[512];
     struct dirent *de;
     DIR *dir;
     uint32_t n = 0, bytes = 0;
-    snprintf(path, sizeof path, "%sdksh", root);
+    snprintf(path, sizeof path, "%s%s", root, sub);
     if (!(dir = opendir(path))) {
         fprintf(stderr, "  [DK] no %s\n", path);
         return;
@@ -269,7 +275,7 @@ static void dksh_read_dir(const char *root)
         h = strtoull(nm, &end, 16);
         if (end != nm + 16 || !(e = sh_slot(h, stage)) || e->state)
             continue;
-        snprintf(path, sizeof path, "%sdksh/%s", root, nm);
+        snprintf(path, sizeof path, "%s%s/%s", root, sub, nm);
         if (!(f = fopen(path, "rb")))
             continue;
         if (fseek(f, 0, SEEK_END) == 0 && (sz = ftell(f)) > 0 && sz < (8l << 20) &&
@@ -288,7 +294,7 @@ static void dksh_read_dir(const char *root)
         fclose(f);
     }
     closedir(dir);
-    fprintf(stderr, "  [DK] %u DKSH read from %sdksh/ (%u KB)\n", n, root, bytes >> 10);
+    fprintf(stderr, "  [DK] %u DKSH read from %s%s/ (%u KB)\n", n, root, sub, bytes >> 10);
 }
 
 /* The set built into the NRO (romfs, when the build has one), then the SD
@@ -296,12 +302,13 @@ static void dksh_read_dir(const char *root)
 static void dksh_read_all(void)
 {
     if (R_SUCCEEDED(romfsInit())) {
-        dksh_read_dir("romfs:/");
+        dksh_read_dir("romfs:/", "dksh");
         romfsExit();                    /* the files are in RAM now */
     } else {
         fprintf(stderr, "  [DK] no shaders built into this NRO\n");
     }
-    dksh_read_dir(cache_dir());
+    dksh_read_dir(cache_dir(), "dksh");
+    dksh_read_dir(cache_dir(), LOCAL_DKSH);
 }
 
 /* The files read at install into the code block (ready()). */
@@ -354,8 +361,53 @@ static void missing_flush(void)
     s_nmiss = 0;
 }
 
-/* The shader for a text, or NULL when it has no DKSH (then kept for
- * missing/ once). Memory only: every DKSH was read at install. */
+/* uam_glsl.c, uam_bridge.cpp */
+char *clx_uam_glsl(const char *src);
+int clx_uam_compile(const char *glsl, int frag, unsigned char **out, unsigned *size, char *log, unsigned logn);
+
+static void bar(DkBarrier mode, uint32_t inv);
+
+/* A text the release has no DKSH for: compiled here, once, and kept on the
+ * card. The draw waits for it (a short hitch), so nothing is left out.
+ * ponytail: synchronous; a queue and a skipped draw if the hitches annoy. */
+static int dksh_compile(DkEnt *e, const char *src)
+{
+    static char log[2048];
+    char path[512], tmp[520];
+    unsigned char *d = NULL;
+    unsigned size = 0;
+    const char *ext = e->stage ? "frag" : "vert";
+    char *glsl = clx_uam_glsl(src);
+    u64 t0 = armGetSystemTick();
+    FILE *f;
+    int ok;
+
+    log[0] = 0;
+    ok = glsl && clx_uam_compile(glsl, e->stage != 0, &d, &size, log, sizeof log) && dksh_init(d, size, &e->sh);
+    free(glsl);
+    if (!ok) {
+        fprintf(stderr, "  [DK] compile failed: %016llx.%s: %s\n", (unsigned long long)e->hash, ext, log);
+        free(d);
+        return 0;
+    }
+    bar(DkBarrier_None, DkInvalidateFlags_Shader);      /* new code in the code block */
+    snprintf(path, sizeof path, "%s" LOCAL_DKSH, cache_dir());
+    mkdir(path, 0777);
+    snprintf(path, sizeof path, "%s" LOCAL_DKSH "/%016llx.%s.dksh", cache_dir(), (unsigned long long)e->hash, ext);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    if ((f = fopen(tmp, "wb"))) {
+        int w = fwrite(d, 1, size, f) == size;
+        if (fclose(f) == 0 && w)
+            rename(tmp, path);
+    }
+    free(d);
+    fprintf(stderr, "  [DK] compiled on console: %016llx.%s, %u ms (%u so far)\n", (unsigned long long)e->hash, ext,
+            (unsigned)(armTicksToNs(armGetSystemTick() - t0) / 1000000), ++s_compiled);
+    return 1;
+}
+
+/* The shader for a text, or NULL when it cannot be compiled. A text the NRO
+ * has no DKSH for is kept for missing/ once (the next release takes it). */
 static const DkShader *shader_for(const char *src, uint32_t stage)
 {
     uint64_t h = text_hash(src, stage);
@@ -375,7 +427,10 @@ static const DkShader *shader_for(const char *src, uint32_t stage)
         s_miss[s_nmiss].flip = s_flips;
         s_nmiss++;
     }
-    return NULL;
+    if (!dksh_compile(e, src))
+        return NULL;
+    e->state = 1;
+    return &e->sh;
 }
 
 /* nv2a_vk.c psh_key: the combiner registers that change the fragment text. */
@@ -2965,9 +3020,9 @@ static void dk_flip(void)
         missing_flush();                /* the only file access after install */
     if (s_flips % 300 == 0)
         LOGE("flip %u: %u draws, %u with DKSH, %u skipped (no DKSH), %u clears, "
-             "%u texts in missing/, %u KB shader code, %u mid-frame flushes, barriers %u full %u frag, "
+             "%u texts in missing/ (%u compiled here), %u KB shader code, %u mid-frame flushes, barriers %u full %u frag, "
              "max %u gpfifo entries per kickoff\n",
-             s_flips, s_draws, s_ready_draws, s_skipped, s_clears, s_missing_written,
+             s_flips, s_draws, s_ready_draws, s_skipped, s_clears, s_missing_written, s_compiled,
              s_code_used >> 10, s_midflush, s_bar_full, s_bar_frag, s_kick_max);
     if (s_flips % 60 == 0) {
         /* [ft] average ms per flip over the last 60: fence = frame_next's wait for the GPU, submit/flush =
