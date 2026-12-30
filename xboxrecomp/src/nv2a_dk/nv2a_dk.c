@@ -15,6 +15,7 @@
  *       made by tools/deko3d/k1.py (from vkprog.bin or from missing/).
  *   K4  a text without DKSH is compiled on the console (dksh_compile; kept
  *       in <cache>/dksh-uam110p8/); only if that fails is the batch skipped.
+ *       Before the first frame, texts left in missing/ are compiled too.
  *       Each text the NRO lacked is written once to <cache>/missing/<hash16>.vert / .frag (as generated,
  *       before the uam rewrite) for `k1.py --glsl-dir`, with one line in
  *       <cache>/missing/missing.log: "<hash16> vert|frag flip <n>".
@@ -139,6 +140,7 @@ static const char *cache_dir(void)
 }
 
 static void dksh_upload_all(void);
+static void compile_missing(void);
 static int gpu_init(void);
 
 static int ready(void)
@@ -172,6 +174,7 @@ static int ready(void)
         return 0;
     s_state = 1;
     dksh_upload_all();
+    compile_missing();
     LOGE("device, queue, %u MB code block (%u KB of DKSH from %sdksh/), %ux%u swapchain\n",
          DK_CODE_BYTES >> 20, s_code_used >> 10, cache_dir(), DK_SC_W, DK_SC_H);
     return 1;
@@ -365,8 +368,6 @@ static void missing_flush(void)
 char *clx_uam_glsl(const char *src);
 int clx_uam_compile(const char *glsl, int frag, unsigned char **out, unsigned *size, char *log, unsigned logn);
 
-static void bar(DkBarrier mode, uint32_t inv);
-
 /* A text the release has no DKSH for: compiled here, once, and kept on the
  * card. The draw waits for it (a short hitch), so nothing is left out.
  * ponytail: synchronous; a queue and a skipped draw if the hitches annoy. */
@@ -390,7 +391,6 @@ static int dksh_compile(DkEnt *e, const char *src)
         free(d);
         return 0;
     }
-    bar(DkBarrier_None, DkInvalidateFlags_Shader);      /* new code in the code block */
     snprintf(path, sizeof path, "%s" LOCAL_DKSH, cache_dir());
     mkdir(path, 0777);
     snprintf(path, sizeof path, "%s" LOCAL_DKSH "/%016llx.%s.dksh", cache_dir(), (unsigned long long)e->hash, ext);
@@ -404,6 +404,51 @@ static int dksh_compile(DkEnt *e, const char *src)
     fprintf(stderr, "  [DK] compiled on console: %016llx.%s, %u ms (%u so far)\n", (unsigned long long)e->hash, ext,
             (unsigned)(armTicksToNs(armGetSystemTick() - t0) / 1000000), ++s_compiled);
     return 1;
+}
+
+static void bar(DkBarrier mode, uint32_t inv);
+
+/* Before the game's first frame: every text an earlier run left in missing/
+ * and nothing has a DKSH for. The game builds its shaders as it runs, so this
+ * folder is all that can be known ahead beyond the built-in set. */
+static void compile_missing(void)
+{
+    static char src[320 * 1024];
+    char path[512];
+    struct dirent *de;
+    DIR *dir;
+    snprintf(path, sizeof path, "%smissing", cache_dir());
+    if (!(dir = opendir(path)))
+        return;
+    while ((de = readdir(dir)) != NULL) {
+        const char *nm = de->d_name;
+        uint32_t stage;
+        uint64_t h;
+        char *end;
+        DkEnt *e;
+        FILE *f;
+        size_t n;
+        if (strlen(nm) != 21)
+            continue;
+        if (!strcmp(nm + 16, ".vert")) stage = 0;
+        else if (!strcmp(nm + 16, ".frag")) stage = 4;
+        else continue;
+        h = strtoull(nm, &end, 16);
+        if (end != nm + 16 || !(e = sh_slot(h, stage)) || e->state)
+            continue;
+        snprintf(path, sizeof path, "%smissing/%s", cache_dir(), nm);
+        if (!(f = fopen(path, "rb")))
+            continue;
+        n = fread(src, 1, sizeof src - 1, f);
+        fclose(f);
+        src[n] = 0;
+        if (text_hash(src, stage) != h)         /* cut short or edited */
+            continue;
+        e->hash = h;
+        e->stage = stage;
+        e->state = dksh_compile(e, src) ? 1 : -1;
+    }
+    closedir(dir);
 }
 
 /* The shader for a text, or NULL when it cannot be compiled. A text the NRO
@@ -429,6 +474,7 @@ static const DkShader *shader_for(const char *src, uint32_t stage)
     }
     if (!dksh_compile(e, src))
         return NULL;
+    bar(DkBarrier_None, DkInvalidateFlags_Shader);      /* new code in the code block */
     e->state = 1;
     return &e->sh;
 }
