@@ -26,4 +26,4 @@ this repository: `build_from_xbe.sh` reads your `default.xbe` on your machine.
 ## Switch build with deko3d
 
 - deko3d (fincs, devkitPro), zlib licence: the graphics API, linked into the NRO.
-- uam (fincs), zlib licence for its own files; it includes code from Mesa under Mesa licences. It compiles the shaders on the PC and is not in this repository.
+- uam (fincs), zlib licence for its own files; it includes code from Mesa under Mesa licences. It compiles the shaders on the PC and, since 0.58.2, on the console. Copy with the SwitchWakerHD patches (`xboxrecomp/third_party/uam/PATCHES.md`, licence in `LICENSE` there), linked into `clx-deko3d.nro`.
