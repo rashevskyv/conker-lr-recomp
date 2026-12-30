@@ -406,7 +406,7 @@ static int dksh_compile(DkEnt *e, const char *src)
     return 1;
 }
 
-static void bar(DkBarrier mode, uint32_t inv);
+static DkCmdBuf s_cb;                   /* tentative: defined with its frame below */
 
 /* Before the game's first frame: every text an earlier run left in missing/
  * and nothing has a DKSH for. The game builds its shaders as it runs, so this
@@ -474,7 +474,7 @@ static const DkShader *shader_for(const char *src, uint32_t stage)
     }
     if (!dksh_compile(e, src))
         return NULL;
-    bar(DkBarrier_None, DkInvalidateFlags_Shader);      /* new code in the code block */
+    dkCmdBufBarrier(s_cb, DkBarrier_None, DkInvalidateFlags_Shader);    /* new code in the code block */
     e->state = 1;
     return &e->sh;
 }
